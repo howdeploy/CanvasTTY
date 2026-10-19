@@ -36,7 +36,10 @@ test("terminal HTTP(S) links use the preferred browser or the chooser", async ()
   assert.match(handler, /catch \(error\)\s*\{\s*showToast/);
   assert.match(dialog, /onOpenCanvas\(url\)/);
   assert.match(dialog, /onOpenExternal\(url\)/);
+  assert.match(dialog, /onCopyLink\(url\)/);
+  assert.match(dialog, /t\(locale, "terminalLinkCopy"\)/);
   assert.match(app, /<TerminalLinkDialog/);
+  assert.match(app, /onCopyLink=\{\(url\) => \{[\s\S]*?clipboard\.writeText\(url\)[\s\S]*?terminalLinkCopied/);
   assert.match(app, /void openBrowser\(url\)/);
   assert.match(app, /window\.canvasTTY\.external\.openUrl\(url\)/);
   assert.match(app, /const otherWindowDialogOpen = [^;]*pendingTerminalUrl !== null/);

@@ -699,6 +699,7 @@ export class BrowserService {
     // runs, since it also ends any gesture in progress.
     if (normalized.surface !== "hidden" && sameBrowserViewport(previous, normalized)) return;
     if (normalized.cardOcclusion && !previous.cardOcclusion) {
+      this.releaseDuoDocumentInput();
       this.canvasPointers.cancelSequenceRelays();
       this.setInputFocused(false);
     }
@@ -1527,7 +1528,14 @@ export class BrowserService {
         // The sink is a 4 DIP wheel receiver; rounding it would be a visual regression and could
         // break the wheel-continuity invariant (docs/adr/ADR-20260808-native-browser-wheel-continuity.md).
         this.native.setBorderRadius(active.view, 0);
-        this.setTabVisible(active, true);
+        if (this.viewport.cardOcclusion) {
+          // Keep the latched native wheel receiver mounted without presenting it as a live page to Duo.
+          this.previewingTabId = active.id;
+          this.setTabVisible(active, false);
+          this.native.setVisible(active.view, true);
+        } else {
+          this.setTabVisible(active, true);
+        }
         this.native.setVisible(this.clipView, true);
       } else {
         this.native.setVisible(this.clipView, false);
@@ -1703,7 +1711,8 @@ export class BrowserService {
     if (!tab || tab.sleeping || tab.view.webContents.isDestroyed()) return false;
     const contents = tab.view.webContents;
     const preview = await boundedWait(capturePreview(contents), SLEEP_CAPTURE_TIMEOUT_MS).catch(() => null);
-    if (this.tabs.get(tabId) !== tab || tab.visible || this.busyAutomationTabs.has(tabId) || contents.isDestroyed()) {
+    if (this.tabs.get(tabId) !== tab || tab.visible || this.previewingTabId === tabId
+      || this.busyAutomationTabs.has(tabId) || contents.isDestroyed()) {
       return false;
     }
     const history = contents.navigationHistory;

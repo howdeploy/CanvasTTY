@@ -308,12 +308,15 @@ export class BrowserCanvasGestureController {
   }
 
   viewportChanged(previous: BrowserViewportBounds, next: BrowserViewportBounds): void {
-    if (next.surface !== "native") this.setSnapshotRegion(null);
+    if (next.surface !== "native") {
+      this.setSnapshotRegion(null);
+      this.frameStore.cancelCapture();
+    }
     if (next.surface === "hidden") {
       this.inputFocused = false;
       this.endSequence(false);
     }
-    if (next.surface !== "native" || !sameBrowserCanvasFrameViewport(previous, next)) {
+    if (!sameBrowserCanvasFrameViewport(previous, next)) {
       this.invalidateCapture();
     } else if (previous.cardOcclusion !== next.cardOcclusion) {
       this.sendFreezeFrame();

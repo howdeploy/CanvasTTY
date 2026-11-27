@@ -632,7 +632,7 @@ export function BrowserCard({
             draggable={false}
           />
         )}
-        {!remote && presentation.kind !== "covered" && !freezeFrameDataUrl && sleepPreview && (
+        {!remote && !composition.cardOcclusion && !freezeFrameDataUrl && sleepPreview && (
           <img
             className="browser-card__freeze-frame browser-card__sleep-preview"
             src={sleepPreview}

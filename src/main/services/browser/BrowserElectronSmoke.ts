@@ -274,8 +274,8 @@ async function assertBrowserRendererZoom(service: BrowserService, url: string): 
         `) as { x: number; y: number; width: number; height: number };
         const expected = {
           x: Math.floor(rect.x * zoom), y: Math.floor(rect.y * zoom),
-          width: Math.ceil((rect.x + rect.width) * zoom) - Math.floor(rect.x * zoom),
-          height: Math.ceil((rect.y + rect.height) * zoom) - Math.floor(rect.y * zoom)
+          width: Math.ceil(rect.width * zoom),
+          height: Math.ceil(rect.height * zoom)
         };
         await waitUntil(async () => {
           const clip = owner.contentView.children.find((view) => view.children.some(

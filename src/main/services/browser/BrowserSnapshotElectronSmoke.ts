@@ -19,9 +19,10 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
   const owner = BrowserWindow.getAllWindows().find((window) => !window.getParentWindow());
   assert.ok(owner, "snapshot smoke needs the canvas owner");
   const render = <T>(script: string): Promise<T> => owner.webContents.executeJavaScript(script);
-  const updateSettings = async (patch: Partial<AppSettings>): Promise<void> => {
+  const updateSettings = async (patch: Partial<AppSettings>): Promise<AppSettings> => {
     const settings = await render<AppSettings>(`window.canvasTTY.settings.update(${JSON.stringify(patch)})`);
     owner.webContents.send(IPC.settingsChanged, settings);
+    return settings;
   };
   const bounds = (selector: string): Promise<Rect | null> => render(`
     document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().toJSON() ?? null
@@ -102,6 +103,13 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     const sample = await pixel();
     return sample?.every((value, index) => Math.abs(value - rgb[index]) <= 28);
   });
+  const paintPage = (rgb: Pixel): Promise<void> => page.executeJavaScript(
+    `document.documentElement.style.backgroundColor = ${JSON.stringify(`rgb(${rgb.join(", ")})`)}; void 0`
+  );
+  const snapshotSource = (): Promise<string | null> => render(`(() => {
+    const image = document.querySelector('[data-browser-page-presentation="snapshot"] img.browser-card__freeze-frame');
+    return image?.complete && image.naturalWidth > 0 ? image.currentSrc : null;
+  })()`);
   try {
     const position = await render<{ x: number; y: number }>(`(() => {
       const card = document.querySelector('.browser-card');
@@ -129,12 +137,25 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
 
     const observations: number[] = [];
     for (const rgb of COLORS) {
-      await page.executeJavaScript(`document.documentElement.style.background = ${JSON.stringify(`rgb(${rgb.join(",")})`)}`);
+      await paintPage(rgb);
       await expectColor(rgb);
       observations.push(performance.now());
     }
     const motionTailMs = observations[4] - observations[2];
     assert.ok(motionTailMs < 1600, `successive major paints should resume a faster cadence, took ${Math.round(motionTailMs)} ms`);
+
+    const staticSource = await until("the last dynamic snapshot is decoded before switching to 0 FPS", snapshotSource);
+    const staticSettings = await updateSettings({ browserOverlapSnapshotFps: 0 });
+    assert.equal(staticSettings.browserOverlapSnapshotFps, 0);
+    const staticCaptureStart = captureTimes.length;
+    for (const rgb of [...COLORS.slice(0, 3), BASE]) {
+      await paintPage(rgb);
+      await delay(600);
+      assert.ok(await snapshotSource() === staticSource, "0 FPS must keep the same valid snapshot during page motion");
+      assert.equal(surface()?.clip.getVisible(), false, "the browser became visible through the overlapping card at 0 FPS");
+    }
+    const staticCaptures = captureTimes.length - staticCaptureStart;
+    assert.equal(staticCaptures, 0, "0 FPS must stop periodic captures during page motion");
 
     owner.webContents.focus();
     await click(NOTE_EDITOR);
@@ -148,8 +169,12 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
       && await render("document.querySelector('.browser-card__viewport').dataset.browserPagePresentation === 'live'"));
     assert.deepEqual(surface()?.pageBounds, originalGeometry, "restoring the page moves or resizes it");
     assert.deepEqual(await pageState(), originalPage, "restoring the page reset its form, scroll, or received input");
+    assert.equal(await page.executeJavaScript("getComputedStyle(document.documentElement).backgroundColor"),
+      `rgb(${BASE.join(", ")})`, "the live page lost the document changes made during static overlap");
     assert.equal(page.isDestroyed(), false);
-    console.log("CANVASTTY_BROWSER_SNAPSHOT_SMOKE_READY", JSON.stringify({ quietSamples, motionTailMs: Math.round(motionTailMs) }));
+    console.log("CANVASTTY_BROWSER_SNAPSHOT_SMOKE_READY", JSON.stringify({
+      quietSamples, motionTailMs: Math.round(motionTailMs), staticCaptures
+    }));
   } finally {
     if (!page.isDestroyed()) page.capturePage = pageCapture;
   }

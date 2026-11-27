@@ -39,7 +39,9 @@ test("terminal HTTP(S) links use the preferred browser or the chooser", async ()
   assert.match(app, /<TerminalLinkDialog/);
   assert.match(app, /void openBrowser\(url\)/);
   assert.match(app, /window\.canvasTTY\.external\.openUrl\(url\)/);
-  assert.match(app, /pendingTerminalUrl === null/);
+  assert.match(app, /const otherWindowDialogOpen = [^;]*pendingTerminalUrl !== null/);
+  assert.match(app, /const windowDialogOpen = settingsModal \|\| otherWindowDialogOpen/);
+  assert.match(app, /browserViewVisible=\{[^}]*!windowDialogOpen\}/);
 });
 
 test("system-browser URL bridge is trusted-renderer-only and HTTP(S)-only", async () => {

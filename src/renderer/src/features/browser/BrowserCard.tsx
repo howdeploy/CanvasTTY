@@ -30,7 +30,6 @@ interface BrowserCardProps {
   /** The canvas camera: drags read its zoom when they move; rendering subscribes to what it needs. */
   camera: CameraStore;
   visible: boolean;
-  hudSnapshotRects: readonly BrowserViewportClipBounds[];
   stackIndex: number;
   uiScale: number;
   snapEnabled: boolean;
@@ -38,6 +37,7 @@ interface BrowserCardProps {
   focused: boolean;
   selected: boolean;
   showAgentPresence: boolean;
+  hudSnapshotRects: readonly BrowserViewportClipBounds[];
   /** The current layout's snap targets for this card; asked once when a drag or resize starts. */
   getSnapTargets(): readonly SessionBounds[];
   onBoundsChange(bounds: BrowserCanvasState): void;
@@ -73,7 +73,6 @@ export function BrowserCard({
   locale,
   camera: cameraStore,
   visible,
-  hudSnapshotRects,
   stackIndex,
   uiScale,
   snapEnabled,
@@ -81,6 +80,7 @@ export function BrowserCard({
   focused,
   selected,
   showAgentPresence,
+  hudSnapshotRects,
   getSnapTargets,
   onBoundsChange,
   onActivate,
@@ -154,8 +154,11 @@ export function BrowserCard({
   const duoFooter = Boolean(duo.reply?.state.fullCanvas && duo.reply.state.role !== "idle");
   const [coveredByPendingHud, setCoveredByPendingHud] = useState(false);
   const lastReportedHudCoverage = useRef(false);
-  const viewportState = useRef({ surface, zoom, showAgentPresence, hudSnapshotRects, duoFooter });
-  viewportState.current = { surface, zoom, showAgentPresence, hudSnapshotRects, duoFooter };
+  const hudState = useRef({ hudSnapshotRects, duoFooter });
+  hudState.current = { hudSnapshotRects, duoFooter };
+
+  const viewportState = useRef({ surface, zoom, showAgentPresence });
+  viewportState.current = { surface, zoom, showAgentPresence };
 
   const reportViewport = useCallback((): void => {
     const element = viewport.current;
@@ -163,7 +166,8 @@ export function BrowserCard({
     const rect = element.getBoundingClientRect();
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
     const state = viewportState.current;
-    const covered = state.surface === "native" && clipRect !== undefined && state.hudSnapshotRects.some((hud) =>
+    const { hudSnapshotRects, duoFooter } = hudState.current;
+    const covered = state.surface === "native" && clipRect !== undefined && hudSnapshotRects.some((hud) =>
       Math.max(rect.left, clipRect.left, hud.x) < Math.min(rect.right, clipRect.right, hud.x + hud.width)
       && Math.max(rect.top, clipRect.top, hud.y) < Math.min(rect.bottom, clipRect.bottom, hud.y + hud.height));
     if (lastReportedHudCoverage.current !== covered) {
@@ -176,7 +180,6 @@ export function BrowserCard({
       width: rect.width,
       height: rect.height,
       surface: covered ? "hidden" : state.surface,
-      ...(state.duoFooter ? { duoFooter: true } : {}),
       ...(clipRect ? {
         clipBounds: {
           x: clipRect.left,
@@ -185,6 +188,7 @@ export function BrowserCard({
           height: clipRect.height
         }
       } : {}),
+      ...(duoFooter ? { duoFooter: true } : {}),
       canvasScale: state.zoom,
       showAgentPresence: state.showAgentPresence
     });

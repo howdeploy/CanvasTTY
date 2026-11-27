@@ -232,12 +232,15 @@ test("sticky notes expose a top-right close button wired to deletion", async () 
   assert.match(styles, /\.sticky-note-card__close \{/);
 });
 
-test("Browser occlusion uses the click-to-front order of canvas windows", async () => {
+test("canvas windows use click-to-front stacking and Browser occlusion", async () => {
   const workspace = await readFile(workspacePath, "utf8");
   assert.match(workspace, /closest<HTMLElement>\("\[data-canvas-layer-id\]"\)/);
   assert.match(workspace, /raiseLayer\(layerId\)/);
   assert.match(workspace, /canvasLayerIsOccluded\(browserLayerId, layerOrder, boundsByLayer\)/);
   assert.match(workspace, /!browserOccluded/);
+  // The HUD is a sibling of the transformed scene, so it needs its own screen-space term.
+  assert.match(workspace, /canvasScreenRect\(renderedBrowserCanvas, current\)/);
+  assert.match(workspace, /!browserUnderOverlay/);
 });
 
 test("region members follow the region during the gesture and commit only at release", async () => {

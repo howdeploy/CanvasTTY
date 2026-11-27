@@ -19,6 +19,7 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
   const clipBounds = normalizeClipBounds(bounds.clipBounds, rendererZoomFactor);
   if (bounds.clipBounds !== undefined && !clipBounds) return null;
 
+  // Keep the native page size independent of its fractional position.
   const width = Math.ceil(Math.max(0, bounds.width) * rendererZoomFactor);
   const height = Math.ceil(Math.max(0, bounds.height) * rendererZoomFactor);
   const left = Math.floor(bounds.x * rendererZoomFactor);
@@ -30,7 +31,6 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
   return {
     x: left,
     y: top,
-    // Size independent of sub-DIP position keeps Chromium's layout fixed while panning.
     width,
     height,
     surface: bounds.surface,
@@ -43,14 +43,14 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
 
 /** Two normalized viewports place the page exactly alike (the renderer reports sub-pixel moves that round the same). */
 export function sameBrowserViewport(a: BrowserViewportBounds, b: BrowserViewportBounds): boolean {
+  if (a.duoFooter !== b.duoFooter) return false;
   const clipA = a.clipBounds;
   const clipB = b.clipBounds;
   const sameClip = clipA === undefined || clipB === undefined
     ? clipA === clipB
     : clipA.x === clipB.x && clipA.y === clipB.y && clipA.width === clipB.width && clipA.height === clipB.height;
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height && a.surface === b.surface
-    && a.canvasScale === b.canvasScale && a.showAgentPresence === b.showAgentPresence && sameClip
-    && a.duoFooter === b.duoFooter;
+    && a.canvasScale === b.canvasScale && a.showAgentPresence === b.showAgentPresence && sameClip;
 }
 
 export function clipBrowserViewportBounds(

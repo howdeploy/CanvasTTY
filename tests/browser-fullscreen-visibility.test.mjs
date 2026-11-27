@@ -20,7 +20,7 @@ const unobstructed = {
   commandPaletteOpen: false,
   radialLauncher: null,
   browserOccluded: false,
-  browserUnderPopover: false
+  browserUnderOverlay: false
 };
 
 test("native Browser visibility follows terminal fullscreen enter, switch and exit", () => {
@@ -37,7 +37,7 @@ test("exiting fullscreen still respects every existing Browser visibility blocke
   for (const patch of [
     { browserViewVisible: false }, { homeEditing: true }, { contextMenu: {} },
     { regionEditor: {} }, { commandPaletteOpen: true }, { radialLauncher: {} },
-    { browserOccluded: true }, { browserUnderPopover: true }
+    { browserOccluded: true }, { browserUnderOverlay: true }
   ]) {
     const state = { ...unobstructed, ...patch, fullscreenSessionId: "shell" };
     assert.equal(evaluateVisibility(state), false);

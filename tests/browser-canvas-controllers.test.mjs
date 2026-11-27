@@ -21,7 +21,7 @@ function wheelInput(overrides = {}) {
   };
 }
 
-function gestureHarness({ capturePage = async () => { throw new Error("capture unavailable in unit test"); } } = {}) {
+function gestureHarness() {
   let now = 1_000;
   let focused = false;
   let captureMode = "off";
@@ -38,8 +38,7 @@ function gestureHarness({ capturePage = async () => { throw new Error("capture u
   const trace = [];
   const contents = {
     isDestroyed: () => false,
-    getZoomFactor: () => viewport.canvasScale ?? 1,
-    capturePage
+    capturePage: async () => { throw new Error("capture unavailable in unit test"); }
   };
   const sink = {
     preserve: () => {
@@ -51,8 +50,7 @@ function gestureHarness({ capturePage = async () => { throw new Error("capture u
       return true;
     }
   };
-  const view = { webContents: contents, getBounds: () => viewport };
-  const tab = { id: "tab-1", view, canvasSinkViewport: sink };
+  const tab = { id: "tab-1", view: { webContents: contents }, canvasSinkViewport: sink };
   const owner = {
     isDestroyed: () => false,
     getContentBounds: () => ({ x: 100, y: 120, width: 1_200, height: 900 })
@@ -181,7 +179,8 @@ test("BrowserCanvasGestureController owns freeze, sink, relay, and restoration o
 
 test("wheel over the native HUD freezes the underlying page only when its anchor is exposed", () => {
   let captures = 0;
-  const harness = gestureHarness({ capturePage: async () => { captures++; } });
+  const harness = gestureHarness();
+  harness.contents.capturePage = async () => { captures++; };
   const { controller, trace } = harness;
   const hud = { x: 130, y: 160, width: 70, height: 60 };
   const browser = { x: 100, y: 100, width: 800, height: 600 };

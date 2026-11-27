@@ -748,7 +748,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     settings.uiScale
   );
   // A boolean derived from the camera: the workspace renders only when it flips.
-  const browserUnderPopover = useCameraSelector(camera, (current) => renderedBrowserCanvas !== null
+  const browserUnderOverlay = useCameraSelector(camera, (current) => renderedBrowserCanvas !== null
     && popoverRect !== null && boundsOverlap(canvasScreenRect(renderedBrowserCanvas, current), popoverRect));
   const nativeContentVisible = browserViewVisible && fullscreenSessionId === null && !homeEditing
     && contextMenu === null && regionEditor === null && !commandPaletteOpen && radialLauncher === null;
@@ -1511,8 +1511,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               bounds={withGroupNudge(browserLayerId, renderedBrowserCanvas)}
               locale={settings.locale}
               camera={camera}
-              visible={nativeContentVisible && !browserOccluded && !browserUnderPopover}
-              hudSnapshotRects={hudSnapshotRects}
+              visible={nativeContentVisible && !browserOccluded && !browserUnderOverlay}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
               uiScale={settings.uiScale}
               snapEnabled={settings.snapToGrid}
@@ -1520,6 +1519,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               focused={widgetFocus.id === browserCanvasWidgetId}
               selected={browserSelected}
               showAgentPresence={settings.browserShowAgentPresence}
+              hudSnapshotRects={hudSnapshotRects}
               getSnapTargets={snapTargets.forLayer(browserLayerId)}
               onBoundsChange={onBrowserBoundsChange}
               onActivate={() => {

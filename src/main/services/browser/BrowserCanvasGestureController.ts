@@ -70,11 +70,11 @@ export class BrowserCanvasGestureController {
   private capturePromise: Promise<void> | null = null;
   private captureQueued = false;
   private captureAfterSequence = false;
-  private hudCollisionAnchor: Point | null = null;
   private freezeActive = false;
   private freezeTabId: string | null = null;
   private freezeEventGeneration = 0;
   private nativeSink: BrowserCanvasNativeWheelSink | null = null;
+  private hudCollisionAnchor: Point | null = null;
 
   constructor(
     host: BrowserCanvasGestureHost,
@@ -291,19 +291,6 @@ export class BrowserCanvasGestureController {
     return layout ? { kind: "sink", layout } : { kind: "frozen" };
   }
 
-  hudLayoutChanged(): void {
-    const anchor = this.hudCollisionAnchor;
-    if (!anchor || this.ownerSequence.expired(this.now()) || this.host.hudOwnsPoint(anchor)) return;
-    this.hudCollisionAnchor = null;
-    this.host.requestSurfaceSync();
-  }
-
-  private readonly hudBlocksCollision = (point: Point): boolean => {
-    if (this.nativeSink || !this.host.hudOwnsPoint(point)) return false;
-    this.hudCollisionAnchor = point;
-    return true;
-  };
-
   refreshFrame(): void {
     const viewport = this.host.getViewport();
     const tab = this.host.getActiveTab();
@@ -349,6 +336,19 @@ export class BrowserCanvasGestureController {
       this.endIdleSequence();
     }, BROWSER_CANVAS_WHEEL_IDLE_MS);
   }
+
+  hudLayoutChanged(): void {
+    const anchor = this.hudCollisionAnchor;
+    if (!anchor || this.ownerSequence.expired(this.now()) || this.host.hudOwnsPoint(anchor)) return;
+    this.hudCollisionAnchor = null;
+    this.host.requestSurfaceSync();
+  }
+
+  private readonly hudBlocksCollision = (point: Point): boolean => {
+    if (this.nativeSink || !this.host.hudOwnsPoint(point)) return false;
+    this.hudCollisionAnchor = point;
+    return true;
+  };
 
   private endIdleSequence(): void {
     if (this.host.shouldDeferIdleEnd()) {

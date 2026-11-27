@@ -196,7 +196,7 @@ export class BrowserCanvasPointerRouter {
       || this.canvasDragTabId !== null
     ) return false;
     const frozenTabId = this.host.getFrozenTabId();
-    if (!this.host.isFreezeActive() || frozenTabId === null || !this.pointInsideLiveViewport(mouse, owner)) return false;
+    if (!this.host.isFreezeActive() || frozenTabId === null || !this.pointInsideViewport(mouse, owner)) return false;
     if (mouse.type === "contextMenu") {
       event.preventDefault();
       this.sendFreezePointerInput(frozenTabId, mouse, mouse.button ?? "right", mouse.clickCount ?? 1);
@@ -282,7 +282,9 @@ export class BrowserCanvasPointerRouter {
     event.preventDefault();
     const point = this.ownerPointerClientPoint(owner, sink.pointer, mouse);
     this.host.endWheelSequence();
-    const target = this.pointInsideLiveViewport(point, owner) ? "browser" : "owner";
+    const target = this.host.getViewport().surface === "native" && this.pointInsideViewport(point)
+      ? "browser"
+      : "owner";
     const nextRelay: NativeSinkPointerRelay = {
       tabId: tab.id,
       target,
@@ -380,9 +382,9 @@ export class BrowserCanvasPointerRouter {
       : { ...fallback };
   }
 
-  private pointInsideLiveViewport(point: Point, owner: BrowserWindow): boolean {
+  private pointInsideViewport(point: Point, owner = this.host.getOwner()): boolean {
     const viewport = this.host.getViewport();
-    if (viewport.surface !== "native") return false;
+    if (viewport.surface !== "native" || !owner || owner.isDestroyed()) return false;
     const clip = clipBrowserViewportBounds(viewport, owner.getContentBounds());
     return clip !== null && point.x >= clip.x && point.y >= clip.y
       && point.x < clip.x + clip.width && point.y < clip.y + clip.height;

@@ -1,6 +1,7 @@
 import { duoJpeg } from "./DuoCanvasSurface";
 import { captureDuoNativeLayer, compositeDuoNativeLayers, type DuoNativeLayer } from "./DuoNativeCanvasLayers";
 import { validSurfaceInputs, duoKeyCode, type DuoSurfaceInput, type DuoSurfaceLayer, type DuoSurfaceRect } from "../../shared/duoSurface";
+import type { Point } from "../../shared/contracts.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -28,8 +29,7 @@ import type {
   BrowserTabSnapshot,
   BrowserTabStatus,
   BrowserViewportBounds,
-  CanvasWheelCaptureMode,
-  Point
+  CanvasWheelCaptureMode
 } from "../../shared/contracts.ts";
 import { IPC } from "../../shared/contracts.ts";
 import { AgentRegistry } from "./browser/AgentRegistry.ts";
@@ -414,12 +414,11 @@ export class BrowserService {
   }
 
   focus(): void {
-    if (!this.visible || this.viewport.surface !== "native" || !this.activeTabId
-      || !this.clipView.getVisible() || this.canvasGestures.isFreezeActive) return;
+    if (!this.visible || this.viewport.surface !== "native" || !this.activeTabId) return;
     const owner = this.getOwner();
     if (!owner || owner.isDestroyed() || !owner.isFocused()) return;
     const active = this.tabs.get(this.activeTabId);
-    if (!active?.visible || active.view.webContents.isDestroyed()) return;
+    if (!active || !this.canFocusPage(active) || active.view.webContents.isDestroyed()) return;
     active.view.webContents.focus();
   }
 
@@ -760,9 +759,9 @@ export class BrowserService {
     // placement changes nothing (the window's own moves and resizes resync on their own). A hidden report always
     // runs, since it also ends any gesture in progress.
     if (normalized.surface !== "hidden" && sameBrowserViewport(previous, normalized)) return;
+    this.viewport = normalized;
     if (!previous.duoFooter || !normalized.duoFooter || !normalized.clipBounds
       || !sameDuoRect(previous.clipBounds ?? null, normalized.clipBounds)) this.duoWorkspaceOwnerSize = null;
-    this.viewport = normalized;
     if (normalized.surface === "hidden") {
       this.canvasPointers.cancelNavigationGesture();
     }
@@ -968,7 +967,17 @@ export class BrowserService {
     await this.persistRuntime();
     this.syncViews();
     this.canvasGestures.refreshFrame();
-    this.focus();
+    const owner = this.getOwner();
+    if (
+      this.viewport.surface === "native"
+      && owner
+      && !owner.isDestroyed()
+      && owner.isFocused()
+      && this.canFocusPage(tab)
+      && !tab.view.webContents.isDestroyed()
+    ) {
+      tab.view.webContents.focus();
+    }
     this.emit();
     return this.getState();
   }
@@ -1531,6 +1540,7 @@ export class BrowserService {
     }
     const content = owner.getContentBounds();
     const titlebar = process.platform === "darwin" ? getBrowserCanvasTitlebarState(owner, content) : null;
+    const uncoveredTitlebarHeight = titlebar && !titlebar.ready ? titlebar.bounds.height : 0;
     const footer = this.viewport.duoFooter ? getBrowserCanvasDuoFooterBounds(owner, content) : null;
     const workspaceBottom = this.duoWorkspaceBottom(content, footer?.y);
     const uncoveredFooterTop = process.platform === "darwin" && workspaceBottom !== undefined
@@ -1553,14 +1563,13 @@ export class BrowserService {
     }
 
     const canvasSurface = this.canvasGestures.surfaceDecision(active.id, visibleRectangle, content);
-    const uncoveredTitlebarHeight = titlebar && !titlebar.ready ? titlebar.bounds.height : 0;
     if (canvasSurface.kind !== "normal") {
-      if (canvasSurface.kind === "sink" && exposesNativeChrome(canvasSurface.layout.clip, uncoveredTitlebarHeight, uncoveredFooterTop)) {
-        this.hideBehindNativeChrome(owner, active);
-        return;
-      }
       if (this.presenceWindow && !this.presenceWindow.isDestroyed()) this.presenceWindow.hide();
       if (canvasSurface.kind === "sink") {
+        if (exposesNativeChrome(canvasSurface.layout.clip, uncoveredTitlebarHeight, uncoveredFooterTop)) {
+          this.hideBehindNativeChrome(owner, active);
+          return;
+        }
         this.mountClipTab(owner, active);
         this.native.setBounds(this.clipView, canvasSurface.layout.clip);
         this.native.setBounds(active.view, canvasSurface.layout.view);
@@ -1592,6 +1601,7 @@ export class BrowserService {
     this.mountClipTab(owner, active);
     const wasVisible = active.visible;
     this.native.setBounds(this.clipView, visibleRectangle);
+    syncBrowserCanvasHud(owner, visibleRectangle);
     this.applyPageScale(active);
     this.native.setBounds(active.view, {
       x: this.viewport.x - left,
@@ -1600,51 +1610,10 @@ export class BrowserService {
       height: this.viewport.height
     });
     this.native.setBorderRadius(active.view, pageCornerRadius(this.viewport.canvasScale));
-    syncBrowserCanvasHud(owner, visibleRectangle);
     this.setTabVisible(active, true);
     this.native.setVisible(this.clipView, true);
     if (!wasVisible) this.canvasGestures.refreshFrame();
     this.syncPresenceOverlay({ owner, tabId: active.id, left, top, right, bottom });
-  }
-
-  private sendCanvasPointer(
-    owner: BrowserWindow, tabId: string, mouse: Pick<Electron.MouseInputEvent, "x" | "y" | "clickCount">,
-    type: BrowserCanvasPointerEvent["type"]
-  ): void {
-    this.pointerTabId = type === "leave" ? null : tabId;
-    const payload: BrowserCanvasPointerEvent = {
-      tabId,
-      type,
-      clientX: this.viewport.x + mouse.x,
-      clientY: this.viewport.y + mouse.y,
-      clickCount: type === "down" || type === "up" ? Math.max(1, mouse.clickCount ?? 1) : 0
-    };
-    owner.webContents.send(IPC.browserCanvasPointer, browserCanvasEventToCss(payload, owner.webContents.getZoomFactor()));
-  }
-
-  private releaseBrowserPageInput(owner: BrowserWindow, active: BrowserTab): void {
-    if (this.pointerTabId === active.id) this.sendCanvasPointer(owner, active.id, { x: 0, y: 0 }, "leave");
-    this.releaseDuoDocumentInput();
-    if (active.view.webContents.isFocused()) owner.webContents.focus();
-  }
-
-  private duoWorkspaceBottom(content: Electron.Size, coveredTop: number | undefined): number | undefined {
-    if (!this.viewport.duoFooter || process.platform !== "darwin") return undefined;
-    this.duoWorkspaceOwnerSize ??= { width: content.width, height: content.height };
-    const clip = this.viewport.clipBounds;
-    const bottom = clip ? clip.y + clip.height : 0;
-    if (bottom > 0 && bottom < content.height && this.duoWorkspaceOwnerSize.width === content.width
-      && this.duoWorkspaceOwnerSize.height === content.height) return bottom;
-    // A stale workspace measurement cannot establish where overhang starts in the resized window.
-    return coveredTop ?? 0;
-  }
-
-  private hideBehindNativeChrome(owner: BrowserWindow, active: BrowserTab): void {
-    this.native.setVisible(this.clipView, false);
-    this.releaseBrowserPageInput(owner, active);
-    this.cancelNativeHistoryGesture();
-    this.hideClipView();
-    this.syncPresenceOverlay(null);
   }
 
   private invalidateCanvasSequence(sync = true): void {
@@ -1850,17 +1819,14 @@ export class BrowserService {
 
   private handleNativeHistoryGesture(input: NativeScrollPhase): void {
     if (this.disposed) return;
-    const { surface } = this.viewport;
+    const { x, y, width, height, surface } = this.viewport;
     const owner = this.getOwner();
-    const clip = owner && this.clipView.getBounds();
-    const targetId = this.visible && surface === "native" && !this.canvasGestures.isFreezeActive
-      && this.clipView.getVisible() && owner?.isFocused() && clip
-      && input.x >= clip.x && input.x < clip.x + clip.width && input.y >= clip.y && input.y < clip.y + clip.height
-      && !browserCanvasHudOwnsInput(owner, input)
-      ? this.activeTabId : null;
+    const targetId = this.visible && surface === "native" && owner?.isFocused()
+      && input.x >= x && input.x < x + width && input.y >= y && input.y < y + height ? this.activeTabId : null;
     const previousTab = this.activeTabId;
     const previous = previousTab ? this.historyGesture.snapshot(previousTab) : null;
-    const signal = this.historyGesture.observe(input, targetId);
+    const liveTarget = targetId && owner && this.historyPointIsExposed(owner, input) ? targetId : null;
+    const signal = this.historyGesture.observe(input, liveTarget);
     if (signal) {
       if (signal.gesture.phase === "active") this.canvasGestures.resetPageWheelOwnership();
       this.sendHistoryGesture(signal.tabId, signal.gesture);
@@ -1884,6 +1850,55 @@ export class BrowserService {
         if (!frame.isDestroyed()) frame.send("browser:history-gesture", gesture);
       }
     } else contents.send("browser:history-gesture", gesture);
+  }
+
+  private historyPointIsExposed(owner: BrowserWindow, point: Point): boolean {
+    if (this.canvasGestures.isFreezeActive || !this.clipView.getVisible()) return false;
+    return duoRectContains(this.clipView.getBounds(), point.x, point.y) && !browserCanvasHudOwnsInput(owner, point);
+  }
+
+  private canFocusPage(tab: BrowserTab): boolean {
+    return tab.visible && this.clipView.getVisible() && !this.canvasGestures.isFreezeActive;
+  }
+
+  private sendCanvasPointer(
+    owner: BrowserWindow, tabId: string, mouse: Pick<Electron.MouseInputEvent, "x" | "y" | "clickCount">,
+    type: BrowserCanvasPointerEvent["type"]
+  ): void {
+    this.pointerTabId = type === "leave" ? null : tabId;
+    const payload: BrowserCanvasPointerEvent = {
+      tabId,
+      type,
+      clientX: this.viewport.x + mouse.x,
+      clientY: this.viewport.y + mouse.y,
+      clickCount: type === "down" || type === "up" ? Math.max(1, mouse.clickCount ?? 1) : 0
+    };
+    owner.webContents.send(IPC.browserCanvasPointer, browserCanvasEventToCss(payload, owner.webContents.getZoomFactor()));
+  }
+
+  private releaseBrowserPageInput(owner: BrowserWindow, active: BrowserTab): void {
+    if (this.pointerTabId === active.id) this.sendCanvasPointer(owner, active.id, { x: 0, y: 0 }, "leave");
+    this.releaseDuoDocumentInput();
+    if (active.view.webContents.isFocused()) owner.webContents.focus();
+  }
+
+  private duoWorkspaceBottom(content: Electron.Size, coveredTop: number | undefined): number | undefined {
+    if (!this.viewport.duoFooter || process.platform !== "darwin") return undefined;
+    this.duoWorkspaceOwnerSize ??= { width: content.width, height: content.height };
+    const clip = this.viewport.clipBounds;
+    const bottom = clip ? clip.y + clip.height : 0;
+    if (bottom > 0 && bottom < content.height && this.duoWorkspaceOwnerSize.width === content.width
+      && this.duoWorkspaceOwnerSize.height === content.height) return bottom;
+    // A stale workspace measurement cannot establish where overhang starts in the resized window.
+    return coveredTop ?? 0;
+  }
+
+  private hideBehindNativeChrome(owner: BrowserWindow, active: BrowserTab): void {
+    this.native.setVisible(this.clipView, false);
+    this.releaseBrowserPageInput(owner, active);
+    this.cancelNativeHistoryGesture();
+    this.hideClipView();
+    this.syncPresenceOverlay(null);
   }
 
   private observeOwner(owner: BrowserWindow): void {

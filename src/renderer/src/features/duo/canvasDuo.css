@@ -1,28 +1,4 @@
-.duo-launch {
-  position: fixed;
-  right: 1em;
-  bottom: 1em;
-  z-index: 90;
-  display: inline-flex;
-  align-items: center;
-  gap: .5em;
-  min-height: 2.4em;
-  padding: 0 .75em;
-  border-radius: .7em;
-  color: var(--text);
-  background: var(--surface-soft);
-  font-size: calc(12px * var(--ui-scale, 1));
-  font-weight: 750;
-  white-space: nowrap;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-}
-.titlebar__actions .duo-launch {
-  position: static;
-  max-height: calc(var(--titlebar-height, 44px) - 8px);
-}
-.duo-launch[aria-expanded="true"] { color: var(--text-dark); background: var(--primary); }
-.duo-launch:focus-visible, .duo-panel :focus-visible, .duo-workspace-hud :focus-visible {
+.duo-panel :focus-visible {
   outline: 2px solid var(--secondary);
   outline-offset: 2px;
 }
@@ -51,17 +27,12 @@
   align-items: start;
 }
 .duo-panel__body > :is(.duo-error, .duo-cards, .duo-cursor-design) { grid-column: 1 / -1; }
-.duo-panel :is(h3, p), .duo-workspace-hud p { margin: 0; }
+.duo-panel :is(h3, p) { margin: 0; }
 .duo-panel h3 { font-size: 1.05em; font-weight: 750; }
-.duo-shared-comments summary { cursor: pointer; }
-.duo-muted, .duo-status, .duo-panel label { color: var(--text-muted-on-dark); }
-.duo-status { display: inline-flex; align-items: center; gap: .45em; font-size: .9em; }
-.duo-status-dot { width: .55em; height: .55em; flex: none; border-radius: 50%; background: var(--yellow); }
-.duo-status-dot[data-connected="true"] { background: var(--primary); }
-.duo-launch[aria-expanded="true"] .duo-status-dot[data-connected="true"] { background: var(--text-dark); }
+.duo-muted, .duo-panel label { color: var(--text-muted-on-dark); }
 .duo-error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.duo-section, .duo-shared-comments {
+.duo-section {
   min-width: 0;
   padding: 1em;
   border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
@@ -71,7 +42,7 @@
 .duo-panel .duo-section > * + * { margin-top: .8em; }
 .duo-join label, .duo-manage small { display: block; }
 .duo-join label input { display: block; width: 100%; margin-top: .35em; }
-.duo-choice, .duo-invite-row, .duo-input, .duo-panel__footer, .duo-diagnostics, .duo-shared-comments form {
+.duo-choice, .duo-invite-row, .duo-input, .duo-panel__footer, .duo-diagnostics {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -86,7 +57,7 @@
 .duo-choice label:first-child { flex: 1 1 10em; }
 .duo-manage span { color: var(--text); }
 .duo-manage small { margin-top: .2em; }
-.duo-panel input:not([type="checkbox"]), .duo-workspace-hud :is(input, select) {
+.duo-panel input:not([type="checkbox"]) {
   min-width: 0;
   min-height: 2.5em;
   padding: .45em .65em;
@@ -103,23 +74,6 @@
   margin: .22em 0 0;
   accent-color: var(--primary);
 }
-.duo-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: .45em;
-  min-height: 2.5em;
-  padding: .45em .75em;
-  border-radius: .65em;
-  color: var(--text);
-  background: var(--surface-soft);
-  font-weight: 700;
-  cursor: pointer;
-}
-.duo-action:hover:not(:disabled) { box-shadow: inset 0 0 0 1px var(--secondary); }
-.duo-action:disabled { opacity: .5; cursor: default; }
-.duo-action--primary { color: var(--text-dark); background: var(--primary); }
-.duo-action--danger { color: var(--danger); }
 .duo-panel__footer {
   flex: 0 0 auto;
   justify-content: space-between;
@@ -142,72 +96,8 @@
 }
 .duo-screen pre { min-height: 9em; margin: 0; padding: .85em; font: .92em/1.45 var(--font-mono); color: var(--text); user-select: text; }
 .duo-input label { display: grid; flex: 1 1 100%; gap: .35em; }
-.duo-invite-row input, .duo-input > input, .duo-shared-comments form input { flex: 1 1 10em; }
+.duo-invite-row input, .duo-input > input { flex: 1 1 10em; }
 .duo-invite-row input { font-family: var(--font-mono); }
-.duo-comments { display: grid; gap: .4em; max-height: 8em; overflow: auto; overflow-wrap: anywhere; }
-.duo-comments:empty { display: none; }
-
-.duo-workspace-hud {
-  position: fixed;
-  left: 50%;
-  bottom: 1em;
-  transform: translateX(-50%);
-  z-index: 80;
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: .5em;
-  width: max-content;
-  max-width: calc(100% - 2em);
-  padding: .55em .7em;
-  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
-  border-radius: .85em;
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-lg);
-  font-size: calc(12px * var(--ui-scale, 1));
-}
-.duo-workspace-hud > strong { margin-inline-end: .2em; }
-.duo-workspace-hud > [role="alert"] {
-  max-width: 24em;
-  color: var(--danger);
-  overflow-wrap: anywhere;
-}
-.duo-shared-comments {
-  padding: .4em .65em;
-  font-weight: 700;
-}
-.duo-shared-comments[open] {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + .55em);
-  width: min(29em, calc(100vw - 2em));
-  padding: .85em;
-  background: var(--surface);
-  box-shadow: var(--shadow-lg);
-}
-.duo-shared-comments select, .duo-shared-comments .duo-comments { display: block; width: 100%; margin-block: .6em; font-weight: 400; }
-.duo-shared-comments .duo-comments:empty { display: none; }
-.duo-shared-comments .duo-comments p + p { margin-top: .4em; }
-
-.app--duo-full { display: flex; flex-direction: column; }
-.app--duo-full > .titlebar { flex: none; }
-.app--duo-full .app__content { height: auto; min-height: 0; flex: 1; }
-.app--duo-full .duo-workspace-hud {
-  position: relative;
-  inset: auto;
-  order: 1;
-  flex: none;
-  transform: none;
-  width: 100%;
-  max-width: none;
-  min-height: 62px;
-  padding-inline: 1em;
-  border-radius: 0;
-  box-shadow: none;
-}
-.app--duo-full .duo-shared-comments[open] { right: 1em; }
-.app--macos-fullscreen.app--duo-full .duo-workspace-hud { padding-inline-end: 6em; }
 
 .duo-cursor, .duo-canvas-cursor {
   position: absolute;
@@ -355,5 +245,4 @@
 @media (max-width: 670px) {
   .duo-panel__body:is([data-role="idle"], [data-role="host"]) { grid-template-columns: minmax(0, 1fr); }
   .duo-panel__footer { padding-inline: 1em; }
-  .duo-workspace-hud > strong { display: none; }
 }

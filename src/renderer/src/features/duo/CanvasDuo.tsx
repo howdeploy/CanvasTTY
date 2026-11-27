@@ -1,16 +1,20 @@
 import "./canvasDuo.css";
 import { duoWorkspace, useDuoWorkspace } from "./duoWorkspaceRuntime";
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LocaleId } from "../../../../shared/contracts";
 import { DUO_CURSOR_DESIGNS, DUO_CURSOR_NICKNAME_MAX_LENGTH, normalizeDuoCursorNickname, type DuoCommand, type DuoCursorDesign, type DuoReply, type DuoSnapshot, type DuoState } from "../../../../shared/canvasDuo";
 import { defaultDuoCursorDesign, duoCursorName, DuoCursorMark } from "./DuoCursorMark";
 import { UiIcon } from "../../components/UiIcon";
 import { useModalFocus } from "../../lib/useModalFocus";
 import { Segmented } from "../settings/SettingsControls";
+import { openHudDialog, useHudActionButton } from "../workspace/browserHudFocus";
+import { CanvasHudPanel } from "../workspace/CanvasHudPanel";
 const EMPTY: DuoState = { role: "idle", invites: [], expiresAt: 0, available: [], selected: [], controlled: [], peer: false };
-export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNickname = "", onCursorDesignChange, onCursorNicknameChange, onVisibilityChange, onCreateShared, onGoHome, onCreateNote }: {
+export default function CanvasDuo({ titlebarSlot, fullscreenHud = false, windowDialogOpen, locale, cursorDesign, cursorNickname = "", onCursorDesignChange, onCursorNicknameChange, onVisibilityChange, onCreateShared, onGoHome, onCreateNote }: {
+  windowDialogOpen: boolean;
   titlebarSlot: HTMLDivElement | null;
+  fullscreenHud?: boolean;
   locale: LocaleId;
   cursorDesign?: DuoCursorDesign;
   cursorNickname?: string;
@@ -34,6 +38,7 @@ export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNi
   const [manage, setManage] = useState(false);
   const [commentCard, setCommentCard] = useState("");
   const [sharedComment, setSharedComment] = useState("");
+  const [commentsWorkspace, setCommentsWorkspace] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [diagnosticStatus,setDiagnosticStatus]=useState("");
@@ -41,6 +46,9 @@ export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNi
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [comments, setComments] = useState<Record<string, string>>({});
   const active = useRef(true); const lastCursor = useRef(0); const panel = useRef<HTMLElement>(null);
+  const { attach: attachLaunch, restore: restoreLaunchFocus } = useHudActionButton(open || windowDialogOpen);
+  const openedFromLaunch = useRef(false);
+  const commentsToggle = useRef<HTMLButtonElement>(null);
   const lastState = useRef(EMPTY);
   const apply = (reply: DuoReply): void => {
     if (!active.current) return;
@@ -62,7 +70,10 @@ export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNi
     }
     setState(reply.state);
     if (reply.snapshot) setSnapshot(duoWorkspace.get().reply?.snapshot ?? reply.snapshot);
-    if (reply.state.role === "idle") setSnapshot(null);
+    if (reply.state.role === "idle") {
+      setSnapshot(null);
+      setCommentsWorkspace(null);
+    }
   };
   const changeOpen = (value: boolean): void => {
     if (!value) setNicknameDraft(null);
@@ -70,7 +81,12 @@ export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNi
     onVisibilityChange(value);
   };
   useEffect(() => { active.current = true; void window.canvasTTY.duo.command({ action: "state" }).then(reply => { if (!active.current) return; apply(reply); setSelected(reply.state.selected); setControlled(reply.state.controlled); }).catch(e => { if (active.current) setError(String(e)); }); return () => { active.current = false; onVisibilityChange(false); }; }, []);
-  useModalFocus(panel, open);
+  useModalFocus(panel, open, restoreLaunchFocus);
+  useLayoutEffect(() => {
+    if (open || !openedFromLaunch.current) return;
+    openedFromLaunch.current = false;
+    restoreLaunchFocus();
+  }, [open, restoreLaunchFocus]);
   useEffect(() => {
     const receive = (): void => { void window.canvasTTY.duo.command({action:'invitation'}).then(reply=>{
       if(active.current && reply.invitation){ setInvite(reply.invitation); changeOpen(true); }
@@ -101,8 +117,13 @@ export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNi
     void window.canvasTTY.duo.command({ action: "cursor", cardId, x: Math.max(0, Math.min(1, (event.clientX - r.left) / r.width)), y: Math.max(0, Math.min(1, (event.clientY - r.top) / r.height)), design: cursorDesign, nickname: cursorNickname }).catch(() => undefined);
   };
   const shared = workspace.reply?.snapshot;
-  const sharedActive = Boolean(workspace.reply && workspace.reply.state.role!=="idle");
-  const selectedCommentCard = shared?.cards.some(c=>c.id===commentCard) ? commentCard : (state.fullCanvas?"canvas":shared?.cards[0]?.id ?? "");
+  const sharedState = workspace.reply?.state ?? EMPTY;
+  const sharedActive = sharedState.role !== "idle";
+  const sharedFullCanvas = sharedActive && sharedState.fullCanvas === true;
+  const sharedWorkspaceId = sharedState.workspaceId ?? "";
+  const commentsOpen = sharedFullCanvas && commentsWorkspace === sharedWorkspaceId;
+  const selectedCommentCard = shared?.cards.some((card) => card.id === commentCard)
+    ? commentCard : sharedFullCanvas ? "canvas" : shared?.cards[0]?.id ?? "";
   const status = workspace.connected ? (ru ? "Подключено" : "Connected")
     : state.status === "waiting" ? (ru ? "Ожидаем гостя" : "Waiting for guest")
       : state.role === "idle" ? "" : (ru ? "Нет связи" : "Disconnected");
@@ -111,19 +132,61 @@ export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNi
   const selectedCursorDesign = cursorDesign ?? defaultDuoCursorDesign(state.role);
   const nextNickname = normalizeDuoCursorNickname(nicknameDraft ?? cursorNickname) ?? "";
   const launchLabel = status ? `Duo · ${status}` : "Duo";
-  const launch = <button type="button" className="duo-launch" onClick={() => changeOpen(!open)}
-    aria-label={launchLabel} title={launchLabel} aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? "canvas-duo-panel" : undefined}>
+  const launch = <button ref={attachLaunch} type="button" className="duo-launch" onClick={event => {
+    if (open) changeOpen(false);
+    else void openHudDialog(event.currentTarget, () => {
+      openedFromLaunch.current = true;
+      changeOpen(true);
+    });
+  }} aria-label={launchLabel} title={launchLabel} aria-haspopup="dialog" aria-expanded={open}
+    aria-controls={open && !fullscreenHud && !titlebarSlot ? "canvas-duo-panel" : undefined}>
     <UiIcon name="app-window" size="1.05em" /><span>Duo</span>
     {status && <span className="duo-status-dot" data-connected={workspace.connected} aria-hidden="true" />}
   </button>;
-  return <>
-    {sharedActive && <aside className="duo-workspace-hud" aria-label={ru ? "Общий холст" : "Shared canvas"}>
+  const commentsLabel = ru ? "Комментарии" : "Comments";
+  const closeComments = (event: React.KeyboardEvent): void => {
+    if (!commentsOpen || event.defaultPrevented || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    setCommentsWorkspace(null);
+    const trigger = commentsToggle.current;
+    if (!trigger) return;
+    if (trigger.ownerDocument === document) trigger.focus({ preventScroll: true });
+    else void window.canvasTTY.browser.focusHudPanel("duo-footer").then((focused) => {
+      if (focused && trigger.isConnected) trigger.focus({ preventScroll: true });
+    });
+  };
+  const commentFields = <>
+    <select aria-label={ru ? "Куда добавить комментарий" : "Comment target"}
+      value={selectedCommentCard} onChange={(event) => setCommentCard(event.target.value)}>
+      {sharedFullCanvas && <option value="canvas">{ru ? "Весь холст" : "Entire canvas"}</option>}
+      {shared?.cards.map((card) => <option key={card.id} value={card.id}>{card.title}</option>)}
+    </select>
+    <div className="duo-comments" aria-live="polite">
+      {shared?.comments.filter((comment) => comment.cardId === selectedCommentCard).map((comment) => (
+        <p key={comment.id}><b>{comment.author === "host" ? (ru ? "Хост" : "Host") : (ru ? "Гость" : "Guest")}</b> {comment.text}</p>
+      ))}
+    </div>
+    <form onSubmit={(event) => {
+      event.preventDefault();
+      void duoWorkspace.command({ action: "comment", cardId: selectedCommentCard, text: sharedComment })
+        .then(() => setSharedComment("")).catch(() => undefined);
+    }}>
+      <input aria-label={ru ? "Общий комментарий" : "Shared comment"} value={sharedComment} maxLength={1000}
+        onChange={(event) => setSharedComment(event.target.value)} placeholder={ru ? "Комментарий…" : "Comment…"} />
+      <button className="duo-action" disabled={!selectedCommentCard || !sharedComment.trim() || (state.role === "guest" && !workspace.connected)}>
+        {ru ? "Отправить" : "Send"}
+      </button>
+    </form>
+  </>;
+  const sharedHud = sharedActive && <aside className={`duo-workspace-hud${sharedFullCanvas ? " duo-workspace-hud--footer" : ""}`}
+      aria-label={ru ? "Общий холст" : "Shared canvas"} data-canvas-wheel-priority="local">
       <strong>Duo · {role}</strong>
       <span className="duo-status" role="status"><span className="duo-status-dot" data-connected={workspace.connected} />{status}</span>
       <button type="button" className="duo-action" disabled={state.role==="guest" && (!workspace.connected || !shared?.manage)} onClick={()=>{if(state.role==="guest"&&state.fullCanvas&&!state.documentSync){void duoWorkspace.command({action:"surface-action",name:"terminal"}).catch(()=>undefined);}else onCreateShared();}}>
         <UiIcon name="terminal" size="1em" />{ru ? "Терминал" : "Terminal"}
       </button>
-      {state.fullCanvas && <>
+      {sharedFullCanvas && <>
         <button type="button" className="duo-action" disabled={state.role==='guest'&&(!workspace.connected||!state.manage)} onClick={()=>{if(state.documentSync)onCreateNote();else void duoWorkspace.command({action:'surface-action',name:'note'}).catch(()=>undefined);}}>
           <UiIcon name="sticky-note" size="1em" />{ru ? "Заметка" : "Note"}
         </button>
@@ -133,16 +196,26 @@ export default function CanvasDuo({ titlebarSlot, locale, cursorDesign, cursorNi
       </>}
       <button type="button" className="duo-action duo-action--danger" onClick={()=>void run({action:"stop"})}>{ru ? "Отключиться" : "Disconnect"}</button>
       {workspace.error && <p role="alert">{workspace.error}</p>}
-      <details className="duo-shared-comments" open={state.fullCanvas?undefined:true}><summary>{ru ? "Комментарии" : "Comments"}</summary>
-        <select aria-label={ru ? "Куда добавить комментарий" : "Comment target"} value={selectedCommentCard} onChange={e=>setCommentCard(e.target.value)}>{state.fullCanvas&&<option value="canvas">{ru ? "Весь холст" : "Entire canvas"}</option>}{shared?.cards.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}</select>
-        <div className="duo-comments" aria-live="polite">{shared?.comments.filter(c=>c.cardId===selectedCommentCard).map(c=><p key={c.id}><b>{c.author === "host" ? (ru ? "Хост" : "Host") : (ru ? "Гость" : "Guest")}</b> {c.text}</p>)}</div>
-        <form onSubmit={e=>{e.preventDefault();void duoWorkspace.command({action:"comment",cardId:selectedCommentCard,text:sharedComment}).then(()=>setSharedComment("")).catch(()=>undefined);}}>
-          <input aria-label={ru ? "Общий комментарий" : "Shared comment"} value={sharedComment} maxLength={1000} onChange={e=>setSharedComment(e.target.value)} placeholder={ru ? "Комментарий…" : "Comment…"} />
-          <button className="duo-action" disabled={!selectedCommentCard || !sharedComment.trim() || (state.role==="guest"&&!workspace.connected)}>{ru ? "Отправить" : "Send"}</button>
-        </form>
-      </details>
-    </aside>}
-    {titlebarSlot ? createPortal(launch, titlebarSlot) : launch}
+      {sharedFullCanvas ? <button ref={commentsToggle} type="button" className="duo-shared-comments duo-comments-toggle"
+        aria-expanded={commentsOpen} onClick={() => setCommentsWorkspace(commentsOpen ? null : sharedWorkspaceId)}
+        onKeyDown={closeComments}>
+        <UiIcon name="chevron" size="1em" />{commentsLabel}
+      </button> : <details className="duo-shared-comments" open>
+        <summary>{commentsLabel}</summary>
+        {commentFields}
+      </details>}
+    </aside>;
+  return <>
+    {sharedFullCanvas ? <CanvasHudPanel id="duo-footer" style={{ visibility: windowDialogOpen ? "hidden" : undefined }}>{sharedHud}</CanvasHudPanel> : sharedHud}
+    {sharedFullCanvas && <CanvasHudPanel id="duo-comments" style={{ display: commentsOpen && !windowDialogOpen ? undefined : "none" }}>
+      <section className="duo-shared-comments duo-comments-panel" aria-label={commentsLabel} hidden={!commentsOpen}
+        data-canvas-wheel-priority="local" onKeyDown={closeComments}>
+        {commentFields}
+      </section>
+    </CanvasHudPanel>}
+    {fullscreenHud ? <CanvasHudPanel id="duo-launch" style={{ visibility: windowDialogOpen ? "hidden" : undefined }}>
+      {launch}
+    </CanvasHudPanel> : titlebarSlot ? createPortal(launch, titlebarSlot) : launch}
     {open && <div className="dialog-backdrop duo-backdrop" onMouseDown={event => {
       if (event.target === event.currentTarget) changeOpen(false);
     }}>

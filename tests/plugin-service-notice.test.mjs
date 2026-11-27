@@ -179,13 +179,12 @@ test("the toast shows the notice's button only when it has one", async (t) => {
   const plain = renderToStaticMarkup(createElement(Toast, { message: "Saved" }));
   assert.match(plain, /class="toast toast--visible"/u);
   assert.doesNotMatch(plain, /<button/u);
-  // A routine notice is announced politely, never as an alert, and the live region exists while the toast is hidden.
-  assert.match(renderToStaticMarkup(createElement(Toast, { message: null })), /^<div class="toast [^"]*" role="status">/u);
-  assert.match(plain, /role="status"/u);
+  // The owner has the persistent live region; the visual HUD doesn't announce the same toast again.
+  assert.match(plain, /aria-hidden="true"/u);
   const text = pluginServiceNoticeText("native-code-off", "ru");
   const actionable = renderToStaticMarkup(createElement(Toast, { message: text, action: { label: pluginServiceNoticeText("open", "ru"), run: () => undefined } }));
   assert.match(actionable, /toast--action/u);
-  assert.match(actionable, /role="status"/u);
+  assert.doesNotMatch(actionable, /aria-hidden="true"/u);
   assert.doesNotMatch(actionable, /role="alert"/u);
   assert.match(actionable, /<button class="toast__action" type="button">Открыть настройки<\/button>/u);
   assert.ok(actionable.includes(text));
@@ -200,6 +199,7 @@ function assertNoticeWired({ frame, app, settings, ipc }) {
   // Open settings uses the same destination as the HOME links: Agents scrolls to Extension native code.
   assert.match(app, /setSettingsTarget\(section === "agents" \? \{ section, label: "pluginNativeCode" \} : \{ section \}\)/u);
   assert.match(app, /<Toast message=\{toast\} action=\{toastAction\} \/>/u);
+  assert.match(app, /<div className="toast-announcement" role="status">\{toast\}.*?<\/div>\s*<CanvasHudPanel id="toast"/u);
   assert.match(settings, /<section\s+className="setting-group setting-group--field setting-group--stacked agent-hooks plugin-services"\s+data-setting-label=\{t\(locale, "pluginNativeCode"\)\}\s+tabIndex=\{-1\}\s*>/u);
   // The service request path still checks the manager before the supervisor.
   assert.match(ipc, /plugins\.assertService\(pluginId, serviceId\);\s+return pluginServices\.request/u);

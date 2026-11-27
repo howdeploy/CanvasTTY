@@ -10,6 +10,7 @@ import {
   browserCanvasNavigationCursor
 } from "./BrowserCanvasCursor.ts";
 import { browserCanvasNavigationPointerType } from "./BrowserCanvasWheel.ts";
+import { clipBrowserViewportBounds } from "./BrowserViewport.ts";
 
 export interface BrowserCanvasPointerTab {
   id: string;
@@ -144,7 +145,7 @@ export class BrowserCanvasPointerRouter {
     owner: BrowserWindow
   ): boolean {
     if (this.relayNativeSinkFromOwner(event, mouse, owner)) return true;
-    if (this.relayFreezeFromOwner(event, mouse)) return true;
+    if (this.relayFreezeFromOwner(event, mouse, owner)) return true;
     return this.relayCanvasDragFromOwner(event, mouse);
   }
 
@@ -170,7 +171,7 @@ export class BrowserCanvasPointerRouter {
     }
   }
 
-  private relayFreezeFromOwner(event: Electron.Event, mouse: Electron.MouseInputEvent): boolean {
+  private relayFreezeFromOwner(event: Electron.Event, mouse: Electron.MouseInputEvent, owner: BrowserWindow): boolean {
     const relay = this.freezePointerRelay;
     if (relay) {
       if (!freezePointerEvent(mouse)) return false;
@@ -195,7 +196,7 @@ export class BrowserCanvasPointerRouter {
       || this.canvasDragTabId !== null
     ) return false;
     const frozenTabId = this.host.getFrozenTabId();
-    if (!this.host.isFreezeActive() || frozenTabId === null || !this.pointInsideViewport(mouse)) return false;
+    if (!this.host.isFreezeActive() || frozenTabId === null || !this.pointInsideLiveViewport(mouse, owner)) return false;
     if (mouse.type === "contextMenu") {
       event.preventDefault();
       this.sendFreezePointerInput(frozenTabId, mouse, mouse.button ?? "right", mouse.clickCount ?? 1);
@@ -281,9 +282,7 @@ export class BrowserCanvasPointerRouter {
     event.preventDefault();
     const point = this.ownerPointerClientPoint(owner, sink.pointer, mouse);
     this.host.endWheelSequence();
-    const target = this.host.getViewport().surface === "native" && this.pointInsideViewport(point)
-      ? "browser"
-      : "owner";
+    const target = this.pointInsideLiveViewport(point, owner) ? "browser" : "owner";
     const nextRelay: NativeSinkPointerRelay = {
       tabId: tab.id,
       target,
@@ -381,12 +380,12 @@ export class BrowserCanvasPointerRouter {
       : { ...fallback };
   }
 
-  private pointInsideViewport(point: Point): boolean {
+  private pointInsideLiveViewport(point: Point, owner: BrowserWindow): boolean {
     const viewport = this.host.getViewport();
-    return point.x >= viewport.x
-      && point.y >= viewport.y
-      && point.x < viewport.x + viewport.width
-      && point.y < viewport.y + viewport.height;
+    if (viewport.surface !== "native") return false;
+    const clip = clipBrowserViewportBounds(viewport, owner.getContentBounds());
+    return clip !== null && point.x >= clip.x && point.y >= clip.y
+      && point.x < clip.x + clip.width && point.y < clip.y + clip.height;
   }
 
   private relayCanvasDragFromOwner(

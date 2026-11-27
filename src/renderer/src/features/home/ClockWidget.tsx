@@ -5,12 +5,14 @@ import { WallpaperView } from "../skins/WallpaperView";
 import { PixelDigits } from "./PixelDigits";
 import "./homeTime.css";
 const HomeTimeEditor = lazy(() => import("./HomeTimeEditor"));
-export default function ClockWidget({ locale, now, settings, onChange }: {
+export default function ClockWidget({ locale, now, settings, onChange, onEditorPresenceChange }: {
   locale: LocaleId; now: Date; settings: AppSettings; onChange?(patch: Partial<AppSettings>): Promise<void>;
+  onEditorPresenceChange?(present: boolean): void;
 }): React.JSX.Element {
   const config = useMemo(() => normalizeHomeTime(settings.homeTime), [settings.homeTime]);
   const ru = locale === "ru", formatLocale = ru ? "ru-RU" : "en-GB";
   const [editing, setEditing] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const [editorPresent, setEditorPresent] = useState(false);
   const [tick, setTick] = useState(() => now.getTime());
   const ticking = config.showSeconds || config.timers.some(timer => timer.status === "running" && timerRemaining(timer, Date.now()) > 0);
   useEffect(() => {
@@ -83,6 +85,12 @@ export default function ClockWidget({ locale, now, settings, onChange }: {
       })}</div>}
     </div>}
     {error && <span role="alert" className="clock-tile__error">{error}</span>}
-    {editing && onChange && <Suspense fallback={null}><HomeTimeEditor settings={settings} onSave={onChange} onClose={() => setEditing(false)} /></Suspense>}
+    {(editing || editorPresent) && onChange && <Suspense fallback={null}>
+      <HomeTimeEditor settings={settings} open={editing} onSave={onChange} onClose={() => setEditing(false)}
+        onPresenceChange={(present) => {
+          setEditorPresent(present);
+          onEditorPresenceChange?.(present);
+        }} />
+    </Suspense>}
   </section>;
 }

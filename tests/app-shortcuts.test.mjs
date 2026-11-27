@@ -167,10 +167,11 @@ test("App restores native Command+A before its native-input guard without interc
   const actions = [];
   const window = { canvasTTY: { window: { isMacOS: true } } };
   const settings = { shortcuts: { toggleFullscreen: "Meta+F", home: "Home", renameWindow: "F2" } };
-  const createHandler = new Function("window", "settings", "performShortcut", "handleMacNativeSelectAll", "shouldKeepNativeKeyboardInput", "isShortcutCaptureTarget", "isRenameInputTarget", "matchesShortcut", "shortcutReferenceOpen", "handoffRemarkIds", "usageHistoryOpen", "duoOpen", `return (event) => {${body}}`);
-  const handoffHandler = (handoffRemarkIds = null) => createHandler(window, settings, (action) => actions.push(action), handleMacNativeSelectAll,
-    shouldKeepNativeKeyboardInput, isShortcutCaptureTarget, isRenameInputTarget, matchesShortcut, false, handoffRemarkIds, false, false);
-  const handler = handoffHandler();
+  const createHandler = new Function("window", "settings", "performShortcut", "handleMacNativeSelectAll", "shouldKeepNativeKeyboardInput", "isShortcutCaptureTarget", "isRenameInputTarget", "matchesShortcut", "shortcutReferenceOpen", "handoffRemarkIds", "usageHistoryOpen", "duoOpen", "settingsModal", "clockEditorPresent", `return (event) => {${body}}`);
+  const appHandler = ({ handoffRemarkIds = null, settingsModal = false, clockEditorPresent = false } = {}) =>
+    createHandler(window, settings, (action) => actions.push(action), handleMacNativeSelectAll, shouldKeepNativeKeyboardInput,
+      isShortcutCaptureTarget, isRenameInputTarget, matchesShortcut, false, handoffRemarkIds, false, false, settingsModal, clockEditorPresent);
+  const handler = appHandler();
   const event = (target, changes = {}) => {
     const state = { prevented: false, stopped: false };
     return { ...keyEvent("ф", { code: "KeyA", metaKey: true }), target, repeat: false, state,
@@ -228,7 +229,7 @@ test("App restores native Command+A before its native-input guard without interc
   assert.equal(otherPlatform.selectionStart, 4);
   assert.deepEqual(actions, []);
   window.canvasTTY.window.isMacOS = true;
-  const modalHandler = handoffHandler(["remark-1"]);
+  const modalHandler = appHandler({ handoffRemarkIds: ["remark-1"] });
   for (const field of [new InputTarget(), new TextareaTarget()]) {
     const input = event(field);
     modalHandler(input);
@@ -240,7 +241,11 @@ test("App restores native Command+A before its native-input guard without interc
     { key: "Home", code: "Home", metaKey: false },
     { key: "F2", code: "F2", metaKey: false },
     { key: "f", code: "KeyF" }
-  ]) modalHandler(event(new ElementTarget(), changes));
+  ]) {
+    modalHandler(event(new ElementTarget(), changes));
+    appHandler({ settingsModal: true })(event(new ElementTarget(), changes));
+    appHandler({ clockEditorPresent: true })(event(new ElementTarget(), changes));
+  }
   assert.deepEqual(actions, []);
   handler(event(new ElementTarget(), { key: "Home", code: "Home", metaKey: false }));
   assert.deepEqual(actions, ["home"]);

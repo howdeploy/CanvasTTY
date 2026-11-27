@@ -14,6 +14,7 @@ import {
   type CanvasWheelDeltas
 } from "../../../../shared/canvasNavigation";
 import { routeCanvasWheelEvent } from "./canvasWheelRouting";
+import { bindHudInputWindows } from "./browserHudDocument";
 import { createGestureSettle } from "./gestureSettle";
 import { createRafAccumulator } from "./rafAccumulator";
 import type { CanvasWidgetFocusState } from "./useCanvasWidgetFocus";
@@ -161,7 +162,7 @@ export function useCanvasWheelNavigation({
     setCanvasOverrideActive(navigationActive);
   }), [viewport]);
 
-  useEffect(() => {
+  useEffect(() => bindHudInputWindows((target) => {
     const pressedButtons = new Set<CanvasNavigationMouseButton>();
     const reservedButtons = new Set<CanvasNavigationMouseButton>();
     const releaseButtons = (): void => {
@@ -220,18 +221,20 @@ export function useCanvasWheelNavigation({
         shiftKey: event.shiftKey
       });
     };
-    window.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("pointerup", handlePointerUp, true);
-    window.addEventListener("pointercancel", releaseButtons, true);
-    window.addEventListener("blur", releaseButtons);
+    target.addEventListener("pointerdown", handlePointerDown, true);
+    target.addEventListener("pointerup", handlePointerUp, true);
+    target.addEventListener("pointercancel", releaseButtons, true);
+    target.addEventListener("blur", releaseButtons);
     return () => {
-      window.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("pointerup", handlePointerUp, true);
-      window.removeEventListener("pointercancel", releaseButtons, true);
-      window.removeEventListener("blur", releaseButtons);
+      if (!target.closed) {
+        target.removeEventListener("pointerdown", handlePointerDown, true);
+        target.removeEventListener("pointerup", handlePointerUp, true);
+        target.removeEventListener("pointercancel", releaseButtons, true);
+        target.removeEventListener("blur", releaseButtons);
+      }
       releaseButtons();
     };
-  }, []);
+  }), []);
 
   useEffect(() => {
     const element = viewport.current;

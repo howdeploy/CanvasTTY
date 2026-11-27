@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
 import { EvenG2Controller } from "./services/companion/EvenG2Controller";
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, Menu, net, Notification, protocol, safeStorage, session } from "electron";
+import { app, BrowserWindow, dialog, Menu, net, Notification, protocol, safeStorage, session, WebContentsView } from "electron";
 import {
   IPC,
   type LocaleId,
@@ -72,6 +72,7 @@ import { AgentIsolation } from "./services/isolation/AgentIsolation";
 import type { AgentProviderId, LaunchProfileId } from "../shared/contracts";
 import { HermesHudService } from "./services/HermesHudService";
 import { BrowserService, type BrowserServiceOptions } from "./services/BrowserService";
+import { installBrowserCanvasHud } from "./services/browser/BrowserCanvasHud";
 import { CanvasNavigationInputController } from "./services/CanvasNavigationOverride";
 import { activeCanvasWheelBinding } from "../shared/canvasNavigation";
 import type { ProviderSmokeTarget } from "./services/browser/ProviderElectronSmoke";
@@ -298,7 +299,14 @@ function createWindow(): BrowserWindow {
   // A fresh window is not closing; the previous one's flag must not leak in.
   mainWindowClosing = false;
 
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  installBrowserCanvasHud(window, {
+    createView: (webContents) => new WebContentsView({ webContents }),
+    attachInput: (contents) => {
+      canvasNavigationInput?.attach(contents, { preventMouseBindings: false });
+      attachEditContextMenu(contents, () => editMenuLocale(),
+        (template) => Menu.buildFromTemplate(template).popup({ window }));
+    }
+  });
   window.webContents.on("before-input-event", (_event, input) => {
     if (input.type !== "keyDown" || (!input.control && !input.meta)
       || (input.code !== "KeyC" && input.code !== "KeyV")) return;
@@ -1250,6 +1258,11 @@ async function startApplication(): Promise<void> {
 }
 
 function buildProviderCliRegistry(): ProviderCliRegistry {
+  if (process.env.CANVASTTY_BROWSER_SMOKE_URL) {
+    // The local browser fixture uses a synthetic actor; app boot must not query
+    // the operator's configured agents while running it.
+    return createProviderCliRegistry({ inspectCandidate: () => "missing" });
+  }
   const providerSmoke = process.env.CANVASTTY_PROVIDER_SMOKE;
   const smokeOverrides = providerSmoke ? {
     ...(process.env.CANVASTTY_PROVIDER_SMOKE_KIMI_COMMAND

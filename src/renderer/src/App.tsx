@@ -75,6 +75,10 @@ import type { FileSessionOption } from "./features/files/FileBrowserCard";
 import { GitRiskNotice } from "./features/terminal/GitRiskNotice";
 import { UsageHistoryPanel } from "./features/usage/UsageHistoryPanel";
 import { WorkspaceCanvas } from "./features/workspace/WorkspaceCanvas";
+import { canvasTitlebarHeight } from "../../shared/browserCanvasHud";
+import { useBrowserCanvasHud, type WorkspaceBrowserHud } from "./features/workspace/useBrowserCanvasHud";
+import { CanvasHudPanel } from "./features/workspace/CanvasHudPanel";
+import { bindHudInputWindows } from "./features/workspace/browserHudDocument";
 import { createCameraStore } from "./features/workspace/cameraStore";
 import { isPixelSkinThemeId } from "./features/skins/skinCatalog";
 import { isPixelSkinPackId } from "./features/skins/SkinAssets";
@@ -420,6 +424,8 @@ export function App(): React.JSX.Element {
   const [launchProvider, setLaunchProvider] = useState<ProviderId | null>(null);
   const [launchPosition, setLaunchPosition] = useState<Point | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPresent, setSettingsPresent] = useState(false);
+  const [clockEditorPresent, setClockEditorPresent] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsDestination | null>(null);
   useEffect(() => {
     if (!settingsOpen) setSettingsTarget(null);
@@ -427,8 +433,12 @@ export function App(): React.JSX.Element {
   const [openUpdatesRequest, setOpenUpdatesRequest] = useState(0);
   const [shortcutReferenceOpen, setShortcutReferenceOpen] = useState(false);
   const [usageHistoryOpen, setUsageHistoryOpen] = useState(false);
+  const settingsModal = settingsOpen || settingsPresent;
+  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen;
   /** App root outside the canvas transform; overlays portal here to inherit the theme tokens. */
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
+  const [workspaceHud, setWorkspaceHud] = useState<WorkspaceBrowserHud | null>(null);
+  const hudSnapshotRects = useBrowserCanvasHud(overlayHost, workspaceHud, topLayerDialogOpen);
   const [titlebarActions, setTitlebarActions] = useState<HTMLDivElement | null>(null);
   const [homeEditDraft, setHomeEditDraft] = useState<HomeEditDraft | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -2116,6 +2126,7 @@ export function App(): React.JSX.Element {
     const handleShortcut = (event: KeyboardEvent): void => {
       if (shortcutReferenceOpen) return;
       if (handleMacNativeSelectAll(event, window.canvasTTY.window.isMacOS)) return;
+      if (clockEditorPresent) return;
       if (handoffRemarkIds !== null) return;
       if (usageHistoryOpen) return;
       if (duoOpen) return;
@@ -2132,6 +2143,7 @@ export function App(): React.JSX.Element {
         if (!event.repeat) toggleDesign();
         return;
       }
+      if (settingsModal) return;
       if (settings.shortcuts.toggleFullscreen === "F11" && matchesShortcut(event, "F11")) {
         event.preventDefault();
         event.stopPropagation();
@@ -2169,7 +2181,7 @@ export function App(): React.JSX.Element {
     };
 
     const handlePointerShortcut = (event: PointerEvent): void => {
-      if (shortcutReferenceOpen || usageHistoryOpen || handoffRemarkIds !== null) return;
+      if (topLayerDialogOpen || settingsModal || usageHistoryOpen || handoffRemarkIds !== null) return;
       if (duoOpen) return;
       if (isShortcutCaptureTarget(event.target) || isRenameInputTarget(event.target)) return;
       const action = matchesPointerShortcut(event, settings.shortcuts.home)
@@ -2189,17 +2201,23 @@ export function App(): React.JSX.Element {
       if(duoWorkspace.get().reply?.state.role==='guest'&&duoWorkspace.get().reply?.state.fullCanvas&&event.target instanceof Element&&event.target.closest('.duo-surface'))return;
       handleShortcut(event);
     };
-    window.addEventListener("keydown", routedShortcut, true);
-    window.addEventListener("pointerdown", handlePointerShortcut, true);
+    const stopShortcutInputs = bindHudInputWindows((target) => {
+      target.addEventListener("keydown", routedShortcut, true);
+      target.addEventListener("pointerdown", handlePointerShortcut, true);
+      return () => {
+        if (target.closed) return;
+        target.removeEventListener("keydown", routedShortcut, true);
+        target.removeEventListener("pointerdown", handlePointerShortcut, true);
+      };
+    });
     const stopTerminalFocus = window.canvasTTY.window.isMacOS
       ? trackTerminalEditFocus(document, (focused) => window.canvasTTY.canvasNavigation.setTerminalEditFocus(focused))
       : () => undefined;
     return () => {
-      window.removeEventListener("keydown", routedShortcut, true);
-      window.removeEventListener("pointerdown", handlePointerShortcut, true);
+      stopShortcutInputs();
       stopTerminalFocus();
     };
-  }, [duoOpen, activeSessionId, fullscreenSessionId, goHome, handoffRemarkIds, homeEditDraft, launchProvider, pendingTerminalUrl, settings.locale, settings.shortcuts, settingsOpen, shortcutReferenceOpen, showToast, usageHistoryOpen, toggleSessionFullscreen, toggleBackgrounds, toggleDesign]);
+  }, [duoOpen, activeSessionId, clockEditorPresent, fullscreenSessionId, goHome, handoffRemarkIds, homeEditDraft, launchProvider, pendingTerminalUrl, settings.locale, settings.shortcuts, settingsOpen, settingsModal, shortcutReferenceOpen, topLayerDialogOpen, showToast, usageHistoryOpen, toggleSessionFullscreen, toggleBackgrounds, toggleDesign]);
 
   const displaySettings = useMemo(
     () => resolveDisplaySettings(settings, backgroundsSuspended, designDisabled),
@@ -2233,9 +2251,10 @@ export function App(): React.JSX.Element {
   const rootStyle = useMemo(
     () => ({
       ...(appearance.homeAccentPreset === "custom" ? customHomeAccentStyle(appearance.homeAccentColors) : {}),
-      "--ui-scale": settings.uiScale
+      "--ui-scale": settings.uiScale,
+      "--titlebar-height": `${canvasTitlebarHeight(windowState.isMacOS, windowState.fullscreen)}px`
     }) as React.CSSProperties,
-    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.uiScale]
+    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.uiScale, windowState.isMacOS, windowState.fullscreen]
   );
   const workspaceSettings = useMemo(() => {
     const available = new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
@@ -2251,6 +2270,12 @@ export function App(): React.JSX.Element {
     };
   }, [agentAvailability, homeEditDraft, settings, displaySettings]);
 
+  const fullscreenHud = windowState.isMacOS && windowState.fullscreen;
+  const otherWindowDialogOpen = topLayerDialogOpen || usageHistoryOpen || duoOpen
+    || launchProvider !== null || pendingTerminalUrl !== null || handoffRemarkIds !== null;
+  const windowDialogOpen = settingsModal || otherWindowDialogOpen;
+  const updateNotice = updateNoticeForStatus(updateStatus, dismissedUpdateNotice);
+
   return (
     <div ref={setOverlayHost} className={`${rootClasses}${duoFullCanvas?" app--duo-full":""}`} style={rootStyle} data-app-skin={displaySettings.appSkin} data-appearance-font={displaySettings.appearanceFont}>
       <TerminalBorderSkinStyleHost skinId={displaySettings.terminalBorderSkin} />
@@ -2260,9 +2285,13 @@ export function App(): React.JSX.Element {
         open={usageHistoryOpen}
         container={overlayHost}
         titlebarSlot={titlebarActions}
+        fullscreenHud={fullscreenHud}
+        windowDialogOpen={windowDialogOpen}
         onOpenChange={changeUsageHistoryOpen}
       />
       {ready && <Suspense fallback={null}><CanvasDuo titlebarSlot={titlebarActions} locale={settings.locale}
+        fullscreenHud={fullscreenHud}
+        windowDialogOpen={windowDialogOpen}
         cursorDesign={settings.duoCursorDesign} onCursorDesignChange={design => void saveSettings({ duoCursorDesign: design })}
         cursorNickname={settings.duoCursorNickname} onCursorNicknameChange={nickname => void saveSettings({ duoCursorNickname: nickname })}
         onVisibilityChange={setDuoOpen} onCreateShared={() => void openTerminal()} onGoHome={goHome} onCreateNote={() => { const c=cameraStore.get(); const size={width:window.innerWidth,height:window.innerHeight}; createStickyNote({id:crypto.randomUUID(),text:"",position:{x:(size.width/2-c.x)/c.zoom-150,y:(size.height/2-c.y)/c.zoom-110},size:{width:300,height:220}}); }} /></Suspense>}
@@ -2272,6 +2301,9 @@ export function App(): React.JSX.Element {
         {ready && !(duoFullCanvas && duoGuest && !duoDocument) && <WorkspaceCanvas
           key={duoActive ? `duo-${duoView.reply?.state.workspaceId}` : "local-workspace"}
           sharedWorkspace={duoActive}
+          onBrowserHudChange={setWorkspaceHud}
+          onHomeTimeEditorPresenceChange={setClockEditorPresent}
+          hudSnapshotRects={hudSnapshotRects}
           sharedDocument={duoDocument}
           terminalRuntime={terminalApi}
           surfacesMounted={surfacesMounted}
@@ -2283,7 +2315,7 @@ export function App(): React.JSX.Element {
           limitsLoadState={limitsLoadState}
           plugins={plugins}
           browser={browser}
-          browserViewVisible={!(duoFullCanvas && duoGuest && !duoDocument) && !duoRestricted && !settingsOpen && !usageHistoryOpen && !duoOpen && !shortcutReferenceOpen && launchProvider === null && pendingTerminalUrl === null && handoffRemarkIds === null}
+          browserViewVisible={!duoRestricted && !windowDialogOpen}
           homeEditing={homeEditDraft !== null}
           camera={cameraStore}
           onCameraChange={changeCamera}
@@ -2412,6 +2444,8 @@ export function App(): React.JSX.Element {
           openTarget={settingsTarget}
           sessions={sessions}
           open={settingsOpen}
+          foreground={!otherWindowDialogOpen}
+          onPresenceChange={setSettingsPresent}
           openUpdatesRequest={openUpdatesRequest}
           settings={settings}
           backgroundsSuspended={backgroundsSuspended}
@@ -2464,30 +2498,39 @@ export function App(): React.JSX.Element {
         />}
       </Suspense>
       {closedGitRisks.length > 0 && (
-        <div className="git-risk-panel">
-          {closedGitRisks.map((report) => (
-            <GitRiskNotice key={report.id} report={report} locale={settings.locale} closedTitle={report.title ?? report.cwd}
-              onResolved={() => setClosedGitRisks((current) => current.filter((entry) => entry.id !== report.id))} />
-          ))}
-        </div>
+        <CanvasHudPanel id="git-risk" hidden={windowDialogOpen}>
+          <div className="git-risk-panel">
+            {closedGitRisks.map((report) => (
+              <GitRiskNotice key={report.id} report={report} locale={settings.locale} closedTitle={report.title ?? report.cwd}
+                onResolved={() => setClosedGitRisks((current) => current.filter((entry) => entry.id !== report.id))} />
+            ))}
+          </div>
+        </CanvasHudPanel>
       )}
-      <UpdateNotice
-        status={settingsOpen ? null : updateNoticeForStatus(updateStatus, dismissedUpdateNotice)}
-        locale={settings.locale}
-        pending={updateNoticePending}
-        onOpen={() => {
-          if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
-          openUpdates();
-        }}
-        onAction={runUpdateNoticeAction}
-        onDismiss={() => {
-          if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
-        }}
-      />
+      {updateNotice && <CanvasHudPanel id="update-notice" hidden={windowDialogOpen}>
+        <UpdateNotice
+          status={updateNotice}
+          locale={settings.locale}
+          pending={updateNoticePending}
+          onOpen={() => {
+            if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
+            openUpdates();
+          }}
+          onAction={runUpdateNoticeAction}
+          onDismiss={() => {
+            if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
+          }}
+        />
+      </CanvasHudPanel>}
       {materials.snapshot.loadError && (
-        <div className="materials-load-error" role="alert">{t(settings.locale, "materialsLoadFailed")}</div>
+        <CanvasHudPanel id="materials-error" hidden={topLayerDialogOpen} tabStop={false}>
+          <div className="materials-load-error" role="alert">{t(settings.locale, "materialsLoadFailed")}</div>
+        </CanvasHudPanel>
       )}
-      <Toast message={toast} action={toastAction} />
+      <div className="toast-announcement" role="status">{toast}{toast && toastAction ? ` ${toastAction.label}` : ""}</div>
+      <CanvasHudPanel id="toast" hidden={!toast || topLayerDialogOpen} tabStop={Boolean(toastAction)}>
+        <Toast message={toast} action={toastAction} />
+      </CanvasHudPanel>
     </div>
   );
 }

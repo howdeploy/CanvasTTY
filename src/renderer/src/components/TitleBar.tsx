@@ -2,6 +2,7 @@ import type { LocaleId, WindowState } from "../../../shared/contracts";
 import appManifest from "../../../../package.json";
 import appLogo from "../../../../docs/assets/canvastty-logo-dark.svg?url";
 import { UiIcon } from "./UiIcon";
+import { CanvasHudPanel } from "../features/workspace/CanvasHudPanel";
 import { t } from "../lib/i18n";
 
 const IS_LOCAL_LAB = import.meta.env.VITE_BUILD_CHANNEL === "LOCAL";
@@ -35,17 +36,19 @@ export function TitleBar({ actionsRef, locale, windowState, onWindowStateChange 
   );
 
   return (
-    <header className={windowState.isMacOS ? "titlebar titlebar--macos" : "titlebar"}>
-      {windowState.isMacOS && <div className="titlebar__macos-controls-space" aria-hidden="true" />}
-      <div className="titlebar__brand">
-        <img className="titlebar__logo" src={appLogo} alt="" aria-hidden="true" />
-        <strong>{APP_NAME}</strong>
-        <span className={`titlebar__build titlebar__build--${BUILD_CHANNEL.toLowerCase()}`}>{BUILD_LABEL}</span>
-        <span className="titlebar__subtitle">{t(locale, "appSubtitle")}</span>
-      </div>
-      <div className="titlebar__drag" />
-      <div ref={actionsRef} className="titlebar__actions" />
-      {!windowState.isMacOS && controls}
-    </header>
+    <CanvasHudPanel id="titlebar">
+      <header className={windowState.isMacOS ? "titlebar titlebar--macos" : "titlebar"}>
+        {windowState.isMacOS && <div className="titlebar__macos-controls-space" aria-hidden="true" />}
+        <div className="titlebar__brand">
+          <img className="titlebar__logo" src={appLogo} alt="" aria-hidden="true" />
+          <strong>{APP_NAME}</strong>
+          <span className={`titlebar__build titlebar__build--${BUILD_CHANNEL.toLowerCase()}`}>{BUILD_LABEL}</span>
+          <span className="titlebar__subtitle">{t(locale, "appSubtitle")}</span>
+        </div>
+        <div className="titlebar__drag" />
+        <div ref={actionsRef} className="titlebar__actions" />
+        {!windowState.isMacOS && controls}
+      </header>
+    </CanvasHudPanel>
   );
 }

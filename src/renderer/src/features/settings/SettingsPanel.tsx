@@ -6,6 +6,8 @@ import { BackgroundAppearanceManager } from "./BackgroundAppearanceManager";
 import { TerminalBackgroundChoices } from "./TerminalBackgroundChoices";
 import "../../assets/vendor/sl-ui/text-input/buttons.css";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useModalPresence } from "../../lib/useModalPresence";
+import { useModalFocus } from "../../lib/useModalFocus";
 import type {
   AppSettings,
   AppSkinId,
@@ -178,9 +180,15 @@ const CANVAS_COLOR_PREVIEWS: Record<CanvasColorId, string> = {
   slate: "#262B36"
 };
 
+function settingsFocusScope(panel: HTMLElement): HTMLElement {
+  // The mascot and pixel pack dialogs share this body-level portal.
+  return panel.ownerDocument.querySelector<HTMLElement>(".pixel-pack-dialog-backdrop > .pixel-pack-dialog") ?? panel;
+}
+
 interface SettingsPanelProps {
   sessions: import("../../../../shared/contracts").SessionSnapshot[];
   open: boolean;
+  foreground?: boolean;
   openUpdatesRequest: number;
   openTarget?: SettingsDestination | null;
   settings: AppSettings;
@@ -195,6 +203,7 @@ interface SettingsPanelProps {
   browser: BrowserSnapshot;
   materialStorage: MaterialStorageUsage | null;
   onClose(): void;
+  onPresenceChange?(present: boolean): void;
   onChange(patch: Partial<AppSettings>): Promise<void>;
   onPreviewPlugin(sourceUrl: string): Promise<PluginInstallPreview>;
   onInstallPlugin(token: string, selectedModules: string[]): Promise<void>;
@@ -224,6 +233,7 @@ interface SettingsPanelProps {
 export function SettingsPanel({
   sessions,
   open,
+  foreground = true,
   openUpdatesRequest,
   openTarget,
   settings,
@@ -238,6 +248,7 @@ export function SettingsPanel({
   browser,
   materialStorage,
   onClose,
+  onPresenceChange,
   onChange,
   onPreviewPlugin,
   onInstallPlugin,
@@ -270,10 +281,20 @@ export function SettingsPanel({
   const homeLimitProviders = resolveHomeLimitProviders(settings);
   const containmentAvailable = isolationAvailable(settings, window.canvasTTY?.window?.platform ?? "");
   const [section, setSection] = useState<SettingsSection>("general");
+  const backdropRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const [present, setPresent] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchTarget, setSearchTarget] = useState<string | null>(null);
   const searchResults = searchSettings(searchQuery, locale);
+
+  useModalPresence(open, () => [backdropRef.current, panelRef.current], (visible) => {
+    setPresent(visible);
+    onPresenceChange?.(visible);
+  });
+  const modalActive = open || present;
+  useModalFocus(panelRef, modalActive && foreground, undefined, settingsFocusScope);
 
   useEffect(() => {
     if (!open || !openTarget) return;
@@ -520,15 +541,29 @@ export function SettingsPanel({
     && settings.canvasWheelOverride === settings.canvasNavigationOverride;
 
   return (
-    <div className={`settings-backdrop ${open ? "settings-backdrop--open" : ""}`} onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
+    <div ref={backdropRef} className={`settings-backdrop ${open ? "settings-backdrop--open" : ""}`} onMouseDown={(event) => {
+      if (open && event.target === event.currentTarget) onClose();
     }}>
       <aside
+        ref={panelRef}
         className={`settings-panel ${open ? "settings-panel--open" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-label={t(locale, "settings")}
-        aria-hidden={!open}
+        aria-hidden={!modalActive}
+        tabIndex={-1}
+        onKeyDownCapture={(event) => {
+          if (open) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }}
+        onKeyDown={(event) => {
+          if (event.defaultPrevented || event.key !== "Escape" || settingsFocusScope(event.currentTarget) !== event.currentTarget) return;
+          if (event.target instanceof HTMLInputElement && event.target.type === "search" && event.target.value) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }}
       >
         <div className="settings-panel__sidebar">
           <header className="settings-panel__brand">
@@ -2329,6 +2364,8 @@ function ColorField({
               commit();
               event.currentTarget.blur();
             } else if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
               setDraft(value);
               event.currentTarget.blur();
             }

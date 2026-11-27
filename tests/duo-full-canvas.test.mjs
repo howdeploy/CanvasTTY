@@ -4,9 +4,11 @@ import {CanvasDuoService,parseDuoInvite} from '../src/main/services/CanvasDuoSer
 import {validSurfaceInputs,validSurfaceFrame} from '../src/shared/duoSurface.ts';
 import {fileURLToPath} from 'node:url';
 import {buildSync} from 'esbuild';
+import {browserServiceHarness} from './fixtures/browser-service-harness.mjs';
 // The real port uses Electron types and TS parameter properties. Bundle it with
 // the installed project compiler, then exercise it with fake Electron handles.
-const surfaceModule=buildSync({entryPoints:[fileURLToPath(new URL('../src/main/services/DuoCanvasSurface.ts',import.meta.url))],bundle:true,platform:'node',format:'esm',write:false,logLevel:'silent'}).outputFiles[0].text;
+const surfaceModule=buildSync({entryPoints:[fileURLToPath(new URL('../src/main/services/DuoCanvasSurface.ts',import.meta.url))],bundle:true,platform:'node',format:'esm',write:false,
+ define:{'process.platform':'"darwin"'},logLevel:'silent'}).outputFiles[0].text;
 const {DuoCanvasSurface}=await import('data:text/javascript;base64,'+Buffer.from(surfaceModule).toString('base64'));
 function pair(t){
   const cards=[],actions=[];let controls=0,releases=0,gate=()=>true,pause;
@@ -64,6 +66,26 @@ test('shared frames cannot load remote URLs, local files, SVG or unbounded nativ
  for(const bad of [{...f,image:'https://tracker.invalid/pixel'},{...f,image:'file:///secret'},{...f,image:'data:image/svg+xml,bad'},{...f,layers:[{x:0,y:0,width:2,height:1,image:f.image}]}])assert.equal(validSurfaceFrame(bad),false);
 });
 
+test('native HUD pixels blend once above browser pixels',()=>{
+ const code=buildSync({entryPoints:[fileURLToPath(new URL('../src/main/services/DuoNativeCanvasLayers.ts',import.meta.url))],
+   bundle:true,external:['electron'],platform:'node',format:'cjs',write:false,logLevel:'silent'}).outputFiles[0].text;
+ const module={exports:{}};
+ const bitmap=(values,width)=>({getSize:()=>({width,height:1}),toBitmap:()=>Buffer.from(values),
+   resize:requested=>{assert.deepEqual({width:requested.width,height:requested.height},{width,height:1});return bitmap(values,width);}});
+ const requireElectron=name=>{
+   assert.equal(name,'electron');
+   return {nativeImage:{createFromBitmap:(pixels,{width})=>bitmap(pixels,width)}};
+ };
+ new Function('require','module','exports',code)(requireElectron,module,module.exports);
+ const {compositeDuoNativeLayers}=module.exports;
+ const base=bitmap([0,0,255,255,0,0,255,255,0,0,255,255],3);
+ const browser=bitmap([0,255,0,255,0,255,0,255,0,255,0,255],3);
+ const hud=bitmap([128,0,0,128],1);
+ const result=compositeDuoNativeLayers(base,[{x:0,y:0,width:1,height:1,image:browser},
+   {x:1/3,y:0,width:1/3,height:1,image:hud}]);
+ assert.deepEqual([...result.toBitmap()],[0,255,0,255,128,127,0,255,0,255,0,255]);
+});
+
 test('shared dock actions use the host UI and cannot name arbitrary operations',async t=>{
  const p=pair(t);await connect(p);
  await assert.rejects(p.guest.command({action:'surface-action',name:'note'}),/not granted/);
@@ -73,15 +95,91 @@ test('shared dock actions use the host UI and cannot name arbitrary operations',
  await assert.rejects(p.guest.command({action:'surface-action',name:'settings-secret'}),/Invalid/);
 });
 
-function electronSurface(){
- const events=[],text=[];let minimized=false;
+function electronSurface({fullscreen=false,workspace={x:0,y:32,width:1000,height:700}}={}){
+ const events=[],text=[],captures=[];let minimized=false,nativeVisible=true,onCapture;
  const contents=name=>({isDestroyed:()=>false,focus:()=>{},sendInputEvent:e=>events.push({target:name,...e}),insertText:async value=>text.push({target:name,value})});
  const main=contents('canvas'),page=contents('browser');
- Object.assign(main,{getZoomFactor:()=>1,executeJavaScript:async script=>script.includes('getBoundingClientRect')?{x:0,y:32,width:1000,height:700}:false,capturePage:async()=>({isEmpty:()=>false,getSize:()=>({width:1000,height:700}),toJPEG:()=>Buffer.from('JPEG')})});
- const owner={webContents:main,isDestroyed:()=>false,isMinimized:()=>minimized,focus:()=>{}};
- const browser={duoCapture:async()=>[],duoInputTarget:(x,y)=>x>=500?{contents:page,offsetX:500,offsetY:100}:null};
- return {surface:new DuoCanvasSurface(()=>owner,browser),events,text,minimize:()=>{minimized=true;}};
+ Object.assign(main,{getZoomFactor:()=>1,executeJavaScript:async script=>script.includes('getBoundingClientRect')&&!script.includes('elementFromPoint')?workspace:false,capturePage:async bounds=>{
+   captures.push(bounds);onCapture?.();
+   return {isEmpty:()=>false,getSize:()=>({width:bounds.width,height:bounds.height}),toJPEG:()=>Buffer.from('JPEG')};
+ }});
+ const owner={webContents:main,isDestroyed:()=>false,isMinimized:()=>minimized,isFullScreen:()=>fullscreen,
+   getContentBounds:()=>({x:0,y:0,width:1000,height:800}),focus:()=>{}};
+ const browser={duoCapture:async(_viewport,image)=>({image,layers:[]}),duoInputTarget:(x,y)=>nativeVisible&&x>=500?{contents:page,offsetX:500,offsetY:100}:null,
+   isDuoNativeTargetVisible:contents=>nativeVisible&&contents===page};
+ return {surface:new DuoCanvasSurface(()=>owner,browser),events,text,captures,minimize:()=>{minimized=true;},hideNative:()=>{nativeVisible=false;},
+   leaveFullscreen:()=>{fullscreen=false;},duringCapture:callback=>{onCapture=callback;}};
 }
+
+test('Duo excludes the titlebar even during fullscreen transition before the renderer updates',async()=>{
+ const p=electronSurface({fullscreen:true,workspace:{x:0,y:0,width:1000,height:700}});
+ const old=await p.surface.capture();
+ assert.equal(old.viewport.y,0);
+ p.leaveFullscreen();
+ await assert.rejects(p.surface.input(old.id,[{type:'mouseDown',x:.65,y:.01}]),/недоступно/);
+ assert.deepEqual(p.events,[]);
+ const current=await p.surface.capture();
+ assert.deepEqual(current.viewport,{x:0,y:32,width:1000,height:668});
+ assert.deepEqual(p.captures.at(-1),current.viewport);
+ assert.notEqual(current.id,old.id);
+
+ const pending=electronSurface({fullscreen:true,workspace:{x:0,y:0,width:1000,height:700}});
+ pending.duringCapture(pending.leaveFullscreen);
+ await assert.rejects(pending.surface.capture(),/geometry changed/);
+});
+
+test('full canvas Duo blocks stale input over native footer and comments and protects local HUD focus', async (t) => {
+  const {
+    DuoCanvasSurface, FakeWindow, FakeContents, FakeContentsView,
+    installBrowserCanvasHud, requestBrowserCanvasHudWindow, setBrowserCanvasHudLayout
+  } = await browserServiceHarness(t, { platform: 'darwin' });
+  const owner = new FakeWindow();
+  const events = [];
+  const inserted = [];
+  owner.focus = () => undefined;
+  owner.webContents.executeJavaScript = async script => script.includes('getBoundingClientRect') && !script.includes('elementFromPoint')
+    ? { x: 0, y: 32, width: 1100, height: 768 } : false;
+  owner.webContents.capturePage = async bounds => ({
+    isEmpty: () => false, getSize: () => bounds, toJPEG: () => Buffer.from('JPEG')
+  });
+  owner.webContents.sendInputEvent = event => events.push(event);
+  owner.webContents.insertText = async text => inserted.push(text);
+  installBrowserCanvasHud(owner, {
+    createView: webContents => new FakeContentsView({ webContents }),
+    attachInput: () => undefined
+  });
+  const mountPanel = id => {
+    const frameName = requestBrowserCanvasHudWindow(owner, id);
+    assert.ok(frameName);
+    const guest = new FakeContents();
+    owner.webContents.windowOpenHandler({ url: 'about:blank', frameName }).createWindow({ webContents: guest });
+    return guest;
+  };
+  const surface = new DuoCanvasSurface(() => owner, {
+    duoCapture: async (_bounds, image) => ({ image, layers: [] }),
+    duoInputTarget: () => null
+  });
+  const old = await surface.capture();
+  mountPanel('duo-footer');
+  const comments = mountPanel('duo-comments');
+  setBrowserCanvasHudLayout(owner, [
+    { id: 'duo-footer', x: 0, y: 738, width: 1100, height: 62 },
+    { id: 'duo-comments', x: 550, y: 590, width: 400, height: 135 }
+  ], 1);
+  for (const y of [.75, .99]) {
+    await assert.rejects(surface.input(old.id, [{ type: 'mouseDown', x: .6, y }]), /недоступно/);
+  }
+  assert.deepEqual(events, []);
+  const current = await surface.capture();
+  assert.deepEqual(current.viewport, { x: 0, y: 32, width: 1100, height: 706 });
+  assert.notEqual(current.id, old.id);
+  await surface.input(current.id, [{ type: 'mouseDown', x: .2, y: .2 }, { type: 'mouseUp', x: .2, y: .2 }]);
+  assert.deepEqual(events.map(event => event.type), ['mouseMove', 'mouseDown', 'mouseUp']);
+  comments.focus();
+  await assert.rejects(surface.input(current.id, [{ type: 'text', text: 'no remote input while local panel has focus' }]), /недоступно/);
+  assert.deepEqual(inserted, []);
+});
+
 test('new native browser target receives enter before press, owns its drag outside bounds and receives real text and Return',async()=>{
  const p=electronSurface(),frame=await p.surface.capture();
  await p.surface.input(frame.id,[{type:'mouseDown',x:.6,y:.5,button:'left',buttons:1},{type:'mouseMove',x:.2,y:.5,buttons:1},{type:'mouseUp',x:.2,y:.5,buttons:0},{type:'text',text:'Общий ввод'},{type:'keyDown',key:'Enter'},{type:'keyUp',key:'Enter'}]);
@@ -96,4 +194,13 @@ test('minimized host rejects old-frame input; releasing a held drag and modifier
  p.surface.release();assert.deepEqual(p.events.slice(-2).map(e=>[e.type,e.keyCode??e.button]),[['mouseUp','left'],['keyUp','Shift']]);
  p.minimize();const before=p.events.length;
  await assert.rejects(p.surface.input(frame.id,[{type:'mouseDown',x:.2,y:.2}]),/hidden|geometry/);assert.equal(p.events.length,before);
+});
+
+test('hiding a native surface releases its captured input before delivering new text',async()=>{
+ const p=electronSurface(),frame=await p.surface.capture();
+ await p.surface.input(frame.id,[{type:'mouseDown',x:.6,y:.5,button:'left',buttons:1},{type:'keyDown',key:'Shift'}]);
+ p.hideNative();
+ await assert.rejects(p.surface.input(frame.id,[{type:'text',text:'must stay out of the hidden page'}]),/no longer visible/);
+ assert.deepEqual(p.text,[]);
+ assert.deepEqual(p.events.slice(-2).map(e=>[e.target,e.type,e.keyCode??e.button]),[['browser','mouseUp','left'],['browser','keyUp','Shift']]);
 });

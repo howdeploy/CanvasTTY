@@ -1,4 +1,5 @@
 import type { LocaleId } from "../../../shared/contracts";
+import { openHudDialog } from "../features/workspace/browserHudFocus";
 import { updateNoticeAction, type UpdateNotice as UpdateNoticeStatus, type UpdateNoticeAction } from "../lib/updateNotice";
 
 interface UpdateNoticeProps {
@@ -28,7 +29,8 @@ export function UpdateNotice({ status, locale, pending, onOpen, onAction, onDism
   return (
     <aside className="update-notice" role="status" aria-live="polite">
       <div className="update-notice__copy">
-        <button type="button" className="update-notice__details" onClick={onOpen} aria-label={ru ? `Открыть сведения об обновлении: ${message}` : `Open update details: ${message}`}>{message}</button>
+        <button type="button" className="update-notice__details" onClick={(event) => void openHudDialog(event.currentTarget, onOpen)}
+          aria-label={ru ? `Открыть сведения об обновлении: ${message}` : `Open update details: ${message}`}>{message}</button>
         {status.type === "downloading" && <progress max={100} value={status.percent} aria-label={ru ? "Прогресс загрузки обновления" : "Update download progress"} />}
       </div>
       {action && <button type="button" className="update-notice__action" disabled={pending} onClick={() => onAction(action)} aria-label={action === "install" ? (ru ? "Установить обновление и перезапустить CanvasTTY" : "Install update and restart CanvasTTY") : undefined}>{actionLabel}</button>}

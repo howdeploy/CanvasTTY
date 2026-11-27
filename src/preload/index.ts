@@ -1,8 +1,10 @@
+import type { BrowserCanvasHudPanelId } from "../shared/browserCanvasHud.ts";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
   AppSettings,
   BrowserActivityStateEvent,
   BrowserCanvasFreezeFrameEvent,
+  BrowserCanvasHudPanelBounds,
   BrowserCanvasNavigationPointerEvent,
   BrowserCanvasPointerEvent,
   BrowserCanvasWheelEvent,
@@ -332,6 +334,11 @@ const api: CanvasTTYApi = {
       if(!documentRouter.active())ipcRenderer.sendSync(IPC.browserSetInputFocused, focused);
     },
     setViewport: (bounds: BrowserViewportBounds) => send(IPC.browserSetViewport, bounds),
+    requestHudWindow: (panelId: BrowserCanvasHudPanelId) => ipcRenderer.invoke(IPC.browserRequestHudWindow, panelId),
+    setHudLayout: (panels: BrowserCanvasHudPanelBounds[]) => ipcRenderer.send(IPC.browserSetHudLayout, panels),
+    focusHudPanel: (panelId: BrowserCanvasHudPanelId | null) => ipcRenderer.invoke(IPC.browserFocusHudPanel, panelId),
+    onHudPanelClosed: (listener: (id: BrowserCanvasHudPanelId) => void) =>
+      subscribe(IPC.browserHudPanelClosed, listener),
     onState: (listener: (event: BrowserStateEvent) => void) => subscribe(IPC.browserState, listener),
     onActivity: (listener: (event: BrowserActivityStateEvent) => void) => subscribe(IPC.browserActivity, listener),
     onCanvasWheel: (listener: (event: BrowserCanvasWheelEvent) => void) => subscribe(IPC.browserCanvasWheel, listener),

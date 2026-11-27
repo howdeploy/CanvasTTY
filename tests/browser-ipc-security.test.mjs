@@ -28,7 +28,7 @@ function handlerSource(source, channel) {
 
 // Load the actual registration modules, as in the existing VM main-service tests.
 // Unused service imports and Electron APIs are doubles; sender checks and callbacks are not replaced.
-async function ipcModules({ platform = process.platform, shell = {}, terminalFileEditor = {} } = {}) {
+async function ipcModules({ platform = process.platform, shell = {}, terminalFileEditor = {}, canvasHud = {} } = {}) {
   const unusedImports = [
     "../../shared/canvasNavigation", "../windowState", "../services/SkinRegistry",
     "../services/PixelSkinPackRegistry", "../services/AuthorThemeService", "../services/providerCliRegistry", "../services/LimitsService",
@@ -50,6 +50,7 @@ async function ipcModules({ platform = process.platform, shell = {}, terminalFil
     "../services/terminalFileEditor": terminalFileEditor,
     "../../shared/contracts": contracts, "../../shared/contracts.ts": contracts,
     "./PluginBrowserOpenBroker": { PluginBrowserOpenBroker },
+    "../services/browser/BrowserCanvasHud": canvasHud,
     "./desktopWindowIpc": { registerDesktopWindowIpc() {} },
     "./linuxDesktopWindowIpc": { registerLinuxDesktopWindowIpc() {} }
   });
@@ -97,7 +98,10 @@ test("privileged browser IPC validates the trusted main renderer", async () => {
     "browserForward",
     "browserReload",
     "browserFocus",
-    "browserSetViewport"
+    "browserSetViewport",
+    "browserRequestHudWindow",
+    "browserSetHudLayout",
+    "browserFocusHudPanel"
   ]) {
     assert.match(handlerSource(source, channel), senderGuard, `${channel} must validate its sender`);
   }
@@ -186,8 +190,15 @@ test("assertMainRenderer accepts only the live owner's main frame", async () => 
 });
 
 test("registered privileged handlers refuse foreign frames before side effects", async () => {
-  const { registerIpc, registerMaterialIpc } = await ipcModules();
+  const calls = [];
+  const record = (name) => (...args) => { calls.push([name, ...args]); return name; };
+  const { registerIpc, registerMaterialIpc } = await ipcModules({ canvasHud: {
+    requestBrowserCanvasHudWindow: record("requestHudWindow"),
+    setBrowserCanvasHudLayout: record("setHudLayout"),
+    focusBrowserCanvasHudPanel: record("focusHudPanel")
+  } });
   const { window, event } = rendererIdentity();
+  window.webContents.getZoomFactor = () => 1.25;
   const handlers = new Map();
   const listeners = new Map();
   const ipc = {
@@ -200,8 +211,6 @@ test("registered privileged handlers refuse foreign frames before side effects",
       listeners.set(channel, callback);
     }
   };
-  const calls = [];
-  const record = (name) => (...args) => { calls.push([name, ...args]); return name; };
   registerIpc(ipc, {
     getMainWindow: () => window,
     browser: { navigate: record("navigate") },
@@ -235,6 +244,29 @@ test("registered privileged handlers refuse foreign frames before side effects",
     await callback(event, ...args);
     assert.deepEqual(calls, [[name, ...args, ...(fireAndForget ? [false] : [])]], `${channel}: the trusted frame still reaches the service once`);
   }
+
+  const id = "shortcut-hints";
+  const layout = [{ id, x: 20, y: 40, width: 50, height: 20 }];
+  const requestHudWindow = handlers.get(IPC.browserRequestHudWindow);
+  const setHudLayout = listeners.get(IPC.browserSetHudLayout);
+  const focusHudPanel = handlers.get(IPC.browserFocusHudPanel);
+  calls.length = 0;
+  for (const denied of [{ ...event, sender: {} }, { ...event, senderFrame: {} }]) {
+    assert.throws(() => requestHudWindow(denied, id), /trusted CanvasTTY renderer/);
+    assert.throws(() => setHudLayout(denied, layout), /trusted CanvasTTY renderer/);
+    assert.throws(() => focusHudPanel(denied, id), /trusted CanvasTTY renderer/);
+  }
+  assert.deepEqual(calls, [], "untrusted frames cannot create, position or focus HUD panels");
+  requestHudWindow(event, id);
+  setHudLayout(event, layout);
+  focusHudPanel(event, id);
+  focusHudPanel(event, null);
+  assert.deepEqual(calls, [
+    ["requestHudWindow", window, id],
+    ["setHudLayout", window, layout, 1.25],
+    ["focusHudPanel", window, id],
+    ["focusHudPanel", window, null]
+  ]);
 });
 
 for (const platform of ["linux", "win32", "darwin"]) {

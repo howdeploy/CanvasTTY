@@ -1,5 +1,12 @@
-import { ipcRenderer } from "electron";
+import { ipcRenderer, webFrame } from "electron";
 import { BrowserHistorySwipe, type HistoryDirection } from "./BrowserHistorySwipe.ts";
+
+// In Electron 43 a page's drag regions can intercept clicks on an overlapping app control.
+webFrame.insertCSS(`
+  *, ::before, ::after, ::backdrop, ::marker, ::file-selector-button {
+    app-region: none !important;
+  }
+`, { cssOrigin: "user" });
 
 const HISTORY_SWIPE_FADE_MS = 75;
 const BROWSER_PAGE_WHEEL_CHANNEL = "browser:page-wheel";

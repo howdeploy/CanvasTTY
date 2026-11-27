@@ -21,10 +21,11 @@ function wheelInput(overrides = {}) {
   };
 }
 
-function gestureHarness() {
+function gestureHarness({ capturePage = async () => { throw new Error("capture unavailable in unit test"); } } = {}) {
   let now = 1_000;
   let focused = false;
   let captureMode = "off";
+  let hudBounds = null;
   let overrides = { wheelActive: false, navigationActive: false };
   let viewport = {
     x: 100,
@@ -37,7 +38,8 @@ function gestureHarness() {
   const trace = [];
   const contents = {
     isDestroyed: () => false,
-    capturePage: async () => { throw new Error("capture unavailable in unit test"); }
+    getZoomFactor: () => viewport.canvasScale ?? 1,
+    capturePage
   };
   const sink = {
     preserve: () => {
@@ -49,7 +51,8 @@ function gestureHarness() {
       return true;
     }
   };
-  const tab = { id: "tab-1", view: { webContents: contents }, canvasSinkViewport: sink };
+  const view = { webContents: contents, getBounds: () => viewport };
+  const tab = { id: "tab-1", view, canvasSinkViewport: sink };
   const owner = {
     isDestroyed: () => false,
     getContentBounds: () => ({ x: 100, y: 120, width: 1_200, height: 900 })
@@ -63,6 +66,9 @@ function gestureHarness() {
     isDisposed: () => false,
     getOverrideState: () => overrides,
     getCursorScreenPoint: () => ({ x: 140, y: 180 }),
+    hudOwnsPoint: ({ x, y }) => hudBounds !== null
+      && x >= hudBounds.x && x < hudBounds.x + hudBounds.width
+      && y >= hudBounds.y && y < hudBounds.y + hudBounds.height,
     requestSurfaceSync: () => trace.push("surface:sync"),
     beforeSequenceEnd: () => trace.push("pointer:cancel"),
     shouldDeferIdleEnd: () => false,
@@ -74,7 +80,12 @@ function gestureHarness() {
     controller,
     contents,
     trace,
+    tab,
     setNow(value) { now = value; },
+    setHudBounds(value) {
+      hudBounds = value;
+      controller.hudLayoutChanged();
+    },
     setFocused(value) {
       focused = value;
       controller.setInputFocused(focused);
@@ -137,6 +148,12 @@ test("BrowserCanvasGestureController owns freeze, sink, relay, and restoration o
     harness.controller.surfaceDecision("tab-1", { x: 100, y: 100, width: 800, height: 600 }, { width: 1_200, height: 900 }).kind,
     "sink"
   );
+  harness.setHudBounds({ x: 120, y: 140, width: 80, height: 70 });
+  assert.equal(
+    harness.controller.surfaceDecision("tab-1", { x: 100, y: 100, width: 800, height: 600 }, { width: 1_200, height: 900 }).kind,
+    "sink",
+    "later HUD overlap keeps the native page wheel sequence's sink"
+  );
 
   harness.controller.handlePageWheel(harness.contents, { ...wheelInput(), generation: decision.generation });
   const relay = harness.trace.find((entry) => Array.isArray(entry) && entry[0] === "wheel");
@@ -162,6 +179,48 @@ test("BrowserCanvasGestureController owns freeze, sink, relay, and restoration o
   assert.equal(harness.controller.isFreezeActive, false);
 });
 
+test("wheel over the native HUD freezes the underlying page only when its anchor is exposed", () => {
+  let captures = 0;
+  const harness = gestureHarness({ capturePage: async () => { captures++; } });
+  const { controller, trace } = harness;
+  const hud = { x: 130, y: 160, width: 70, height: 60 };
+  const browser = { x: 100, y: 100, width: 800, height: 600 };
+  const owner = { width: 1_200, height: 900 };
+  const anchor = { x: 150, y: 180 };
+
+  harness.setHudBounds(hud);
+  controller.beginOwnerSequence(anchor);
+  assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "normal");
+  assert.equal(captures, 0);
+  assert.equal(trace.some((entry) => Array.isArray(entry) && entry[0] === "freeze"), false);
+  trace.length = 0;
+
+  harness.setHudBounds({ ...hud, x: 140 });
+  assert.deepEqual(trace, [], "moving the panel without exposing the anchor keeps the page live");
+  harness.setHudBounds(null);
+  assert.deepEqual(trace, ["surface:sync"], "panel removal rechecks the anchor before another wheel event");
+  assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "frozen");
+
+  trace.length = 0;
+  harness.setHudBounds(hud);
+  assert.deepEqual(trace, []);
+  assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "frozen");
+  controller.endSequence(false);
+  assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "normal");
+});
+
+test("stationary wheel events extend the sequence without reapplying native layout", () => {
+  const harness = gestureHarness();
+  harness.controller.beginOwnerSequence({ x: 150, y: 200 });
+  harness.setNow(1_100);
+  harness.controller.beginOwnerSequence({ x: 150, y: 200 });
+  assert.equal(harness.trace.filter((entry) => entry === "surface:sync").length, 1);
+
+  harness.controller.beginOwnerSequence({ x: 151, y: 200 });
+  assert.equal(harness.trace.filter((entry) => entry === "surface:sync").length, 2);
+  harness.controller.endSequence(false);
+});
+
 test("BrowserCanvasGestureController preserves a canvas sequence across placeholder viewport state", () => {
   const harness = gestureHarness();
   const decision = harness.controller.decidePageWheel(harness.contents, wheelInput());
@@ -181,6 +240,7 @@ function pointerHarness() {
   let nativeSink = null;
   let freezeActive = false;
   let frozenTabId = null;
+  let viewport = { x: 200, y: 150, width: 600, height: 400, surface: "native", showAgentPresence: false };
   const contents = {
     isDestroyed: () => false,
     focus: () => undefined,
@@ -198,7 +258,7 @@ function pointerHarness() {
   };
   const router = new BrowserCanvasPointerRouter({
     getOwner: () => owner,
-    getViewport: () => ({ x: 200, y: 150, width: 600, height: 400, surface: "native", showAgentPresence: false }),
+    getViewport: () => viewport,
     getTab: (tabId) => tabId === tab.id ? tab : undefined,
     getTabs: () => [tab],
     getNativeWheelSink: () => nativeSink,
@@ -217,6 +277,7 @@ function pointerHarness() {
     ownerEvents,
     browserEvents,
     navigationEvents,
+    setViewport(value) { viewport = { ...viewport, ...value }; },
     setNavigationOverrideActive(value) { navigationOverrideActive = value; },
     setNativeSink(value) { nativeSink = value; },
     setFreeze(value, tabId = "tab-1") {
@@ -312,4 +373,45 @@ test("BrowserCanvasPointerRouter forwards ordinary frozen clicks without stealin
     modifiers: []
   }, harness.owner), false);
   assert.equal(overrideDown.prevented(), false);
+});
+
+for (const [state, viewport] of [
+  ["the page is hidden", { surface: "hidden" }],
+  ["the point is above the workspace", { clipBounds: { x: 0, y: 225, width: 1000, height: 575 } }]
+]) {
+  test(`frozen browser pointer relay leaves input with the canvas when ${state}`, () => {
+    const harness = pointerHarness();
+    harness.setFreeze(true);
+    harness.setViewport(viewport);
+    const down = nativeEvent();
+    assert.equal(harness.router.handleOwnerMouse(down.event, {
+      type: "mouseDown",
+      button: "left",
+      x: 240,
+      y: 200,
+      modifiers: []
+    }, harness.owner), false);
+    assert.equal(down.prevented(), false);
+    assert.deepEqual(harness.browserEvents, []);
+  });
+}
+
+test("a wheel sink forwards unrelated clicks to the canvas when the page is not live", () => {
+  const harness = pointerHarness();
+  harness.setFreeze(true);
+  harness.setViewport({ surface: "placeholder" });
+  harness.setNativeSink({ tabId: harness.tab.id, pointer: { x: 240, y: 200 } });
+  const down = nativeEvent();
+  assert.equal(harness.router.handleBrowserMouse(harness.tab, harness.owner, down.event, {
+    type: "mouseDown",
+    button: "left",
+    x: 2,
+    y: 2,
+    modifiers: []
+  }), true);
+  assert.equal(down.prevented(), true);
+  assert.deepEqual(harness.browserEvents, []);
+  assert.deepEqual(harness.ownerEvents.map((event) => ({ type: event.type, x: event.x, y: event.y })), [
+    { type: "mouseDown", x: 240, y: 200 }
+  ]);
 });

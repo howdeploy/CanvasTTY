@@ -845,7 +845,7 @@ export function SettingsPanel({
                     {settings.canvasBackgroundPaused ? (locale === "ru" ? "Продолжить анимацию" : "Resume animation") : (locale === "ru" ? "Приостановить анимацию" : "Pause animation")}
                   </button>
                   {!settings.canvasBackground.startsWith("wallpaper:") && <label>{locale === "ru" ? "Масштаб фона " : "Background fit "}
-                    <select value={settings.canvasBackgroundFit ?? "contain"} onChange={(event) => void onChange({ canvasBackgroundFit: event.target.value as "contain" | "cover" })}>
+                    <select value={settings.canvasBackgroundFit ?? "cover"} onChange={(event) => void onChange({ canvasBackgroundFit: event.target.value as "contain" | "cover" })}>
                       <option value="contain">{locale === "ru" ? "Показать целиком" : "Fit"}</option>
                       <option value="cover">{locale === "ru" ? "Заполнить экран" : "Fill"}</option>
                     </select>

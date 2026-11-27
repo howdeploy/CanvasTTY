@@ -450,7 +450,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     canvasColor: "sage",
     canvasBackground: "none",
     canvasBackgroundPaused: false,
-    canvasBackgroundFit: "contain",
+    canvasBackgroundFit: "cover",
     pattern: "dots",
     terminalBorderSkin: "classic",
     terminalBackground: "none",
@@ -726,7 +726,7 @@ export function normalizeSettings(
     appearanceFont: source.appearanceFont === "mono" || source.appearanceFont === "serif" ? source.appearanceFont : "default",
     homeClockFont: ["mono", "sans", "serif", "pixel"].includes(source.homeClockFont as string) ? source.homeClockFont as AppSettings["homeClockFont"] : "mono",
     canvasBackgroundPaused: typeof source.canvasBackgroundPaused === "boolean" ? source.canvasBackgroundPaused : fallback.canvasBackgroundPaused ?? false,
-    canvasBackgroundFit: source.canvasBackgroundFit === "cover" || source.canvasBackgroundFit === "contain" ? source.canvasBackgroundFit : fallback.canvasBackgroundFit ?? "contain",
+    canvasBackgroundFit: source.canvasBackgroundFit === "cover" || source.canvasBackgroundFit === "contain" ? source.canvasBackgroundFit : fallback.canvasBackgroundFit ?? "cover",
     pattern: PATTERNS.has(source.pattern as CanvasPatternId)
       ? source.pattern as CanvasPatternId
       : fallback.pattern,

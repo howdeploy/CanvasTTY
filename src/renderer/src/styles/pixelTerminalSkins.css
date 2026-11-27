@@ -364,7 +364,7 @@
 
 .terminal-skin-media > :is(img, canvas, video) { display: block; width: 100%; height: 100%; object-fit: fill; }
 .workspace__live-background { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
-.workspace__live-background > :is(img, canvas, video) { display: block; width: 100%; height: 100%; object-fit: var(--skin-background-fit, contain); }
+.workspace__live-background > :is(img, canvas, video) { display: block; width: 100%; height: 100%; object-fit: var(--skin-background-fit, cover); }
 .pixel-pack-slot > video { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .skin-media-preview { display: block; width: 100%; height: 100%; }
 .skin-media-preview > :is(img, canvas, video) { display: block; width: 100%; height: 100%; object-fit: contain; }

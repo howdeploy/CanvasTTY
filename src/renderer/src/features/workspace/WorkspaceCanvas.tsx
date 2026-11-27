@@ -1175,7 +1175,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     <div
       ref={viewport}
       data-theme-background={themeBackground ?? (packBackground || isWallpaperId(settings.canvasBackground) ? "custom" : undefined)}
-      style={themeBackground || packBackground ? { backgroundImage: packBackground && !backgroundMedia?.animated ? `url("${packBackground}")` : undefined, backgroundSize: settings.canvasBackgroundFit ?? "contain" } : undefined}
+      style={themeBackground || packBackground ? { backgroundImage: packBackground && !backgroundMedia?.animated ? `url("${packBackground}")` : undefined, backgroundSize: settings.canvasBackgroundFit ?? "cover" } : undefined}
       className={`workspace pattern-${settings.pattern} ${pointerNavigation.panning ? "workspace--panning" : ""} ${wheelNavigation.zooming ? "workspace--zooming" : ""} ${wheelNavigation.wheelPanning ? "workspace--wheel-panning" : ""} ${canvasOverrideActive ? "workspace--canvas-override" : ""} ${autoSortMarked.size > 0 ? "workspace--auto-sorting" : ""}`}
       onPointerDownCapture={(event) => {
         if (openRadialLauncher(event)) return;
@@ -1275,7 +1275,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
         media={backgroundMedia} className="workspace__live-background"
         errorLabel={settings.locale === "ru" ? "Не удалось воспроизвести фон. Выберите другой файл в настройках оформления." : "Background playback failed. Choose another file in Appearance settings."}
         paused={settings.canvasBackgroundPaused}
-        style={{ "--skin-background-fit": settings.canvasBackgroundFit ?? "contain" } as React.CSSProperties} />}
+        style={{ "--skin-background-fit": settings.canvasBackgroundFit ?? "cover" } as React.CSSProperties} />}
       <div ref={scene} className="workspace__scene">
         <div className={`workspace__regions ${homeEditing ? "workspace__windows--hidden" : ""}`} aria-hidden={homeEditing}>
           {renderedCanvasRegions.map((region) => (

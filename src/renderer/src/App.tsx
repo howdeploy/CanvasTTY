@@ -160,7 +160,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   canvasColor: "sage",
   canvasBackground: "none",
     canvasBackgroundPaused: false,
-    canvasBackgroundFit: "contain",
+    canvasBackgroundFit: "cover",
   pattern: "dots",
   terminalBorderSkin: "classic",
   terminalBackground: "none",

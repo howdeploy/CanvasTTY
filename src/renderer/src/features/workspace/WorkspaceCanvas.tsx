@@ -37,7 +37,6 @@ import type {
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { displayCanvasNavigationBinding, displayShortcutBinding, isRenameInputTarget, isShortcutCaptureTarget, matchesPhysicalOrLayoutKey, matchesShortcut, shouldKeepNativeKeyboardInput } from "../../lib/shortcuts";
-import { BrowserCard } from "../browser/BrowserCard";
 import type { FileBrowserCardProps, FileSessionOption } from "../files/FileBrowserCard";
 import { fileCardRuntimeFor, type FileCardRuntimeState } from "../files/fileCardRuntime";
 import { attentionQueuePlacement, attentionSessions } from "../home/attentionQueue";
@@ -309,6 +308,7 @@ interface WorkspaceCanvasProps {
 // kept out of the startup bundle: lazy-load the card so its weight is fetched
 // only when a Files card exists (see tests/renderer-bundle-splitting.test.mjs).
 const FileBrowserCard = lazy(() => import("../files/FileBrowserCard").then((module) => ({ default: module.FileBrowserCard })));
+const BrowserCard = lazy(() => import("../browser/BrowserCard").then((module) => ({ default: module.BrowserCard })));
 
 export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element {
   const {
@@ -1505,7 +1505,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               />
             );
           })}
-          {surfacesMounted && renderedBrowserCanvas && (
+          {surfacesMounted && renderedBrowserCanvas && <Suspense fallback={null}>
             <BrowserCard
               browser={browser}
               bounds={withGroupNudge(browserLayerId, renderedBrowserCanvas)}
@@ -1540,7 +1540,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               onError={onPluginError}
               groupSelected={marqueeSelection.has(browserLayerId) || autoSortMarked.has(browserLayerId)}
             />
-          )}
+          </Suspense>}
           {renderedStickyNotes.map((note) => (
             <StickyNoteCard
               key={note.id}

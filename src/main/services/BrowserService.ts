@@ -1571,12 +1571,12 @@ export class BrowserService {
           return;
         }
         this.mountClipTab(owner, active);
+        syncBrowserCanvasHud(owner, null);
         this.native.setBounds(this.clipView, canvasSurface.layout.clip);
         this.native.setBounds(active.view, canvasSurface.layout.view);
         // The sink is a 4 DIP wheel receiver; rounding it would be a visual regression and could
         // break the wheel-continuity invariant (docs/adr/ADR-20260808-native-browser-wheel-continuity.md).
         this.native.setBorderRadius(active.view, 0);
-        syncBrowserCanvasHud(owner, null);
         this.setTabVisible(active, true);
         this.native.setVisible(this.clipView, true);
       } else {

@@ -194,6 +194,7 @@ export class BrowserCanvasPointerRouter {
       || this.rendererGestureActive
       || this.canvasDragTabId !== null
     ) return false;
+    if (this.host.getViewport().cardOcclusion) return false;
     const frozenTabId = this.host.getFrozenTabId();
     if (!this.host.isFreezeActive() || frozenTabId === null || !this.pointInsideViewport(mouse)) return false;
     if (mouse.type === "contextMenu") {
@@ -281,7 +282,8 @@ export class BrowserCanvasPointerRouter {
     event.preventDefault();
     const point = this.ownerPointerClientPoint(owner, sink.pointer, mouse);
     this.host.endWheelSequence();
-    const target = this.host.getViewport().surface === "native" && this.pointInsideViewport(point)
+    const viewport = this.host.getViewport();
+    const target = viewport.surface === "native" && !viewport.cardOcclusion && this.pointInsideViewport(point)
       ? "browser"
       : "owner";
     const nextRelay: NativeSinkPointerRelay = {

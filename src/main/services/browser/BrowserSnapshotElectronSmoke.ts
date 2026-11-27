@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
+import { app, BrowserWindow, WebContentsView, webContents } from "electron";
+import { IPC, type AppSettings } from "../../../shared/contracts.ts";
+import type { BrowserService } from "../BrowserService.ts";
+
+type Rect = { x: number; y: number; width: number; height: number };
+type Pixel = [number, number, number];
+const BASE: Pixel = [142, 55, 172];
+const COLORS: Pixel[] = [[24, 152, 96], [196, 58, 38], [29, 108, 197], [188, 138, 34], [40, 153, 145]];
+const NOTE_EDITOR = '[data-sticky-note-id="snapshot-smoke-note"] .sticky-note-card__editor';
+
+export async function runBrowserSnapshotElectronSmoke(service: BrowserService, origin: string): Promise<void> {
+  const parsedOrigin = new URL(origin);
+  if (parsedOrigin.protocol !== "http:" || parsedOrigin.hostname !== "127.0.0.1") {
+    throw new Error("Browser snapshot smoke fixture must be an HTTP loopback origin.");
+  }
+  const url = `${parsedOrigin.origin}/`;
+  const owner = BrowserWindow.getAllWindows().find((window) => !window.getParentWindow());
+  assert.ok(owner, "snapshot smoke needs the canvas owner");
+  const render = <T>(script: string): Promise<T> => owner.webContents.executeJavaScript(script);
+  const updateSettings = async (patch: Partial<AppSettings>): Promise<void> => {
+    const settings = await render<AppSettings>(`window.canvasTTY.settings.update(${JSON.stringify(patch)})`);
+    owner.webContents.send(IPC.settingsChanged, settings);
+  };
+  const bounds = (selector: string): Promise<Rect | null> => render(`
+    document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect().toJSON() ?? null
+  `);
+  const click = async (selector: string): Promise<void> => {
+    const box = await bounds(selector);
+    assert.ok(box && box.width > 0 && box.height > 0, `${selector} must have a visible area`);
+    const zoom = owner.webContents.getZoomFactor();
+    const point = { x: Math.round((box.x + box.width / 2) * zoom), y: Math.round((box.y + box.height / 2) * zoom) };
+    owner.webContents.sendInputEvent({ ...point, type: "mouseDown", button: "left", clickCount: 1 });
+    owner.webContents.sendInputEvent({ ...point, type: "mouseUp", button: "left", clickCount: 1 });
+  };
+  owner.show();
+  app.focus({ steal: true });
+  owner.focus();
+  await until("the isolated canvas window is focused", () => owner.isFocused());
+  await until("the Browser launcher is ready", () => render("Boolean(document.querySelector('.launcher-button--browser'))"));
+  await updateSettings({ browserOverlapSnapshotFps: 30, focusActivation: "off" });
+  await service.open(url);
+  await render("document.querySelector('.launcher-button--browser').click(); void 0");
+  await until("the Browser card is centered on the canvas", async () => {
+    const [viewport, workspace] = await Promise.all([bounds(".browser-card__viewport"), bounds(".workspace")]);
+    return viewport && workspace && Math.abs((viewport.x + viewport.width / 2) - (workspace.x + workspace.width / 2)) < 15;
+  });
+  const page = await until("the loopback fixture has finished loading in a real page WebContents", () =>
+    webContents.getAllWebContents().find((contents) =>
+      contents.getURL() === url && !contents.isLoadingMainFrame()
+    )
+  );
+  const surface = () => {
+    for (const clip of owner.contentView.children) {
+      const view = clip.children.find((child) => child instanceof WebContentsView && child.webContents === page);
+      if (!view) continue;
+      const pageBounds = view.getBounds();
+      const clipBounds = clip.getBounds();
+      return { clip, pageBounds: { ...pageBounds, x: pageBounds.x + clipBounds.x, y: pageBounds.y + clipBounds.y } };
+    }
+    return null;
+  };
+  await until("the fixture is initially live", () => surface()?.clip.getVisible());
+  await page.executeJavaScript(`(() => {
+    document.documentElement.style.background = ${JSON.stringify(`rgb(${BASE.join(",")})`)};
+    document.documentElement.style.color = "white";
+    document.body.style.cssText = "margin:0;min-height:2400px;font:18px system-ui";
+    document.body.innerHTML = '<div style="position:fixed;top:24px;left:28px"><label>Message <input id="snapshot-message"></label></div>'
+      + '<div id="snapshot-tiny" style="position:fixed;bottom:5px;right:5px;width:12px;height:12px"></div>';
+    document.querySelector('#snapshot-message').value = "original field";
+    window.scrollTo(0, 400);
+    globalThis.snapshotKeys = 0;
+    addEventListener('keydown', () => { globalThis.snapshotKeys++; });
+  })()`);
+  const pageState = () => page.executeJavaScript(`({
+    value: document.querySelector('#snapshot-message').value, scrollY, keys: globalThis.snapshotKeys
+  })`) as Promise<{ value: string; scrollY: number; keys: number }>;
+  const originalPage = await pageState();
+  assert.ok(originalPage.scrollY > 0, "fixture starts at a nonzero scroll offset");
+  const originalGeometry = surface()?.pageBounds;
+  assert.ok(originalGeometry);
+  service.focus();
+  await until("the page owns key focus before overlap", () => page.isFocused());
+
+  const pageCapture = page.capturePage;
+  const captureTimes: number[] = [];
+  page.capturePage = (...args) => {
+    captureTimes.push(performance.now());
+    return pageCapture.apply(page, args);
+  };
+  const pixel = (): Promise<Pixel | null> => render(`(() => {
+    const image = document.querySelector('.browser-card__viewport img.browser-card__freeze-frame');
+    if (!image?.complete || image.naturalWidth === 0 || getComputedStyle(image).pointerEvents !== 'none') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, Math.floor(image.naturalWidth * .8), Math.floor(image.naturalHeight * .7), 1, 1, 0, 0, 1, 1);
+    return Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+  })()`);
+  const expectColor = (rgb: Pixel): Promise<unknown> => until(`the visible snapshot shows rgb(${rgb})`, async () => {
+    const sample = await pixel();
+    return sample?.every((value, index) => Math.abs(value - rgb[index]) <= 28);
+  });
+  try {
+    const position = await render<{ x: number; y: number }>(`(() => {
+      const card = document.querySelector('.browser-card');
+      const matrix = new DOMMatrix(getComputedStyle(card).transform);
+      return { x: matrix.m41 + 115, y: matrix.m42 + 180 };
+    })()`);
+    await updateSettings({ stickyNotes: [{ id: "snapshot-smoke-note", text: "Overlay: ", position, size: { width: 260, height: 160 } }] });
+    await until("an ordinary card partially overlaps the browser", async () => {
+      const [note, viewport] = await Promise.all([bounds(".sticky-note-card"), bounds(".browser-card__viewport")]);
+      return note && viewport && note.x > viewport.x && note.y > viewport.y
+        && note.x + note.width < viewport.x + viewport.width && note.y + note.height < viewport.y + viewport.height;
+    });
+    await until("the hidden native page releases focus", () => !surface()?.clip.getVisible() && !page.isFocused());
+    await expectColor(BASE);
+
+    const quietStarted = performance.now();
+    let tint = false;
+    while (performance.now() - quietStarted < 12700) {
+      await page.executeJavaScript(`document.querySelector('#snapshot-tiny').style.background = '${tint ? "white" : "black"}'`);
+      tint = !tint;
+      await delay(350);
+    }
+    const quietSamples = captureTimes.filter((time) => time >= quietStarted + 10200).length;
+    assert.ok(quietSamples >= 1 && quietSamples <= 4, `quiet overlap should slow near 1 FPS, got ${quietSamples} captures after settling`);
+
+    const observations: number[] = [];
+    for (const rgb of COLORS) {
+      await page.executeJavaScript(`document.documentElement.style.background = ${JSON.stringify(`rgb(${rgb.join(",")})`)}`);
+      await expectColor(rgb);
+      observations.push(performance.now());
+    }
+    const motionTailMs = observations[4] - observations[2];
+    assert.ok(motionTailMs < 1600, `successive major paints should resume a faster cadence, took ${Math.round(motionTailMs)} ms`);
+
+    owner.webContents.focus();
+    await click(NOTE_EDITOR);
+    await until("the ordinary note receives editor focus", () => render(`document.activeElement?.matches(${JSON.stringify(NOTE_EDITOR)})`));
+    owner.webContents.sendInputEvent({ type: "char", keyCode: "Q" });
+    await until("the ordinary note receives the typed key", () => render(`document.querySelector(${JSON.stringify(NOTE_EDITOR)}).value.includes('Q')`));
+    assert.equal((await pageState()).keys, originalPage.keys, "the hidden tab received the editor key");
+
+    await click(".browser-card__header");
+    await until("raising the browser restores its native page", async () => surface()?.clip.getVisible()
+      && await render("document.querySelector('.browser-card__viewport').dataset.browserPagePresentation === 'live'"));
+    assert.deepEqual(surface()?.pageBounds, originalGeometry, "restoring the page moves or resizes it");
+    assert.deepEqual(await pageState(), originalPage, "restoring the page reset its form, scroll, or received input");
+    assert.equal(page.isDestroyed(), false);
+    console.log("CANVASTTY_BROWSER_SNAPSHOT_SMOKE_READY", JSON.stringify({ quietSamples, motionTailMs: Math.round(motionTailMs) }));
+  } finally {
+    if (!page.isDestroyed()) page.capturePage = pageCapture;
+  }
+}
+
+async function until<T>(label: string, predicate: () => T | Promise<T>): Promise<NonNullable<T>> {
+  const deadline = Date.now() + 4500;
+  do {
+    const result = await predicate();
+    if (result) return result;
+    await delay(35);
+  } while (Date.now() < deadline);
+  throw new Error(`Snapshot smoke expected ${label}`);
+}

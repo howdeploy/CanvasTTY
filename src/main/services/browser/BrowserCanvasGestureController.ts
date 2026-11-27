@@ -1,6 +1,8 @@
 import type { BrowserWindow, WebContents, WebContentsView } from "electron";
 import type {
   BrowserCanvasFreezeFrameEvent,
+  BrowserCanvasFreezeFrameIdentity,
+  BrowserOverlapSnapshotFps,
   BrowserCanvasWheelEvent,
   BrowserViewportBounds,
   CanvasWheelCaptureMode,
@@ -14,10 +16,12 @@ import {
   browserCanvasNativeWheelSinkLayout,
   createBrowserCanvasNativeWheelSink,
   encodeBrowserCanvasFreezeFrame,
+  sameBrowserCanvasFrameViewport,
   type BrowserCanvasNativeWheelSink,
   type BrowserCanvasNativeWheelSinkLayout,
   type BrowserCanvasRectangle
 } from "./BrowserCanvasFreeze.ts";
+import { sampleSnapshot, SnapshotCadence, type SnapshotRegion } from "./BrowserSnapshotMotion.ts";
 import type { BrowserCanvasSinkViewportController } from "./BrowserCanvasSinkViewport.ts";
 import {
   BrowserPageWheelSequence,
@@ -29,6 +33,8 @@ import {
 
 export interface BrowserCanvasGestureTab {
   id: string;
+  documentRevision: number;
+  loading: boolean;
   view: WebContentsView;
   canvasSinkViewport: BrowserCanvasSinkViewportController;
 }
@@ -69,6 +75,11 @@ export class BrowserCanvasGestureController {
   private capturePromise: Promise<void> | null = null;
   private captureQueued = false;
   private captureAfterSequence = false;
+  private snapshotRegion: SnapshotRegion | null = null;
+  private snapshotTimer?: NodeJS.Timeout;
+  private snapshotCadence: SnapshotCadence | null = null;
+  private snapshotFps: BrowserOverlapSnapshotFps;
+  private lastSnapshotStart = -Infinity;
   private freezeActive = false;
   private freezeTabId: string | null = null;
   private freezeEventGeneration = 0;
@@ -76,10 +87,11 @@ export class BrowserCanvasGestureController {
 
   constructor(
     host: BrowserCanvasGestureHost,
-    options: { captureMode: CanvasWheelCaptureMode; now?: () => number }
+    options: { captureMode: CanvasWheelCaptureMode; snapshotFps?: BrowserOverlapSnapshotFps; now?: () => number }
   ) {
     this.host = host;
     this.captureMode = options.captureMode;
+    this.snapshotFps = options.snapshotFps ?? 30;
     this.now = options.now ?? Date.now;
   }
 
@@ -108,7 +120,7 @@ export class BrowserCanvasGestureController {
     const wheel = toCanvasPageWheelInput(input);
     const viewport = this.host.getViewport();
     const tab = this.host.getActiveTab();
-    if (!wheel || !this.host.isVisible() || viewport.surface !== "native" || !tab) return failClosed;
+    if (!wheel || !this.host.isVisible() || viewport.surface !== "native" || viewport.cardOcclusion || !tab) return failClosed;
     if (tab.view.webContents !== sender || sender.isDestroyed()) return failClosed;
     const owner = this.host.getOwner();
     if (!owner || owner.isDestroyed()) return failClosed;
@@ -240,7 +252,7 @@ export class BrowserCanvasGestureController {
     if (wasFrozen && frozenTabId && this.freezeTabId === frozenTabId) {
       this.freezeActive = false;
       this.freezeTabId = null;
-      this.sendFreezeFrame(frozenTabId, false, this.frameStore.frameFor(frozenTabId));
+      this.sendFreezeFrame(frozenTabId);
     }
     if (this.captureAfterSequence) {
       this.captureAfterSequence = false;
@@ -249,27 +261,62 @@ export class BrowserCanvasGestureController {
   }
 
   invalidateCapture(): void {
-    this.frameStore.invalidateCapture();
+    this.frameStore.clear();
+    this.resetSnapshotCadence();
+    this.sendFreezeFrame();
   }
 
   clear(): void {
+    this.setSnapshotRegion(null);
     this.frameStore.clear();
   }
 
+  setSnapshotFps(fps: BrowserOverlapSnapshotFps): void {
+    if (this.snapshotFps === fps) return;
+    this.snapshotFps = fps;
+    this.frameStore.cancelCapture();
+    this.resetSnapshotCadence();
+  }
+
+  setSnapshotRegion(region: SnapshotRegion | null): void {
+    const changed = Boolean(this.snapshotRegion) !== Boolean(region);
+    this.snapshotRegion = region;
+    if (changed) {
+      this.frameStore.cancelCapture();
+      this.resetSnapshotCadence();
+    }
+  }
+
+  private resetSnapshotCadence(): void {
+    clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = undefined;
+    this.snapshotCadence = this.snapshotRegion && this.snapshotFps ? new SnapshotCadence(this.snapshotFps) : null;
+    this.lastSnapshotStart = -Infinity;
+    this.scheduleSnapshot();
+  }
+
+  private scheduleSnapshot(): void {
+    if (!this.snapshotRegion || this.snapshotTimer || this.capturePromise || this.host.isDisposed()) return;
+    const fps = this.snapshotCadence?.fps;
+    if (!fps) return;
+    const delay = Math.max(0, 1000 / fps - (performance.now() - this.lastSnapshotStart));
+    this.snapshotTimer = setTimeout(() => {
+      this.snapshotTimer = undefined;
+      this.captureSnapshot(true);
+      this.scheduleSnapshot();
+    }, Math.max(1, Math.ceil(delay)));
+  }
+
   viewportChanged(previous: BrowserViewportBounds, next: BrowserViewportBounds): void {
+    if (next.surface !== "native") this.setSnapshotRegion(null);
     if (next.surface === "hidden") {
       this.inputFocused = false;
       this.endSequence(false);
-      this.invalidateCapture();
-      return;
     }
-    if (next.surface === "native" && (
-      previous.width !== next.width
-      || previous.height !== next.height
-      || previous.canvasScale !== next.canvasScale
-    )) {
-      if (this.freezeActive) this.captureAfterSequence = true;
-      else this.refreshFrame();
+    if (next.surface !== "native" || !sameBrowserCanvasFrameViewport(previous, next)) {
+      this.invalidateCapture();
+    } else if (previous.cardOcclusion !== next.cardOcclusion) {
+      this.sendFreezeFrame();
     }
   }
 
@@ -286,37 +333,83 @@ export class BrowserCanvasGestureController {
     return layout ? { kind: "sink", layout } : { kind: "frozen" };
   }
 
-  refreshFrame(): void {
-    const viewport = this.host.getViewport();
+  ensureFrame(): void {
     const tab = this.host.getActiveTab();
-    if (this.host.isDisposed() || !this.host.isVisible() || viewport.surface !== "native" || !tab) return;
-    if (tab.view.webContents.isDestroyed()) return;
-    if (this.capturePromise) {
-      this.captureQueued = true;
+    if (!tab || this.capturePromise) return;
+    const identity = frameIdentity(tab, this.host.getViewport());
+    if (!this.frameStore.frameFor(identity)) this.refreshFrame();
+  }
+
+  refreshFrame(): void {
+    if (this.freezeActive) {
+      this.captureAfterSequence = true;
       return;
     }
-    const token = this.frameStore.beginCapture(tab.id);
+    if (this.snapshotCadence) {
+      this.scheduleSnapshot();
+      return;
+    }
+    const tab = this.host.getActiveTab();
+    const viewport = this.host.getViewport();
+    const hasStaticFrame = viewport.cardOcclusion === "partial" && tab
+      && this.frameStore.frameFor(frameIdentity(tab, viewport));
+    if (!hasStaticFrame) this.captureSnapshot(false);
+  }
+
+  private captureSnapshot(periodic: boolean): void {
+    const viewport = this.host.getViewport();
+    const tab = this.host.getActiveTab();
+    const cadence = periodic ? this.snapshotCadence : null;
+    if (periodic) this.lastSnapshotStart = performance.now();
+    if (this.host.isDisposed() || !this.host.isVisible() || viewport.surface !== "native"
+      || !tab || tab.loading || viewport.cardOcclusion === "full" || this.nativeSink
+      || (viewport.cardOcclusion === "partial" && !this.snapshotRegion)
+      || (periodic && !cadence)) return;
+    const contents = tab.view.webContents;
+    if (contents.isDestroyed() || viewport.width <= 0 || viewport.height <= 0) return;
+    if (this.capturePromise) {
+      if (!periodic) this.captureQueued = true;
+      return;
+    }
+    const bounds = tab.view.getBounds();
+    const identity = frameIdentity(tab, viewport);
+    if (bounds.width !== identity.width || bounds.height !== identity.height
+      || Math.abs(contents.getZoomFactor() - identity.canvasScale) > 0.001) return;
+    const token = this.frameStore.beginCapture(identity);
     const capture = (async (): Promise<void> => {
       try {
-        const image = await tab.view.webContents.capturePage(undefined, { stayHidden: true, stayAwake: true });
-        const dataUrl = encodeBrowserCanvasFreezeFrame(image);
-        if (!dataUrl) {
-          this.frameStore.failCapture(token);
-          return;
+        const image = await contents.capturePage({ x: 0, y: 0, width: bounds.width, height: bounds.height }, {
+          stayHidden: !cadence,
+          stayAwake: !cadence
+        });
+        const next = this.host.getViewport();
+        if (this.host.isDisposed() || !this.host.isVisible() || this.host.getActiveTab() !== tab
+          || next.surface !== "native" || tab.loading || (cadence && cadence !== this.snapshotCadence)) return;
+        const current = frameIdentity(tab, next);
+        if (!this.frameStore.isCapturing(current) || contents.isDestroyed() || image.isEmpty()) return;
+        if (cadence && this.snapshotRegion) {
+          const sample = sampleSnapshot(image, this.snapshotRegion);
+          if (sample) cadence.observe(sample, performance.now());
         }
-        const frame = this.frameStore.commitCapture(token, dataUrl);
-        if (!frame) return;
-        this.sendFreezeFrame(frame.tabId, this.freezeActive && this.freezeTabId === frame.tabId, frame.dataUrl);
+        const dataUrl = encodeBrowserCanvasFreezeFrame(image);
+        const previous = this.frameStore.frameFor(current);
+        if (dataUrl && this.frameStore.commitCapture(token, current, dataUrl) && previous !== dataUrl) {
+          this.sendFreezeFrame(tab.id);
+        }
       } catch {
+        // Hidden compositor surfaces can be unavailable between layout and capture.
+      } finally {
         this.frameStore.failCapture(token);
       }
     })();
     this.capturePromise = capture;
     void capture.finally(() => {
       if (this.capturePromise === capture) this.capturePromise = null;
-      if (!this.captureQueued) return;
-      this.captureQueued = false;
-      this.refreshFrame();
+      if (this.captureQueued) {
+        this.captureQueued = false;
+        this.refreshFrame();
+      }
+      this.scheduleSnapshot();
     });
   }
 
@@ -342,17 +435,22 @@ export class BrowserCanvasGestureController {
 
   private activateFreezeFrame(tabId: string): void {
     if (this.freezeActive && this.freezeTabId === tabId) return;
+    this.frameStore.cancelCapture();
     this.freezeActive = true;
     this.freezeTabId = tabId;
-    this.sendFreezeFrame(tabId, true, this.frameStore.frameFor(tabId));
+    this.sendFreezeFrame(tabId);
   }
 
-  private sendFreezeFrame(tabId: string, active: boolean, dataUrl: string | null): void {
+  private sendFreezeFrame(tabId?: string): void {
+    const tab = this.host.getActiveTab();
+    if (!tab || (tabId && tab.id !== tabId)) return;
+    const viewport = this.host.getViewport();
+    const identity = frameIdentity(tab, viewport);
     this.host.sendFreezeFrame({
-      tabId,
+      ...identity,
       generation: ++this.freezeEventGeneration,
-      active,
-      dataUrl
+      active: (this.freezeActive && this.freezeTabId === tab.id) || viewport.cardOcclusion === "partial",
+      dataUrl: this.frameStore.frameFor(identity)
     });
   }
 
@@ -370,6 +468,17 @@ export class BrowserCanvasGestureController {
     const pointer = this.host.getCursorScreenPoint();
     return { x: pointer.x - contentBounds.x, y: pointer.y - contentBounds.y };
   }
+}
+
+function frameIdentity(tab: BrowserCanvasGestureTab, viewport: BrowserViewportBounds): BrowserCanvasFreezeFrameIdentity {
+  return {
+    tabId: tab.id,
+    documentRevision: tab.documentRevision,
+    width: viewport.width,
+    height: viewport.height,
+    canvasScale: viewport.canvasScale ?? 1,
+    ...(viewport.frameViewportGeneration === undefined ? {} : { frameViewportGeneration: viewport.frameViewportGeneration })
+  };
 }
 
 function pageWheelGeneration(value: unknown): number | null {

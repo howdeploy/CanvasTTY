@@ -92,7 +92,8 @@ const fallback = {
   browserAgentAccess: true,
   browserShowAgentPresence: true,
   browserRestoreTabs: true,
-  browserPauseHiddenTabs: true
+  browserPauseHiddenTabs: true,
+  browserOverlapSnapshotFps: 30
 };
 
 test("named copy presets migrate and persist without changing custom bindings", async () => {
@@ -1114,6 +1115,30 @@ test("mode changes persist the compatible legacy boolean and preserve the hidden
     assert.equal(store.get().canvasWheelOverride, "Alt");
     persisted = JSON.parse(await readFile(join(dir, "settings.json"), "utf8"));
     assert.equal(persisted.zoomOverApplications, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("browser overlap snapshots use only the supported refresh rates", () => {
+  for (const rate of [0, 1, 3, 6, 12, 24, 30]) {
+    assert.equal(normalizeSettings({ browserOverlapSnapshotFps: rate }, fallback).browserOverlapSnapshotFps, rate);
+  }
+  assert.equal(normalizeSettings({}, fallback).browserOverlapSnapshotFps, 30);
+  for (const rate of [-1, 2, 60, "30", null]) {
+    const previous = { ...fallback, browserOverlapSnapshotFps: 6 };
+    assert.equal(normalizeSettings({ browserOverlapSnapshotFps: rate }, previous).browserOverlapSnapshotFps, 6);
+  }
+});
+
+test("browser snapshot refresh rate defaults to 30 and persists the static preset", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "canvastty-snapshot-fps-"));
+  try {
+    const store = new SettingsStore(dir, "en");
+    assert.equal(store.get().browserOverlapSnapshotFps, 30);
+    await store.update({ browserOverlapSnapshotFps: 0 });
+    const restored = new SettingsStore(dir, "en");
+    assert.equal((await restored.load()).browserOverlapSnapshotFps, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

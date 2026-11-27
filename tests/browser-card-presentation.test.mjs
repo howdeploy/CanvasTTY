@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { browserCardPresentation } from "../src/renderer/src/features/browser/browserCardPresentation.ts";
+
+const dataUrl = "data:image/jpeg;base64,AA==";
+const frame = {
+  tabId: "tab-a", documentRevision: 5, width: 800, height: 600, canvasScale: 1.25,
+  frameViewportGeneration: 7, generation: 19, active: true, dataUrl
+};
+const state = {
+  tab: { id: "tab-a", documentRevision: 5, loading: false },
+  frame,
+  surface: "native",
+  viewportGeneration: 7
+};
+
+test("partial coverage shows a matching snapshot and returns to live when the cover is removed", () => {
+  const cached = { ...frame, active: false };
+  assert.deepEqual(browserCardPresentation({ ...state, frame: cached, cardOcclusion: "partial" }), {
+    kind: "snapshot", dataUrl
+  });
+  assert.deepEqual(browserCardPresentation({ ...state, frame: cached }), { kind: "live", dataUrl: null });
+  assert.deepEqual(browserCardPresentation({ ...state, frame: null, cardOcclusion: "partial" }), {
+    kind: "placeholder", dataUrl: null
+  });
+  assert.deepEqual(browserCardPresentation({ ...state, cardOcclusion: "full" }), {
+    kind: "covered", dataUrl: null
+  });
+});
+
+test("a tab change, navigation or new viewport generation discards its predecessor's snapshot", () => {
+  for (const change of [
+    { tab: { ...state.tab, id: "tab-b" } },
+    { tab: { ...state.tab, documentRevision: 6 } },
+    { tab: { ...state.tab, loading: true } },
+    { viewportGeneration: 8 }
+  ]) {
+    assert.deepEqual(browserCardPresentation({ ...state, ...change, cardOcclusion: "partial" }), {
+      kind: "placeholder", dataUrl: null
+    });
+  }
+});
+
+test("wheel freeze and other hidden surfaces still use the matching cached frame", () => {
+  assert.deepEqual(browserCardPresentation(state), { kind: "snapshot", dataUrl });
+  assert.deepEqual(browserCardPresentation({ ...state, surface: "hidden", frame: { ...frame, active: false } }), {
+    kind: "snapshot", dataUrl
+  });
+});

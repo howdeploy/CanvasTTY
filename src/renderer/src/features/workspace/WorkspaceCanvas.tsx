@@ -83,7 +83,7 @@ import {
   boundsEqual,
   boundsOverlap,
   bringCanvasLayerToFront,
-  canvasLayerIsOccluded,
+  canvasLayersAbove,
   canvasLayerZIndex,
   canvasScreenRect,
   keepLiveIds,
@@ -722,8 +722,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     settings.uiScale,
     remarkDraft?.picking
   ]);
-  const browserOccluded = renderedBrowserCanvas !== null
-    && canvasLayerIsOccluded(browserLayerId, layerOrder, boundsByLayer);
+  const higherBrowserLayers = useMemo(() => canvasLayersAbove(layerOrder, browserLayerId), [layerOrder]);
   const selectedRemark = selectedRemarkId ? remarks.find((remark) => remark.id === selectedRemarkId) ?? null : null;
   const popoverMaterial = remarkDraft
     ? renderedMaterials.find((material) => material.id === remarkDraft.materialId) ?? null
@@ -1389,8 +1388,9 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               bounds={withGroupNudge(browserLayerId, renderedBrowserCanvas)}
               locale={settings.locale}
               camera={camera}
-              visible={nativeContentVisible && !browserOccluded && !browserUnderOverlay}
+              visible={nativeContentVisible && !browserUnderOverlay}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
+              higherLayers={higherBrowserLayers}
               uiScale={settings.uiScale}
               snapEnabled={settings.snapToGrid}
               focusActivation={settings.focusActivation}

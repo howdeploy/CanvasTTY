@@ -6,7 +6,8 @@ import {
   boundsEqual,
   boundsOverlap,
   bringCanvasLayerToFront,
-  canvasLayerIsOccluded,
+  canvasCardOcclusions,
+  canvasLayersAbove,
   canvasLayerZIndex,
   canvasScreenRect,
   keepLiveIds,
@@ -15,6 +16,7 @@ import {
   reconcileCanvasLayerOrder
 } from "../src/renderer/src/features/workspace/canvasStacking.ts";
 import { canvasWorldRect } from "../src/renderer/src/features/workspace/canvasSelectionGesture.ts";
+import { MAX_BROWSER_CARD_OCCLUSIONS } from "../src/shared/browserViewportCoverage.ts";
 
 const bounds = (x, y, width = 200, height = 120) => ({
   position: { x, y },
@@ -42,15 +44,51 @@ test("an unchanged layer order reconciles to the same array", () => {
   assert.notEqual(reconcileCanvasLayerOrder(order, ["terminal:a", "browser"]), order);
 });
 
-test("the native Browser surface is hidden only under a higher overlapping layer", () => {
-  const map = new Map([
-    ["browser", bounds(0, 0)],
-    ["terminal:a", bounds(150, 40)],
-    ["note:n", bounds(500, 500)]
+test("only higher cards intersecting the workspace-clipped browser page report coverage", () => {
+  const workspace = { left: 0, top: 32, right: 800, bottom: 600 };
+  const page = { left: 100, top: 0, right: 400, bottom: 300 };
+  const cards = new Map([
+    ["terminal:a", { left: 150, top: 30, right: 350, bottom: 40 }],
+    ["note:n", { left: 410, top: 40, right: 580, bottom: 140 }]
   ]);
-  assert.equal(boundsOverlap(map.get("browser"), map.get("terminal:a")), true);
-  assert.equal(canvasLayerIsOccluded("browser", ["browser", "terminal:a", "note:n"], map), true);
-  assert.equal(canvasLayerIsOccluded("browser", ["terminal:a", "browser", "note:n"], map), false);
+  const coverage = (order) => canvasCardOcclusions(page, workspace,
+    canvasLayersAbove(order, "browser").map((id) => cards.get(id)));
+
+  assert.deepEqual(coverage(["browser", "terminal:a", "note:n"]), {
+    cardOcclusion: "partial", cardOcclusions: [{ x: 150, y: 32, width: 200, height: 8 }]
+  });
+  assert.deepEqual(coverage(["terminal:a", "browser", "note:n"]), {});
+  cards.get("terminal:a").bottom = 32;
+  assert.deepEqual(coverage(["browser", "terminal:a", "note:n"]), {});
+});
+
+test("overlapping cards cover the entire clipped page only when their union leaves no opening", () => {
+  const page = { left: -12, top: 4, right: 420, bottom: 320 };
+  const workspace = { left: 0, top: 31.25, right: 300, bottom: 280 };
+  const cards = [
+    { left: -3, top: 0, right: 151, bottom: 320 },
+    { left: 149, top: 10, right: 420, bottom: 128.25 },
+    { left: 149, top: 128.25, right: 325, bottom: 410 }
+  ];
+  assert.equal(canvasCardOcclusions(page, workspace, cards).cardOcclusion, "full");
+  cards[2].top = 128.375;
+  assert.deepEqual(canvasCardOcclusions(page, workspace, cards), {
+    cardOcclusion: "partial",
+    cardOcclusions: [
+      { x: 0, y: 31.25, width: 151, height: 248.75 },
+      { x: 149, y: 31.25, width: 151, height: 97 },
+      { x: 149, y: 128.375, width: 151, height: 151.625 }
+    ]
+  });
+});
+
+test("geometry above the IPC rectangle limit falls back to a fully hidden page", () => {
+  const page = { left: 0, top: 0, right: 300, bottom: 300 };
+  const workspace = { left: 0, top: 32, right: 300, bottom: 300 };
+  const card = { left: 12, top: 40, right: 100, bottom: 90 };
+  const allowed = Array.from({ length: MAX_BROWSER_CARD_OCCLUSIONS }, () => card);
+  assert.equal(canvasCardOcclusions(page, workspace, allowed).cardOcclusion, "partial");
+  assert.deepEqual(canvasCardOcclusions(page, workspace, [...allowed, card]), { cardOcclusion: "full" });
 });
 
 test("the page is converted to screen space as the exact inverse of the marquee converter", () => {

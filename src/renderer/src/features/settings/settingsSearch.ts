@@ -351,6 +351,11 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   },
   {
     "section": "browser",
+    "label": "browserOverlapSnapshotFps",
+    "description": "browserOverlapSnapshotFpsDescription"
+  },
+  {
+    "section": "browser",
     "label": "browserDownloads"
   },
   {

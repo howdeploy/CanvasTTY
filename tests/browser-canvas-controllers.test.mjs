@@ -37,6 +37,7 @@ function gestureHarness() {
   const trace = [];
   const contents = {
     isDestroyed: () => false,
+    getZoomFactor: () => viewport.canvasScale ?? 1,
     capturePage: async () => { throw new Error("capture unavailable in unit test"); }
   };
   const sink = {
@@ -49,7 +50,12 @@ function gestureHarness() {
       return true;
     }
   };
-  const tab = { id: "tab-1", view: { webContents: contents }, canvasSinkViewport: sink };
+  const tab = {
+    id: "tab-1",
+    documentRevision: 1,
+    view: { webContents: contents, getBounds: () => viewport },
+    canvasSinkViewport: sink
+  };
   const owner = {
     isDestroyed: () => false,
     getContentBounds: () => ({ x: 100, y: 120, width: 1_200, height: 900 })

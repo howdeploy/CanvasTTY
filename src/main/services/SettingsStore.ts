@@ -52,12 +52,14 @@ import {
   API_PROFILE_PROTOCOLS,
   BUNDLED_CANVAS_BACKGROUND_IDS,
   CANVAS_LAUNCHER_ITEMS,
+  DEFAULT_BROWSER_OVERLAP_SNAPSHOT_FPS,
   DEFAULT_CANVAS_LAUNCHER_ITEMS,
   DEFAULT_HOME_ACCENT_COLORS,
   DEFAULT_HOME_GRID_SIZE,
   DEFAULT_HOME_LAYOUT,
   DEFAULT_RADIAL_LAUNCHER_ITEMS,
   DEFAULT_SHORTCUTS,
+  isBrowserOverlapSnapshotFps,
   keyboardPresetShortcuts,
   shortcutsShareContext,
   DEFAULT_UI_SCALE,
@@ -514,6 +516,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     browserShowAgentPresence: true,
     browserRestoreTabs: true,
     browserPauseHiddenTabs: true,
+    browserOverlapSnapshotFps: DEFAULT_BROWSER_OVERLAP_SNAPSHOT_FPS,
     attentionNotifications: true,
     attentionQueueVisible: true,
     attentionQueuePlacement: "bottom-right",
@@ -859,6 +862,9 @@ export function normalizeSettings(
     browserPauseHiddenTabs: typeof source.browserPauseHiddenTabs === "boolean"
       ? source.browserPauseHiddenTabs
       : fallback.browserPauseHiddenTabs,
+    browserOverlapSnapshotFps: isBrowserOverlapSnapshotFps(source.browserOverlapSnapshotFps)
+      ? source.browserOverlapSnapshotFps
+      : fallback.browserOverlapSnapshotFps ?? DEFAULT_BROWSER_OVERLAP_SNAPSHOT_FPS,
     attentionNotifications: typeof source.attentionNotifications === "boolean"
       ? source.attentionNotifications
       : fallback.attentionNotifications,

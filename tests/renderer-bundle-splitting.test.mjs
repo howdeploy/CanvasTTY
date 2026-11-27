@@ -100,6 +100,14 @@ test("Settings and the launch/link dialogs are split out of the app's static imp
   );
 });
 
+test("the native HUD manager loads separately from the first paint", async () => {
+  const { metafile } = await bundleApp();
+  const hudPath = Object.keys(metafile.outputs).find((path) => /BrowserCanvasHud-/.test(path));
+  assert.ok(hudPath, "the HUD manager must have its own on-demand chunk");
+  const { paths: eagerPaths } = staticallyReachableBytes(metafile, outputFor(metafile, "App.js"));
+  assert.ok(!eagerPaths.has(hudPath), "the renderer can paint its HUD slots before native adoption");
+});
+
 // Text that only Settings shows is kept next to it (not in the startup string table), so it loads with the Settings
 // chunk. Each entry: a module that must not be statically reachable from App.js, and an English string from it that
 // must not appear in any chunk App.js loads at startup.

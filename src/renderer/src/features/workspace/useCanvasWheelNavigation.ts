@@ -14,7 +14,7 @@ import {
   type CanvasWheelDeltas
 } from "../../../../shared/canvasNavigation";
 import { routeCanvasWheelEvent } from "./canvasWheelRouting";
-import { bindHudInputWindows } from "./browserHudDocument";
+import { bindHudInputWindows } from "./browserHudInputWindows";
 import { createGestureSettle } from "./gestureSettle";
 import { createRafAccumulator } from "./rafAccumulator";
 import type { CanvasWidgetFocusState } from "./useCanvasWidgetFocus";

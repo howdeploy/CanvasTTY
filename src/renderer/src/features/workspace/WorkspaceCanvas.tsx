@@ -65,8 +65,8 @@ import { CanvasMinimap } from "./CanvasMinimap";
 import type { BrowserCanvasHudPanelId } from "../../../../shared/browserCanvasHud";
 import { openHudDialog } from "./browserHudFocus";
 import { CanvasHudPanel, HudPointerNavigation } from "./CanvasHudPanel";
-import { bindHudInputWindows } from "./browserHudDocument";
-import type { WorkspaceBrowserHud } from "./useBrowserCanvasHud";
+import { bindHudInputWindows } from "./browserHudInputWindows";
+import type { WorkspaceBrowserHud } from "./BrowserCanvasHud";
 import { AgentChatHistoryHud } from "./AgentChatHistoryHud";
 import { CanvasRegionCard } from "./CanvasRegionCard";
 import { CanvasRegionMenu } from "./CanvasRegionMenu";
@@ -205,7 +205,7 @@ type RegionMovePreview = {
 
 interface WorkspaceCanvasProps {
   onBrowserHudChange(workspace: WorkspaceBrowserHud | null): void;
-  hudSnapshotRects: readonly BrowserViewportClipBounds[];
+  hudSnapshotRects: readonly BrowserViewportClipBounds[] | null;
   sharedWorkspace?: boolean;
   sharedDocument?: boolean;
   terminalRuntime?: import("../../../../shared/contracts").CanvasTTYApi["terminal"];

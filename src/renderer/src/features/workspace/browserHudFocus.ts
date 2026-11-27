@@ -1,12 +1,21 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { BROWSER_CANVAS_HUD_PANEL_IDS } from "../../../../shared/browserCanvasHud";
-import { focusableControls } from "../../lib/useModalFocus";
-import { bindHudInputWindows } from "./browserHudDocument";
+import { bindHudInputWindows } from "./browserHudInputWindows";
 import { hudContentForSlot } from "./CanvasHudPanel";
 
 const dialogOrigins = new WeakMap<HTMLElement, HTMLElement>();
 const preparingDialog = new WeakSet<HTMLElement>();
 let pendingActionFocus: AbortController | null = null;
+
+export function takeHudDialogOrigin(slot: HTMLElement): HTMLElement | undefined {
+  const origin = dialogOrigins.get(slot);
+  dialogOrigins.delete(slot);
+  return origin;
+}
+
+export function isPreparingHudDialog(slot: HTMLElement): boolean {
+  return preparingDialog.has(slot);
+}
 
 function hudPanelForElement(element: HTMLElement) {
   const panel = element.ownerDocument.documentElement.dataset.browserHudPanel;
@@ -141,51 +150,4 @@ export function useHudActionButton(suspended: boolean) {
   useLayoutEffect(() => { void pending.current?.attempt(); }, [suspended]);
   useLayoutEffect(() => () => pending.current?.cancel(), []);
   return { attach, restore, wasOrigin };
-}
-
-export function bindHudFocus(root: HTMLElement) {
-  const api = window.canvasTTY.browser;
-  let backwards = false;
-  const direction = (event: KeyboardEvent): void => {
-    if (event.key === "Tab") backwards = event.shiftKey;
-  };
-  const enter = async (slot: HTMLElement, reverse: boolean): Promise<void> => {
-    const content = hudContentForSlot.get(slot);
-    if (!content) return;
-    const origin = dialogOrigins.get(slot);
-    dialogOrigins.delete(slot);
-    const controls = focusableControls(content.host);
-    const target = origin?.isConnected && content.host.contains(origin) ? origin : reverse ? controls.at(-1) : controls[0];
-    if (!target) return;
-    if (content.host.ownerDocument !== document && !await api.focusHudPanel(content.id)) return;
-    if (target.isConnected) target.focus({ preventScroll: true });
-  };
-  const ownerFocused = (event: FocusEvent): void => {
-    const slot = event.target;
-    if (slot instanceof HTMLElement && hudContentForSlot.has(slot) && !preparingDialog.has(slot)) {
-      void enter(slot, backwards);
-    }
-  };
-  const exit = (slot: HTMLElement, host: HTMLElement, event: KeyboardEvent): void => {
-    if (event.key !== "Tab" || event.defaultPrevented || host.ownerDocument === document) return;
-    const current = host.ownerDocument.activeElement;
-    const controls = focusableControls(host);
-    if (current !== (event.shiftKey ? controls[0] : controls.at(-1))) return;
-    const ownerControls = focusableControls(document.body);
-    const index = ownerControls.indexOf(slot);
-    if (index < 0) return;
-    event.preventDefault();
-    backwards = event.shiftKey;
-    const target = ownerControls[(index + (backwards ? -1 : 1) + ownerControls.length) % ownerControls.length];
-    if (target.dataset.browserHudSlot) void enter(target, backwards);
-    else void api.focusHudPanel(null).then((ok) => {
-      if (ok && target.isConnected) target.focus({ preventScroll: true });
-    });
-  };
-  document.addEventListener("keydown", direction, true);
-  root.addEventListener("focusin", ownerFocused);
-  return { exit, dispose() {
-    document.removeEventListener("keydown", direction, true);
-    root.removeEventListener("focusin", ownerFocused);
-  } };
 }

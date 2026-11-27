@@ -1,10 +1,10 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { isLocalBrowserCanvasHudPanel, type BrowserCanvasHudPanelId } from "../../../../shared/browserCanvasHud";
 import { normalizeCanvasWheelDeltas } from "../../../../shared/canvasNavigation";
 import type { BrowserCanvasHudPanelBounds, BrowserViewportClipBounds } from "../../../../shared/contracts";
 import { hudContentForSlot } from "./CanvasHudPanel";
 import { applyHudAppearance, closeHudDocument, openHudDocument } from "./browserHudDocument";
-import { bindHudFocus } from "./browserHudFocus";
+import { bindHudFocus } from "./bindBrowserHudFocus";
 import type { CanvasWheelInput } from "./useCanvasWheelNavigation";
 
 interface MountedPanel {
@@ -22,12 +22,22 @@ export interface WorkspaceBrowserHud {
   applyCanvasWheel(input: CanvasWheelInput): void;
 }
 
-export function useBrowserCanvasHud(
-  root: HTMLElement | null,
-  workspace: WorkspaceBrowserHud | null,
-  topLayerDialogOpen: boolean
-): readonly BrowserViewportClipBounds[] {
-  const [fallback, setFallback] = useState(NO_RECTS);
+export interface BrowserHudCoverage {
+  root: HTMLElement;
+  enabled: boolean;
+  rects: readonly BrowserViewportClipBounds[];
+}
+
+interface BrowserCanvasHudProps {
+  root: HTMLElement | null;
+  workspace: WorkspaceBrowserHud | null;
+  topLayerDialogOpen: boolean;
+  onCoverageChange(coverage: BrowserHudCoverage): void;
+}
+
+export default function BrowserCanvasHud({
+  root, workspace, topLayerDialogOpen, onCoverageChange
+}: BrowserCanvasHudProps): null {
   const workspaceRef = useRef(workspace);
   workspaceRef.current = workspace;
   const modal = useRef(topLayerDialogOpen);
@@ -48,7 +58,7 @@ export function useBrowserCanvasHud(
     let disposed = false;
     let appearanceChanged = true;
     let previousLayout = "";
-    let previousFallback = "";
+    let previousCoverage: { root: HTMLElement; enabled: boolean; key: string } | null = null;
     let frame = 0;
 
     function schedule(): void {
@@ -212,10 +222,12 @@ export function useBrowserCanvasHud(
           });
         }
       }
-      const fallbackKey = JSON.stringify(waiting);
-      if (fallbackKey !== previousFallback) {
-        previousFallback = fallbackKey;
-        setFallback(waiting.length ? waiting : NO_RECTS);
+      if (canvas) {
+        const key = JSON.stringify(waiting);
+        if (previousCoverage?.root !== canvas.root || previousCoverage.enabled !== canvas.enabled || previousCoverage.key !== key) {
+          previousCoverage = { root: canvas.root, enabled: canvas.enabled, key };
+          onCoverageChange({ root: canvas.root, enabled: canvas.enabled, rects: waiting.length ? waiting : NO_RECTS });
+        }
       }
     };
     // Watch slots, not the minimap's drawing subtree, which changes on every pan frame.
@@ -267,7 +279,7 @@ export function useBrowserCanvasHud(
       for (const request of opening.values()) request.abort();
       for (const guest of guests.values()) closeHudDocument(guest);
     };
-  }, [root]);
+  }, [root, onCoverageChange]);
   useLayoutEffect(() => { syncNow.current?.(); }, [workspace?.root, workspace?.enabled, topLayerDialogOpen]);
-  return workspace?.enabled ? fallback : NO_RECTS;
+  return null;
 }

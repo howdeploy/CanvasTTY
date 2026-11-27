@@ -37,7 +37,7 @@ interface BrowserCardProps {
   focused: boolean;
   selected: boolean;
   showAgentPresence: boolean;
-  hudSnapshotRects: readonly BrowserViewportClipBounds[];
+  hudSnapshotRects: readonly BrowserViewportClipBounds[] | null;
   /** The current layout's snap targets for this card; asked once when a drag or resize starts. */
   getSnapTargets(): readonly SessionBounds[];
   onBoundsChange(bounds: BrowserCanvasState): void;
@@ -167,9 +167,10 @@ export function BrowserCard({
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
     const state = viewportState.current;
     const { hudSnapshotRects, duoFooter } = hudState.current;
-    const covered = state.surface === "native" && clipRect !== undefined && hudSnapshotRects.some((hud) =>
+    // Until the native HUD measures this workspace, the owner still paints its controls.
+    const covered = state.surface === "native" && (hudSnapshotRects === null || (clipRect !== undefined && hudSnapshotRects.some((hud) =>
       Math.max(rect.left, clipRect.left, hud.x) < Math.min(rect.right, clipRect.right, hud.x + hud.width)
-      && Math.max(rect.top, clipRect.top, hud.y) < Math.min(rect.bottom, clipRect.bottom, hud.y + hud.height));
+      && Math.max(rect.top, clipRect.top, hud.y) < Math.min(rect.bottom, clipRect.bottom, hud.y + hud.height))));
     if (lastReportedHudCoverage.current !== covered) {
       lastReportedHudCoverage.current = covered;
       setCoveredByPendingHud(covered);

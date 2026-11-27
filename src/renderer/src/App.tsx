@@ -76,9 +76,9 @@ import { GitRiskNotice } from "./features/terminal/GitRiskNotice";
 import { UsageHistoryPanel } from "./features/usage/UsageHistoryPanel";
 import { WorkspaceCanvas } from "./features/workspace/WorkspaceCanvas";
 import { canvasTitlebarHeight } from "../../shared/browserCanvasHud";
-import { useBrowserCanvasHud, type WorkspaceBrowserHud } from "./features/workspace/useBrowserCanvasHud";
+import type { BrowserHudCoverage, WorkspaceBrowserHud } from "./features/workspace/BrowserCanvasHud";
 import { CanvasHudPanel } from "./features/workspace/CanvasHudPanel";
-import { bindHudInputWindows } from "./features/workspace/browserHudDocument";
+import { bindHudInputWindows } from "./features/workspace/browserHudInputWindows";
 import { createCameraStore } from "./features/workspace/cameraStore";
 import { isPixelSkinThemeId } from "./features/skins/skinCatalog";
 import { isPixelSkinPackId } from "./features/skins/SkinAssets";
@@ -119,6 +119,7 @@ import { remarkNeedsWork } from "./features/materials/materialRemarksModel";
 
 import { duoWorkspace, duoTerminalTransport, duoSession, useDuoWorkspace } from "./features/duo/duoWorkspaceRuntime";
 
+const BrowserCanvasHud = lazy(() => import("./features/workspace/BrowserCanvasHud"));
 const DuoCanvasSurface = lazy(() => import("./features/duo/DuoCanvasSurface"));
 const CanvasDuo = lazy(() => import("./features/duo/CanvasDuo"));
 
@@ -438,7 +439,9 @@ export function App(): React.JSX.Element {
   /** App root outside the canvas transform; overlays portal here to inherit the theme tokens. */
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const [workspaceHud, setWorkspaceHud] = useState<WorkspaceBrowserHud | null>(null);
-  const hudSnapshotRects = useBrowserCanvasHud(overlayHost, workspaceHud, topLayerDialogOpen);
+  const [hudCoverage, setHudCoverage] = useState<BrowserHudCoverage | null>(null);
+  const hudSnapshotRects = hudCoverage && workspaceHud && hudCoverage.root === workspaceHud.root
+    && hudCoverage.enabled === workspaceHud.enabled ? hudCoverage.rects : null;
   const [titlebarActions, setTitlebarActions] = useState<HTMLDivElement | null>(null);
   const [homeEditDraft, setHomeEditDraft] = useState<HomeEditDraft | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -2278,6 +2281,10 @@ export function App(): React.JSX.Element {
 
   return (
     <div ref={setOverlayHost} className={`${rootClasses}${duoFullCanvas?" app--duo-full":""}`} style={rootStyle} data-app-skin={displaySettings.appSkin} data-appearance-font={displaySettings.appearanceFont}>
+      <Suspense fallback={null}>
+        <BrowserCanvasHud root={overlayHost} workspace={workspaceHud} topLayerDialogOpen={topLayerDialogOpen}
+          onCoverageChange={setHudCoverage} />
+      </Suspense>
       <TerminalBorderSkinStyleHost skinId={displaySettings.terminalBorderSkin} />
       <TitleBar actionsRef={setTitlebarActions} locale={settings.locale} windowState={windowState} onWindowStateChange={setWindowState} />
       <UsageHistoryPanel

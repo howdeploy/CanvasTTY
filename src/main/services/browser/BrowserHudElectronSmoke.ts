@@ -96,9 +96,10 @@ export async function runBrowserHudElectronSmoke(
     const view = await panel("titlebar");
     await until(`${trigger} is styled in the native titlebar`, () => view.webContents.executeJavaScript(`(() => {
       const button = document.querySelector(${JSON.stringify(trigger)});
-      if (!button) return false;
+      const actions = button?.closest(".titlebar__actions");
+      if (!actions) return false;
       const style = getComputedStyle(button);
-      return style.display === "inline-flex" && style.position === "static";
+      return getComputedStyle(actions).display === "flex" && style.display === "flex" && style.position === "static";
     })()`));
     await click(await panelPoint(view, trigger));
     await until(`${trigger} opens and focuses the owner dialog`, () => render(`

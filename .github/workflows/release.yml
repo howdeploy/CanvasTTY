@@ -190,3 +190,84 @@ jobs:
             args+=(--latest)
           fi
           gh "${args[@]}"
+
+  homebrew:
+    name: Update Homebrew tap
+    needs: release
+    if: >-
+      github.repository == 'howdeploy/CanvasTTY' &&
+      github.event_name == 'push' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      !contains(github.ref_name, '-beta') &&
+      vars.CANVASTTY_HOMEBREW_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    environment: homebrew-tap
+    concurrency:
+      group: canvastty-homebrew-tap
+      cancel-in-progress: false
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Render the cask from the published DMG
+        id: render
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-hotfix\.[0-9]+)?$ ]]; then
+            echo "::error::Expected a stable CanvasTTY release tag."
+            exit 1
+          fi
+          release="$(gh api repos/howdeploy/CanvasTTY/releases/latest)"
+          latest="$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' <<< "$release")"
+          if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then
+            echo "Skipping superseded release $GITHUB_REF_NAME (latest: $latest)."
+            exit 0
+          fi
+          dmg="CanvasTTY-${GITHUB_REF_NAME#v}-mac-arm64.dmg"
+          digest="$(jq -er --arg name "$dmg" \
+            '.assets[] | select(.name == $name and .state == "uploaded") | .digest | strings | select(test("^sha256:[a-f0-9]{64}$"))' \
+            <<< "$release")"
+          gh release download "$GITHUB_REF_NAME" --repo howdeploy/CanvasTTY \
+            --pattern "$dmg" --dir "$RUNNER_TEMP"
+          if ! printf '%s  %s\n' "${digest#sha256:}" "$RUNNER_TEMP/$dmg" | sha256sum --check --status; then
+            echo "::error::The downloaded DMG does not match GitHub's published SHA-256."
+            exit 1
+          fi
+          node scripts/render-homebrew-cask.mjs "$GITHUB_REF_NAME" "$RUNNER_TEMP/$dmg" \
+            > "$RUNNER_TEMP/canvastty.rb"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Update the existing cask in the tap
+        if: steps.render.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.CANVASTTY_HOMEBREW_TAP_TOKEN }}
+          SOURCE_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Set CANVASTTY_HOMEBREW_TAP_TOKEN in the homebrew-tap environment}"
+          cask_api="repos/howdeploy/homebrew-tap/contents/Casks/canvastty.rb"
+          current="$(gh api "$cask_api")"
+          sha="$(jq -er 'select(.type == "file" and .encoding == "base64") | .sha' <<< "$current")"
+          jq -er .content <<< "$current" | base64 --decode > "$RUNNER_TEMP/current-canvastty.rb"
+          if cmp -s "$RUNNER_TEMP/canvastty.rb" "$RUNNER_TEMP/current-canvastty.rb"; then
+            echo "The tap already contains this cask."
+            exit 0
+          fi
+          latest="$(GH_TOKEN="$SOURCE_READ_TOKEN" gh api repos/howdeploy/CanvasTTY/releases/latest --jq .tag_name)"
+          if [[ "$latest" != "$GITHUB_REF_NAME" ]]; then
+            echo "Skipping superseded release $GITHUB_REF_NAME (latest: $latest)."
+            exit 0
+          fi
+          jq -n --arg message "canvastty: update to ${GITHUB_REF_NAME#v}" \
+            --arg sha "$sha" --arg content "$(base64 -w0 "$RUNNER_TEMP/canvastty.rb")" \
+            '{message: $message, sha: $sha, content: $content}' \
+            | gh api --method PUT "$cask_api" --input - --jq .commit.html_url

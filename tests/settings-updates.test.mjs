@@ -182,7 +182,7 @@ test("Updates is hosted inside About, and General no longer hosts the row", asyn
   // Explicit actions: Download and Install are separate buttons, each gated by the presentation.
   assert.match(updates, /status\.type === "available"/);
   assert.match(updates, /status\.type === "ready"/);
-  assert.match(updates, /status\.type === "downloading" && \([\s\S]*?role="progressbar"/);
+  assert.match(updates, /status\.type === "downloading" && <>[\s\S]*?<progress[^>]*max=\{100\} value=\{status\.percent\}/);
 });
 
 test("the Updates layout keeps the icon, status and actions on one grid", async () => {

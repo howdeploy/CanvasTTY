@@ -1803,8 +1803,10 @@ button { border: 0; }
 .setting-select, .setting-input { min-width: 0; width: 100%; min-height: 2.55em; padding: .48em .75em; border: .08em solid color-mix(in srgb, var(--text) 16%, transparent); border-radius: .65em; color: var(--text); background: var(--surface-soft); font: inherit; font-size: .85em; transition: border-color .15s ease, box-shadow .15s ease; }
 .setting-select:focus-visible, .setting-input:focus-visible { outline: 0; border-color: var(--primary); box-shadow: 0 0 0 .16em color-mix(in srgb, var(--primary) 18%, transparent); }
 .setting-select:disabled, .setting-input:disabled { opacity: .55; cursor: default; }
-.setting-progress { display: block; width: 100%; height: .48em; overflow: hidden; border-radius: 999px; background: var(--surface-soft); }
-.setting-progress > span { display: block; height: 100%; border-radius: inherit; background: var(--primary); transition: width .2s ease; }
+.setting-progress { appearance: none; display: block; width: 100%; height: .48em; overflow: hidden; border: 0; border-radius: 999px; background: var(--surface-soft); }
+.setting-progress::-webkit-progress-bar { border-radius: 999px; background: var(--surface-soft); }
+.setting-progress::-webkit-progress-value { border-radius: 999px; background: var(--primary); transition: width .2s ease; }
+.setting-progress::-moz-progress-bar { border-radius: 999px; background: var(--primary); }
 .canvas-background-fit-row { display: grid; grid-template-columns: minmax(8em, auto) minmax(14em, 1fr); align-items: center; gap: .9em; margin-top: .4em; }
 .update-settings { display: grid; gap: .75em; }
 .update-settings__notes { white-space: pre-wrap; }

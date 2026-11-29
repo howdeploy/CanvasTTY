@@ -53,7 +53,8 @@ async function ipcModules({ platform = process.platform, shell = {}, terminalFil
     "../../shared/contracts": contracts, "../../shared/contracts.ts": contracts,
     "./PluginBrowserOpenBroker": { PluginBrowserOpenBroker },
     "./desktopWindowIpc": { registerDesktopWindowIpc() {} },
-    "./linuxDesktopWindowIpc": { registerLinuxDesktopWindowIpc() {} }
+    "./linuxDesktopWindowIpc": { registerLinuxDesktopWindowIpc() {} },
+    "../services/systemFonts": { listSystemFonts: async () => [] }
   });
   const load = async (path) => {
     const { code } = transformSync(await readFile(path, "utf8"), { loader: "ts", format: "cjs", target: "es2022" });

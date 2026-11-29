@@ -525,6 +525,8 @@ export interface AppSettings {
   /** Base protection: deny-only hard rules for agents' tool calls (writes outside the folder, sudo, …). */
   baseProtectionEnabled: boolean;
   uiScale: number;
+  uiFont: string;
+  monoFont: string;
   canvasColor: CanvasColorId;
   canvasBackground: CanvasBackgroundId;
   homeAvatarWallpaper?: WallpaperId | null;
@@ -1984,6 +1986,7 @@ export interface CanvasTTYApi {
   evenG2: import('./evenG2.ts').EvenG2Api;
   canvasLink: import('./canvasLink.ts').CanvasLinkApi;
   appVersion(): Promise<string>;
+  systemFonts(): Promise<string[]>;
   clipboard: {
     readText(): Promise<string>;
     hasImage(): Promise<boolean>;
@@ -2393,6 +2396,7 @@ export const IPC = {
   canvasNavigationPointerGesture: "canvas-navigation:pointer-gesture",
   canvasNavigationOverrideState: "canvas-navigation:override-state",
   appVersion: "app:version",
+  systemFontsList: "system:fonts:list",
   updateStatus: "update:status",
   updateCheck: "update:check",
   updateDownload: "update:download",

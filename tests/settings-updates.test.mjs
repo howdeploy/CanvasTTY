@@ -159,17 +159,17 @@ test("Updates observes rejected actions without inventing success or losing the 
   }
 });
 
-test("Updates is its own top-level section directly above About, and General no longer hosts the row", async () => {
-  const [panel, updates] = await Promise.all([
+test("Updates is hosted inside About, and General no longer hosts the row", async () => {
+  const [panel, about, updates] = await Promise.all([
     readFile(settingsPanelPath, "utf8"),
+    readFile(new URL("../src/renderer/src/features/settings/AboutSettings.tsx", import.meta.url), "utf8"),
     readFile(updatesPath, "utf8")
   ]);
 
   const sections = panel.match(/const SETTINGS_SECTIONS[\s\S]*?\];/)[0];
   const ids = [...sections.matchAll(/\{ id: "([a-z]+)"/g)].map((match) => match[1]);
   assert.equal(ids.at(-1), "about");
-  assert.equal(ids.at(-2), "updates");
-  assert.match(panel, /section === "updates" && \(\s*<UpdatesSettings locale=\{locale\} \/>/);
+  assert.match(about, /<UpdateSettings locale=\{locale\} \/>/);
   assert.doesNotMatch(panel, /UpdaterRow|settings-update-row/);
 
   // The update section owns its status subscription and explicit actions.
@@ -182,7 +182,7 @@ test("Updates is its own top-level section directly above About, and General no 
   // Explicit actions: Download and Install are separate buttons, each gated by the presentation.
   assert.match(updates, /status\.type === "available"/);
   assert.match(updates, /status\.type === "ready"/);
-  assert.match(updates, /status\.type === "downloading" && <>[\s\S]*?<progress max=\{100\} value=\{status\.percent\}/);
+  assert.match(updates, /status\.type === "downloading" && \([\s\S]*?role="progressbar"/);
 });
 
 test("the Updates layout keeps the icon, status and actions on one grid", async () => {

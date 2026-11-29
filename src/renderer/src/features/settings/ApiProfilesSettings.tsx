@@ -8,6 +8,7 @@ import type {
 } from "../../../../shared/contracts";
 import { API_PROFILE_PRESETS, API_PROFILE_PROTOCOLS, PROVIDER_SECRET_IDS } from "../../../../shared/contracts";
 import { t } from "../../lib/i18n";
+import { SettingSelect } from "./SettingsControls";
 
 const SECRET_LABELS: Record<ProviderSecretId, string> = {
   OPENAI_API_KEY: "OpenAI",
@@ -157,15 +158,15 @@ export function ApiProfilesSettings({ settings, onChange }: ApiProfilesSettingsP
                 placeholder={t(locale, "apiProfileFieldName")}
                 onChange={(event) => update({ name: event.currentTarget.value })}
               />
-              <select
+              <SettingSelect
                 value={draft.protocol}
-                aria-label={t(locale, "apiProfileFieldProtocol")}
-                onChange={(event) => update({ protocol: event.currentTarget.value as ApiProfileProtocol })}
+                ariaLabel={t(locale, "apiProfileFieldProtocol")}
+                onChange={(value) => update({ protocol: value as ApiProfileProtocol })}
               >
                 {API_PROFILE_PROTOCOLS.map((protocol) => (
                   <option key={protocol} value={protocol}>{PROTOCOL_LABELS[protocol]}</option>
                 ))}
-              </select>
+              </SettingSelect>
               <input
                 className="api-profile-row__base-url"
                 type="text"
@@ -176,15 +177,15 @@ export function ApiProfilesSettings({ settings, onChange }: ApiProfilesSettingsP
                 aria-label={t(locale, "apiProfileFieldBaseUrl")}
                 onChange={(event) => update({ baseUrl: event.currentTarget.value })}
               />
-              <select
+              <SettingSelect
                 value={draft.secretRef}
-                aria-label={t(locale, "apiProfileFieldSecret")}
-                onChange={(event) => update({ secretRef: event.currentTarget.value as ProviderSecretId })}
+                ariaLabel={t(locale, "apiProfileFieldSecret")}
+                onChange={(value) => update({ secretRef: value as ProviderSecretId })}
               >
                 {PROVIDER_SECRET_IDS.map((secretId) => (
                   <option key={secretId} value={secretId}>{SECRET_LABELS[secretId]}</option>
                 ))}
-              </select>
+              </SettingSelect>
               <input
                 type="text"
                 value={draft.defaultModel}

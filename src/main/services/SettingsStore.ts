@@ -447,6 +447,8 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     kimiAcpEnabled: false,
     baseProtectionEnabled: false,
     uiScale: DEFAULT_UI_SCALE,
+    uiFont: "",
+    monoFont: "",
     canvasColor: "sage",
     canvasBackground: "none",
     canvasBackgroundPaused: false,
@@ -715,6 +717,12 @@ export function normalizeSettings(
       ? source.baseProtectionEnabled
       : fallback.baseProtectionEnabled ?? false,
     uiScale: normalizeUiScale(source.uiScale, fallback.uiScale ?? DEFAULT_UI_SCALE),
+    uiFont: typeof source.uiFont === "string"
+      ? source.uiFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
+      : fallback.uiFont ?? "",
+    monoFont: typeof source.monoFont === "string"
+      ? source.monoFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
+      : fallback.monoFont ?? "",
     canvasColor,
     canvasBackground,
     homeAvatarWallpaper: isWallpaperId(source.homeAvatarWallpaper) ? source.homeAvatarWallpaper : null,

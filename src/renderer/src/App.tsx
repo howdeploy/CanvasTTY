@@ -158,6 +158,8 @@ const FALLBACK_SETTINGS: AppSettings = {
   kimiAcpEnabled: false,
   baseProtectionEnabled: false,
   uiScale: DEFAULT_UI_SCALE,
+  uiFont: "",
+  monoFont: "",
   canvasColor: "sage",
   canvasBackground: "none",
     canvasBackgroundPaused: false,
@@ -2153,7 +2155,10 @@ export function App(): React.JSX.Element {
         if (!event.repeat) toggleDesign();
         return;
       }
-      if (settings.shortcuts.toggleFullscreen === "F11" && matchesShortcut(event, "F11")) {
+      const fullscreenBinding = settings.shortcuts.toggleFullscreen;
+      if ((fullscreenBinding === "F11" || (window.canvasTTY.window.isMacOS && fullscreenBinding === "Meta+F"
+        && event.target instanceof Element && event.target.closest(".xterm")))
+        && matchesShortcut(event, fullscreenBinding)) {
         event.preventDefault();
         event.stopPropagation();
         if (!event.repeat) performShortcut("toggleFullscreen");
@@ -2258,6 +2263,18 @@ export function App(): React.JSX.Element {
     }) as React.CSSProperties,
     [appearance.homeAccentColors, appearance.homeAccentPreset, settings.uiScale]
   );
+
+  useEffect(() => {
+    const uiFontStack = settings.uiFont
+      ? `"${settings.uiFont}", "Instrument Sans", "Trebuchet MS", "Segoe UI", sans-serif`
+      : '"Instrument Sans", "Trebuchet MS", "Segoe UI", sans-serif';
+    const monoFontStack = settings.monoFont
+      ? `"${settings.monoFont}", "JetBrains Mono", "Cascadia Code", monospace`
+      : '"JetBrains Mono", "Cascadia Code", monospace';
+    document.documentElement.style.setProperty("--font-sans", uiFontStack);
+    document.documentElement.style.setProperty("--font-mono", monoFontStack);
+    window.dispatchEvent(new CustomEvent("canvastty-fonts-changed", { detail: { uiFontStack, monoFontStack } }));
+  }, [settings.uiFont, settings.monoFont]);
   const workspaceSettings = useMemo(() => {
     const available = new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
     return {
@@ -2400,6 +2417,7 @@ export function App(): React.JSX.Element {
 
       <Suspense fallback={null}>
         {shortcutReferenceOpen && <ShortcutReference settings={settings}
+          editor={sessions.find(({ id }) => id === (fullscreenSessionId ?? activeSessionId))?.nativeEditor}
           onClose={() => setShortcutReferenceOpen(false)} />}
         {hostFolderVisible && <HostFolderDialog workspace={hostFolder.workspace}
             ru={settings.locale === "ru"} onClose={() => setHostFolder(null)} filesOnly={Boolean(hostFolder.fileCardId)} onCreate={async (rootId, path) => {

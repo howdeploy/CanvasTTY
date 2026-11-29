@@ -6,12 +6,14 @@ import { DEFAULT_WALLPAPER_RECIPE, MAX_WALLPAPER_BYTES, MAX_WALLPAPER_PACKAGE_BY
 import { PixelDigits } from "../home/PixelDigits";
 import { SkinMediaView } from "../skins/SkinMediaView";
 import { useWallpaper } from "../skins/useWallpaper";
+import { Segmented, SettingGroup, SettingSelect, SettingSlider } from "./SettingsControls";
 import { generatePixelWallpaper } from "./pixelWallpaperGenerator";
 import { wallpaperAgentPrompt } from "./wallpaperAgentPrompt";
 import "./wallpaperWorkshop.css";
 
 type Target = "canvas" | "avatar" | "clock";
 interface Draft { bytes: Uint8Array; media: SkinMediaInfo; width: number; height: number }
+
 export default function WallpaperWorkshop({ settings, onChange }: { settings: AppSettings; onChange(patch: Partial<AppSettings>): Promise<void> }): React.JSX.Element {
   const ru = settings.locale === "ru";
   const [items, setItems] = useState<WallpaperSummary[]>([]);
@@ -75,48 +77,175 @@ export default function WallpaperWorkshop({ settings, onChange }: { settings: Ap
     const link = document.createElement("a"); link.href = url; link.download = `${saved.name.replace(/[^\p{L}\p{N}_-]/gu, "_") || "wallpaper"}.ctwallpaper`; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  return <section className="wallpaper-workshop" aria-label={ru ? "Мастерская оформления" : "Appearance workshop"}>
-    <p>{ru ? "Свои MP4/WebM, GIF, WebP и PNG — без набора из десяти рамок. Оригинал копируется в профиль; кадрирование хранится отдельно." : "Import MP4/WebM, GIF, WebP and PNG independently. Originals are copied into your profile; framing is saved separately."}</p>
-    <fieldset disabled={busy}>
-      <label>{ru ? "Загрузить медиа или .ctwallpaper" : "Import media or .ctwallpaper"}<input type="file" accept=".mp4,.webm,.gif,.webp,.png,.apng,.ctwallpaper" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void run(() => importFile(file)); }} /></label>
-      <label>{ru ? "Библиотека" : "Library"}<select value={selected ?? ""} onChange={event => {
-        const item = items.find(value => value.id === event.target.value); setDraft(null); setSelected(item?.id ?? null);
-        if (item) { setName(item.name); setRecipe(item.recipe); }
-      }}><option value="">{ru ? "Новые обои" : "New wallpaper"}</option>{items.map(item => <option key={item.id} value={item.id}>{item.name} · {item.media.width}×{item.media.height} · {item.media.format}</option>)}</select></label>
-      <label>{ru ? "Название" : "Name"}<input value={name} maxLength={100} onChange={e => setName(e.target.value)} /></label>
-      <label>{ru ? "Предпросмотр" : "Preview"}<select value={target} onChange={e => setTarget(e.target.value as Target)}><option value="canvas">Canvas</option><option value="avatar">Home · {ru ? "аватарка" : "avatar"}</option><option value="clock">Home · {ru ? "часы" : "clock"}</option></select></label>
-      <div className={`wallpaper-workshop__preview wallpaper-workshop__preview--${target}`} style={{ aspectRatio: target === "avatar" ? "1" : target === "clock" ? "3" : `${recipe.width}/${recipe.height}` }}>
-        {src && media && <SkinMediaView key={src} src={src} media={media} className="wallpaper-view" errorLabel={ru ? "Не удалось воспроизвести файл." : "Cannot play this file."} style={{ "--wallpaper-fit": recipe.fit, "--wallpaper-position": `${recipe.x}% ${recipe.y}%`, imageRendering: recipe.pixelated ? "pixelated" : "auto" } as React.CSSProperties} />}
-        {target === "clock" && <div className={`wallpaper-clock-preview clock-font--${recipe.clockFont}`} style={{ background: `rgb(0 0 0 / ${recipe.dim})` }}>{recipe.clockFont === "pixel" ? <PixelDigits value="12:34" /> : "12:34"}</div>}
-      </div>
-      <small>{media ? `${ru ? "Исходник" : "Source"}: ${media.width} × ${media.height} · ${media.format.toUpperCase()}` : (ru ? "Выберите свой файл или генератор ниже." : "Choose a file or use the generator below.")}</small>
-      {media?.width && media?.height && (recipe.width > media.width || recipe.height > media.height) && <small>{ru ? "Превью увеличивает исходник; дополнительных деталей от этого не появится." : "The source is enlarged; this does not add detail."}</small>}
-      <label>{ru ? "Холст / пропорции превью" : "Preview canvas / aspect"}<select value={`${recipe.width}x${recipe.height}`} onChange={e => { const [width, height] = e.target.value.split("x").map(Number); set({ width, height }); }}>
-        {[[1920,1080],[2560,1440],[3840,2160],[1920,1200],[2560,1080],[1080,1920],[512,512],[1440,480], [recipe.width,recipe.height]].filter((v,i,a) => a.findIndex(w => w[0] === v[0] && w[1] === v[1]) === i).map(([w,h]) => <option key={`${w}x${h}`} value={`${w}x${h}`}>{w} × {h}</option>)}
-      </select></label>
-      <small>{ru ? "Холст задаёт пропорции превью и размер генератора. На рабочем поле обои подстраиваются под окно; файл не перекодируется." : "Canvas sets preview aspect and generator size. Wallpaper adapts to the window without transcoding."}</small>
-      <label>{ru ? "Масштаб" : "Fit"}<select value={recipe.fit} onChange={e => set({ fit: e.target.value as WallpaperRecipe["fit"] })}><option value="cover">{ru ? "Заполнить с обрезкой" : "Fill / crop"}</option><option value="contain">{ru ? "Показать целиком" : "Fit all"}</option></select></label>
-      {(["x", "y"] as const).map(axis => <label key={axis}>{ru ? "Положение кадра" : "Crop focus"} {axis.toUpperCase()} · {recipe[axis]}%<input type="range" min="0" max="100" value={recipe[axis]} onChange={e => set({ [axis]: Number(e.target.value) })} /></label>)}
-      <label><input type="checkbox" checked={recipe.pixelated} onChange={e => set({ pixelated: e.target.checked })} />{ru ? "Чёткие пиксели" : "Crisp pixels"}</label>
-      <label>{ru ? "Шрифт часов" : "Clock font"}<select value={recipe.clockFont} onChange={e => set({ clockFont: e.target.value as ClockFont })}><option value="mono">Mono</option><option value="sans">Sans</option><option value="serif">Serif</option><option value="pixel">Pixel / retro</option></select></label>
-      <label>{ru ? "Затемнение под часами" : "Clock background dimming"}<input type="range" min="0" max="0.9" step="0.05" value={recipe.dim} onChange={e => set({ dim: Number(e.target.value) })} /></label>
-      <div className="wallpaper-workshop__actions">
-        <button type="button" disabled={!src} onClick={() => void run(async () => { await save(); })}>{ru ? "Сохранить в библиотеку" : "Save to library"}</button>
-        <button type="button" disabled={!src} onClick={() => void run(() => apply(target))}>{ru ? "Сохранить и применить" : "Save and apply"}</button>
-        <button type="button" disabled={!src} onClick={() => void run(download)}>{ru ? "Экспорт .ctwallpaper" : "Export .ctwallpaper"}</button>
-        <button type="button" disabled={!selected} onClick={() => void run(async () => {
-          if (!selected) return; await window.canvasTTY.wallpapers.remove(selected);
-          await onChange({ ...(settings.canvasBackground === selected ? { canvasBackground: "none" as const } : {}), ...(settings.homeAvatarWallpaper === selected ? { homeAvatarWallpaper: null } : {}), ...(settings.homeClockWallpaper === selected ? { homeClockWallpaper: null } : {}) });
-          setSelected(null); setDraft(null);
-        })}>{ru ? "Удалить из библиотеки" : "Remove from library"}</button>
-      </div>
-      <details><summary>{ru ? "Пиксельный генератор" : "Pixel generator"}</summary>
-        <label>Seed<input type="number" value={seed} onChange={e => setSeed(Number(e.target.value))} /></label>
-        <label>{ru ? "Палитра" : "Palette"}<select value={palette} onChange={e => setPalette(e.target.value as typeof palette)}><option value="night">{ru ? "Ночь" : "Night"}</option><option value="forest">{ru ? "Лес" : "Forest"}</option><option value="sunset">{ru ? "Закат" : "Sunset"}</option></select></label>
-        <button type="button" onClick={() => void run(async () => { const bytes = await generatePixelWallpaper(seed, palette, recipe.width, recipe.height); setDraft(await decodeMedia(bytes)); setSelected(null); setName(`Pixel ${palette} ${seed}`); set({ pixelated: true }); })}>{ru ? "Сгенерировать PNG" : "Generate PNG"}</button>
-      </details>
-      <button type="button" onClick={() => { window.canvasTTY.clipboard.writeText(wallpaperAgentPrompt(settings.locale, target, recipe)); setNotice(ru ? "Задание агенту скопировано." : "Agent brief copied."); }}>{ru ? "Скопировать задание агенту для этого оформления" : "Copy agent brief for this appearance"}</button>
-    </fieldset>
-    {busy && <p role="status">{ru ? "Обработка…" : "Processing…"}</p>}{notice && <p role="status">{notice}</p>}{error && <p role="alert">{error}</p>}
-  </section>;
+
+  return (
+    <section className="wallpaper-workshop" aria-label={ru ? "Мастерская оформления" : "Appearance workshop"}>
+      <p className="setting-group__description">{ru ? "Свои MP4/WebM, GIF, WebP и PNG — без набора из десяти рамок. Оригинал копируется в профиль; кадрирование хранится отдельно." : "Import MP4/WebM, GIF, WebP and PNG independently. Originals are copied into your profile; framing is saved separately."}</p>
+      <fieldset disabled={busy}>
+        <div className="wallpaper-workshop__row">
+          <label className="setting-inline-action wallpaper-workshop__file-btn">
+            {ru ? "Загрузить медиа или .ctwallpaper" : "Import media or .ctwallpaper"}
+            <input type="file" accept=".mp4,.webm,.gif,.webp,.png,.apng,.ctwallpaper" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void run(() => importFile(file)); }} />
+          </label>
+          <SettingSelect
+            ariaLabel={ru ? "Библиотека" : "Library"}
+            value={selected ?? ""}
+            onChange={(value) => {
+              const item = items.find(v => v.id === value);
+              setDraft(null);
+              setSelected(item?.id ?? null);
+              if (item) { setName(item.name); setRecipe(item.recipe); }
+            }}
+          >
+            <option value="">{ru ? "Новые обои" : "New wallpaper"}</option>
+            {items.map(item => <option key={item.id} value={item.id}>{item.name} · {item.media.width}×{item.media.height} · {item.media.format}</option>)}
+          </SettingSelect>
+        </div>
+
+        <div className="wallpaper-workshop__row">
+          <input
+            className="setting-input"
+            aria-label={ru ? "Название" : "Name"}
+            placeholder={ru ? "Название обоев" : "Wallpaper name"}
+            value={name}
+            maxLength={100}
+            onChange={e => setName(e.target.value)}
+          />
+          <Segmented
+            value={target}
+            options={[
+              ["canvas", "Canvas"],
+              ["avatar", ru ? "Home · аватарка" : "Home · avatar"],
+              ["clock", ru ? "Home · часы" : "Home · clock"]
+            ]}
+            onChange={(value) => setTarget(value as Target)}
+          />
+        </div>
+
+        <div className={`wallpaper-workshop__preview wallpaper-workshop__preview--${target}`} style={{ aspectRatio: target === "avatar" ? "1" : target === "clock" ? "3" : `${recipe.width}/${recipe.height}` }}>
+          {src && media && <SkinMediaView key={src} src={src} media={media} className="wallpaper-view" errorLabel={ru ? "Не удалось воспроизвести файл." : "Cannot play this file."} style={{ "--wallpaper-fit": recipe.fit, "--wallpaper-position": `${recipe.x}% ${recipe.y}%`, imageRendering: recipe.pixelated ? "pixelated" : "auto" } as React.CSSProperties} />}
+          {target === "clock" && <div className={`wallpaper-clock-preview clock-font--${recipe.clockFont}`} style={{ background: `rgb(0 0 0 / ${recipe.dim})` }}>{recipe.clockFont === "pixel" ? <PixelDigits value="12:34" /> : "12:34"}</div>}
+        </div>
+        <small className="setting-group__description">{media ? `${ru ? "Исходник" : "Source"}: ${media.width} × ${media.height} · ${media.format.toUpperCase()}` : (ru ? "Выберите свой файл или генератор ниже." : "Choose a file or use the generator below.")}</small>
+        {media?.width && media?.height && (recipe.width > media.width || recipe.height > media.height) && <small className="setting-group__description">{ru ? "Превью увеличивает исходник; дополнительных деталей от этого не появится." : "The source is enlarged; this does not add detail."}</small>}
+
+        <SettingGroup
+          label={ru ? "Холст / пропорции превью" : "Preview canvas / aspect"}
+          description={ru ? "Холст задаёт пропорции превью и размер генератора. На рабочем поле обои подстраиваются под окно." : "Sets preview aspect and generator size. Wallpaper adapts to the window without transcoding."}
+        >
+          <SettingSelect
+            ariaLabel={ru ? "Холст / пропорции превью" : "Preview canvas / aspect"}
+            value={`${recipe.width}x${recipe.height}`}
+            onChange={(value) => { const [width, height] = value.split("x").map(Number); set({ width, height }); }}
+          >
+            {[[1920,1080],[2560,1440],[3840,2160],[1920,1200],[2560,1080],[1080,1920],[512,512],[1440,480], [recipe.width,recipe.height]]
+              .filter((v,i,a) => a.findIndex(w => w[0] === v[0] && w[1] === v[1]) === i)
+              .map(([w,h]) => <option key={`${w}x${h}`} value={`${w}x${h}`}>{w} × {h}</option>)}
+          </SettingSelect>
+        </SettingGroup>
+
+        <SettingGroup label={ru ? "Масштаб" : "Fit"}>
+          <Segmented
+            value={recipe.fit}
+            options={[
+              ["cover", ru ? "Заполнить с обрезкой" : "Fill / crop"],
+              ["contain", ru ? "Показать целиком" : "Fit all"]
+            ]}
+            onChange={(value) => set({ fit: value as WallpaperRecipe["fit"] })}
+          />
+        </SettingGroup>
+
+        {(["x", "y"] as const).map(axis => (
+          <SettingGroup key={axis} label={`${ru ? "Положение кадра" : "Crop focus"} ${axis.toUpperCase()}`}>
+            <SettingSlider
+              min={0}
+              max={100}
+              value={recipe[axis]}
+              output={`${recipe[axis]}%`}
+              ariaLabel={`${ru ? "Положение кадра" : "Crop focus"} ${axis.toUpperCase()}`}
+              onChange={(value) => set({ [axis]: value })}
+            />
+          </SettingGroup>
+        ))}
+
+        <SettingGroup label={ru ? "Чёткие пиксели" : "Crisp pixels"}>
+          <Segmented
+            value={recipe.pixelated ? "on" : "off"}
+            options={[["on", ru ? "Вкл" : "On"], ["off", ru ? "Выкл" : "Off"]]}
+            onChange={(value) => set({ pixelated: value === "on" })}
+          />
+        </SettingGroup>
+
+        {target === "clock" && (
+          <>
+            <SettingGroup label={ru ? "Шрифт часов" : "Clock font"}>
+              <Segmented
+                value={recipe.clockFont}
+                options={[["mono", "Mono"], ["sans", "Sans"], ["serif", "Serif"], ["pixel", "Pixel"]]}
+                onChange={(value) => set({ clockFont: value as ClockFont })}
+              />
+            </SettingGroup>
+            <SettingGroup label={ru ? "Затемнение под часами" : "Clock background dimming"}>
+              <SettingSlider
+                min={0}
+                max={0.9}
+                step={0.05}
+                value={recipe.dim}
+                output={`${Math.round(recipe.dim * 100)}%`}
+                ariaLabel={ru ? "Затемнение под часами" : "Clock background dimming"}
+                onChange={(value) => set({ dim: value })}
+              />
+            </SettingGroup>
+          </>
+        )}
+
+        <div className="settings-inline-controls wallpaper-workshop__actions">
+          <button className="setting-inline-action" type="button" disabled={!src} onClick={() => void run(async () => { await save(); })}>{ru ? "Сохранить в библиотеку" : "Save to library"}</button>
+          <button className="setting-inline-action" type="button" disabled={!src} onClick={() => void run(() => apply(target))}>{ru ? "Сохранить и применить" : "Save and apply"}</button>
+          <button className="setting-inline-action" type="button" disabled={!src} onClick={() => void run(download)}>{ru ? "Экспорт .ctwallpaper" : "Export .ctwallpaper"}</button>
+          <button className="setting-inline-action" type="button" disabled={!selected} onClick={() => void run(async () => {
+            if (!selected) return; await window.canvasTTY.wallpapers.remove(selected);
+            await onChange({ ...(settings.canvasBackground === selected ? { canvasBackground: "none" as const } : {}), ...(settings.homeAvatarWallpaper === selected ? { homeAvatarWallpaper: null } : {}), ...(settings.homeClockWallpaper === selected ? { homeClockWallpaper: null } : {}) });
+            setSelected(null); setDraft(null);
+          })}>{ru ? "Удалить из библиотеки" : "Remove from library"}</button>
+          <button className="setting-inline-action" type="button" onClick={() => { window.canvasTTY.clipboard.writeText(wallpaperAgentPrompt(settings.locale, target, recipe)); setNotice(ru ? "Задание агенту скопировано." : "Agent brief copied."); }}>{ru ? "Скопировать задание агенту" : "Copy agent brief"}</button>
+        </div>
+
+        <SettingGroup
+          label={ru ? "Пиксельный генератор" : "Pixel generator"}
+          layout="stacked"
+          disclosure={{ expand: ru ? "Развернуть" : "Expand", collapse: ru ? "Свернуть" : "Collapse" }}
+        >
+          <div className="wallpaper-workshop__row">
+            <input
+              className="setting-input"
+              type="number"
+              aria-label="Seed"
+              value={seed}
+              onChange={e => setSeed(Number(e.target.value))}
+            />
+            <Segmented
+              value={palette}
+              options={[["night", ru ? "Ночь" : "Night"], ["forest", ru ? "Лес" : "Forest"], ["sunset", ru ? "Закат" : "Sunset"]]}
+              onChange={(value) => setPalette(value as typeof palette)}
+            />
+            <button
+              className="setting-inline-action"
+              type="button"
+              onClick={() => void run(async () => {
+                const bytes = await generatePixelWallpaper(seed, palette, recipe.width, recipe.height);
+                setDraft(await decodeMedia(bytes));
+                setSelected(null);
+                setName(`Pixel ${palette} ${seed}`);
+                set({ pixelated: true });
+              })}
+            >{ru ? "Сгенерировать PNG" : "Generate PNG"}</button>
+          </div>
+        </SettingGroup>
+      </fieldset>
+      {busy && <p className="setting-group__description" role="status">{ru ? "Обработка…" : "Processing…"}</p>}
+      {notice && <p className="setting-group__description" role="status">{notice}</p>}
+      {error && <p className="settings-error" role="alert">{error}</p>}
+    </section>
+  );
 }

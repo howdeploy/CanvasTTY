@@ -127,6 +127,7 @@ const api: CanvasTTYApi = {
     completeOpenBrowser: (requestId, ok) => send(IPC.evenG2BrowserResponse, { requestId, ok })
   },
   appVersion: () => invoke(IPC.appVersion),
+  systemFonts: () => invoke(IPC.systemFontsList),
   clipboard: {
     readText: () => invoke(IPC.clipboardRead),
     hasImage: () => invoke(IPC.clipboardHasImage),

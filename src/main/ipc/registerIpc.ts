@@ -1,4 +1,5 @@
 import { readDuoResource } from '../../shared/readDuoResource';
+import { listSystemFonts } from "../services/systemFonts";
 import { AuthorThemeService } from "../services/AuthorThemeService";
 import { takeDuoInvitation } from "../services/DuoInvitation";
 import { registerDesktopWindowIpc } from "./desktopWindowIpc";
@@ -157,6 +158,11 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
   ipcMain.handle(IPC.appVersion, (event) => {
     assertMainRenderer(event, getMainWindow);
     return app.getVersion();
+  });
+
+  ipcMain.handle(IPC.systemFontsList, (event) => {
+    assertMainRenderer(event, getMainWindow);
+    return listSystemFonts();
   });
   ipcMain.handle(IPC.settingsGet, (event) => {
     assertMainRenderer(event, getMainWindow);

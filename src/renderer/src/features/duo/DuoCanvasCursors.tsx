@@ -22,9 +22,36 @@ export function DuoCanvasCursors({ camera, design, nickname, locale }: {
   const localMark = useRef<HTMLSpanElement>(null);
   const position = useCameraSelector(camera, value => value);
   useEffect(() => {
+    if (!view.connected) return;
     let last = 0, pending = false, disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let latest: { x: number; y: number; workspaceId?: string } | undefined;
+    let pointerTarget: Element | null = null;
+    const resetEvents = ["pointerout", "pointerdown", "pointercancel"] as const;
+
+    const hideLocalCursor = (): void => {
+      pointerTarget?.removeAttribute("data-duo-local-pointer");
+      pointerTarget = null;
+      if (localMark.current) localMark.current.hidden = true;
+    };
+    const updateLocalCursor = (event: PointerEvent): void => {
+      const mark = localMark.current;
+      const target = event.target;
+      if (!mark || event.pointerType !== "mouse" || event.buttons || !(target instanceof Element)) {
+        hideLocalCursor();
+        return;
+      }
+      if (target !== pointerTarget) {
+        hideLocalCursor();
+        if (!mark.parentElement?.contains(target) || target.closest("a,button,input,textarea,select,iframe,[contenteditable],dialog,[role=dialog]")) return;
+        const cursor = getComputedStyle(target).cursor;
+        if (cursor !== "auto" && cursor !== "default" && cursor !== "grab") return;
+        pointerTarget = target;
+        target.setAttribute("data-duo-local-pointer", "");
+        mark.hidden = false;
+      }
+      setCursorPoint(mark, event.clientX, event.clientY);
+    };
     function flush() {
       if (disposed || pending || timer || !latest) return;
       const wait = 130 - (performance.now() - last);
@@ -40,11 +67,7 @@ export function DuoCanvasCursors({ camera, design, nickname, locale }: {
     }
     const move = (event: PointerEvent): void => {
       const current = duoWorkspace.get();
-      if (localMark.current) {
-        const inside = event.target instanceof Element && !!event.target.closest(".workspace") && !event.target.closest("button,input,textarea,[role=dialog]");
-        localMark.current.hidden = !inside;
-        if (inside) setCursorPoint(localMark.current, event.clientX, event.clientY);
-      }
+      updateLocalCursor(event);
       if (!current.connected) return;
       if(current.reply?.state.documentSync){
         const element=document.querySelector('.workspace');
@@ -62,11 +85,21 @@ export function DuoCanvasCursors({ camera, design, nickname, locale }: {
       void duoWorkspace.command({action:'cursor',cardId,x:Math.max(0,Math.min(1,(event.clientX-bounds.left)/bounds.width)),y:Math.max(0,Math.min(1,(event.clientY-bounds.top)/bounds.height)),design,nickname}).catch(()=>undefined);
     };
     window.addEventListener('pointermove',move,{passive:true});
-    const hide = () => { if (localMark.current) localMark.current.hidden = true; };
-    document.addEventListener('pointerleave',hide);
-    window.addEventListener('blur',hide);
-    return()=>{ disposed = true; clearTimeout(timer); window.removeEventListener('pointermove',move); document.removeEventListener('pointerleave',hide); window.removeEventListener('blur',hide); };
-  }, [camera, design, nickname]);
+    window.addEventListener("pointerover", updateLocalCursor, true);
+    window.addEventListener("pointerup", updateLocalCursor, true);
+    for (const event of resetEvents) window.addEventListener(event, hideLocalCursor, true);
+    window.addEventListener("blur", hideLocalCursor);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener("pointerover", updateLocalCursor, true);
+      window.removeEventListener("pointerup", updateLocalCursor, true);
+      for (const event of resetEvents) window.removeEventListener(event, hideLocalCursor, true);
+      window.removeEventListener("blur", hideLocalCursor);
+      hideLocalCursor();
+    };
+  }, [camera, design, nickname, view.connected]);
   const author=view.reply?.state.role==='host'?'host':'guest';
   const self = view.reply?.snapshot?.cursors.find(c => c.author === author);
   return <>{view.connected && <span className="duo-local-cursor" ref={localMark} hidden>

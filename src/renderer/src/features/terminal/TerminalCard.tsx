@@ -493,12 +493,16 @@ function TerminalCardView({
       });
     };
 
+    const resolveMonoFont = (): string =>
+      getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
+      || '"JetBrains Mono", "Cascadia Code", monospace';
+
     const terminal = new Terminal({
       cols: INITIAL_TERMINAL_COLS,
       rows: INITIAL_TERMINAL_ROWS,
       cursorBlink: true,
       cursorStyle: "block",
-      fontFamily: '"JetBrains Mono", "Cascadia Code", monospace',
+      fontFamily: resolveMonoFont(),
       fontSize: 14,
       lineHeight: 1.2,
       scrollback: 5_000,
@@ -919,6 +923,23 @@ function TerminalCardView({
       terminal.dispose();
     };
   }, [session.id]);
+
+  useEffect(() => {
+    const onFontsChanged = (event: Event): void => {
+      const terminal = terminalRef.current;
+      if (!terminal) return;
+      const detail = (event as CustomEvent<{ monoFontStack?: string }>).detail;
+      const nextFont = detail?.monoFontStack
+        || getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
+        || '"JetBrains Mono", "Cascadia Code", monospace';
+      if (terminal.options.fontFamily !== nextFont) {
+        terminal.options.fontFamily = nextFont;
+        terminal.refresh(0, Math.max(0, terminal.rows - 1));
+      }
+    };
+    window.addEventListener("canvastty-fonts-changed", onFontsChanged);
+    return () => window.removeEventListener("canvastty-fonts-changed", onFontsChanged);
+  }, []);
 
   useEffect(() => {
     const terminal = terminalRef.current;

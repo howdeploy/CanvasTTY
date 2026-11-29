@@ -31,8 +31,9 @@ test("About is the final Settings tab and owns the expandable hook FAQ", async (
 });
 
 test("Settings uses the approved icon-sidebar modal instead of the legacy horizontal tab sheet", async () => {
-  const [settings, styles] = await Promise.all([
+  const [settings, controls, styles] = await Promise.all([
     readFile(settingsPanelPath, "utf8"),
+    readFile(new URL("../src/renderer/src/features/settings/SettingsControls.tsx", import.meta.url), "utf8"),
     readFile(appStylesPath, "utf8")
   ]);
   assert.match(settings, /className="settings-panel__sidebar"/);
@@ -42,7 +43,7 @@ test("Settings uses the approved icon-sidebar modal instead of the legacy horizo
   assert.match(settings, /\{ id: "general", icon: "app-window" \}/);
   assert.doesNotMatch(settings, /\{ id: "general", icon: "settings" \}/);
   assert.match(settings, /SETTINGS_SECTIONS\.map\(\(\{ id, icon \}\)/);
-  assert.match(settings, /className=\{`setting-group setting-group--field\$\{layout === "stacked" \? " setting-group--stacked" : ""\}`\}/);
+  assert.match(controls, /className=\{`setting-group setting-group--field\$\{layout === "stacked" \? " setting-group--stacked" : ""\}`\}/);
   assert.doesNotMatch(settings, /settings-panel__topbar/);
   assert.match(styles, /\.settings-panel \{[^}]*grid-template-columns: 15\.5em minmax\(0, 1fr\);[^}]*background: var\(--surface\);[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
   assert.match(styles, /\.settings-tabs \{[^}]*flex-direction: column/);

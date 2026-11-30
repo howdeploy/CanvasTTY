@@ -23,12 +23,12 @@ function selection(t) {
   } } };
   t.after(() => { globalThis.window = previousWindow; });
   // Execute the production App callbacks with deferred IPC and an observable card/root boundary.
-  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileRootRequests", "updateFileCard", "loadFileRoot", "updateFileCardRuntime", "fileErrorMessage", `${code}; return { chooseFileFolder, registerFileSession };`)(
-    { get: () => ({reply:null}) }, (callback) => callback, settingsRef, () => {}, { current: {} }, { current: {} },
+  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileSearchSequence", "fileRootRequests", "updateFileCard", "loadFileRoot", "updateFileCardRuntime", "fileErrorMessage", `${code}; return { chooseFileFolder, navigateFileFolder };`)(
+    { get: () => ({reply:null}) }, (callback) => callback, settingsRef, () => {}, { current: {} }, { current: {} }, { current: {} },
     (_id, patch) => updates.push(patch), async (_id, root) => { loaded.push(root.rootId); },
     (_id, update) => runtime.push(update({})), (error) => error.message
   );
-  return { ...callbacks, pending, closed, loaded, updates, runtime, settingsRef };
+  return { ...callbacks, registerFileSession: callbacks.navigateFileFolder, pending, closed, loaded, updates, runtime, settingsRef };
 }
 
 for (const [first, second] of [["session", "session"], ["session", "folder"], ["folder", "session"]]) {
@@ -49,6 +49,7 @@ for (const result of ["null", "error"]) {
   test(`a superseded session ${result} response cannot mark the chosen root unavailable`, async (t) => {
     const view = selection(t);
     view.registerFileSession("card", "A"); view.registerFileSession("card", "B");
+    view.runtime.length = 0;
     view.pending[1].resolve(descriptor("newer")); await tick();
     if (result === "null") view.pending[0].resolve(null);
     else view.pending[0].reject(new Error("stale"));
@@ -71,6 +72,7 @@ test("a closed card releases a late registered root without loading it", async (
 test("a closed card is not recreated by a failed lookup", async (t) => {
   const view = selection(t);
   view.registerFileSession("card", "A");
+  view.runtime.length = 0;
   view.settingsRef.current.fileCards = [];
   view.pending[0].reject(new Error("late failure")); await tick();
   assert.deepEqual(view.runtime, []);
@@ -80,11 +82,12 @@ for (const result of ["null", "error"]) {
   test(`the current session ${result} response still reports its unavailable root`, async (t) => {
     const view = selection(t);
     view.registerFileSession("card", "A");
+    view.runtime.length = 0;
     if (result === "null") view.pending[0].resolve(null);
     else view.pending[0].reject(new Error("current failure"));
     await tick();
     assert.deepEqual(view.runtime, [result === "null"
-      ? { rootUnavailable: true, loading: false, error: null }
+      ? { loading: false, error: "Cannot open folder. Check path and permissions." }
       : { loading: false, error: "current failure" }]);
   });
 }
@@ -119,14 +122,14 @@ function rootLoading(t) {
   };
   globalThis.window = { canvasTTY: { files } };
   t.after(() => { globalThis.window = previousWindow; });
-  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileRootRequests", "updateFileCard", "updateFileCardRuntime", "fileErrorMessage", "fileCardToRootReference", "isFileRootUsable", "EMPTY_FILE_CARD_RUNTIME", `${rootCode}; return { chooseFileFolder, registerFileSession, restoreFileCard };`)(
+  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileSearchSequence", "fileRootRequests", "updateFileCard", "updateFileCardRuntime", "fileErrorMessage", "fileCardToRootReference", "isFileRootUsable", "EMPTY_FILE_CARD_RUNTIME", `${rootCode}; return { chooseFileFolder, navigateFileFolder, restoreFileCard };`)(
     { get: () => ({reply:null}) }, (callback) => callback, settingsRef, (id) => { if (states[id]?.root) void files.closeRoot(states[id].root.rootId); },
-    { current: {} }, fileRootRequests,
+    { current: {} }, { current: {} }, fileRootRequests,
     (id, patch) => { settingsRef.current.fileCards = settingsRef.current.fileCards.map((card) => card.id === id ? { ...card, ...patch } : card); },
     (id, update) => { states[id] = { ...states[id], ...update(states[id] ?? {}) }; },
     (error) => error.message, (card) => card.root, (root) => root?.available === true, {}
   );
-  return { ...callbacks, registrations, listings, closed, states, card,
+  return { ...callbacks, registerFileSession: callbacks.navigateFileFolder, registrations, listings, closed, states, card,
     close() { settingsRef.current.fileCards = []; delete fileRootRequests.current.card; delete states.card; } };
 }
 

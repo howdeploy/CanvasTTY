@@ -286,8 +286,7 @@ test("the redesigned menus use shared tokens, em geometry, and the configured UI
   assert.match(settings, /className="canvas-menu canvas-launcher-settings-menu"/);
   assert.match(settings, /icon=\{enabled \? "minus" : "plus"\}/);
   assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "canvasLauncherItems"\)\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "homeLauncherAgents"\)\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "homeLimitProviders"\)\}/);
+  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "homeZoneAgentsAndLimits"\)\}/);
   assert.match(settings, /<CanvasMenuRow\s+icon="home"\s+muted/);
   assert.doesNotMatch(contextMenu, /canvas-menu__section|onChangeRegionColor\(\)/);
   const menuStyleStart = styles.indexOf(".canvas-menu, .canvas-region-editor, .canvas-command-palette");

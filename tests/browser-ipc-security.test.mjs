@@ -207,6 +207,7 @@ test("registered privileged handlers refuse foreign frames before side effects",
   const record = (name) => (...args) => { calls.push([name, ...args]); return name; };
   registerIpc(ipc, {
     getMainWindow: () => window,
+    settings: { get: () => ({}) },
     browser: { navigate: record("navigate") },
     terminals: { input: record("input") }
   });
@@ -257,7 +258,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
     const { window, event } = rendererIdentity();
     const handlers = new Map();
     registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
-      getMainWindow: () => window, terminals: { getMetadata: () => ({ cwd: "/work" }) },
+      getMainWindow: () => window, settings: { get: () => ({}) }, terminals: { getMetadata: () => ({ cwd: "/work" }) },
       mascots: { errorLog: async () => path }
     });
     for (const channel of [contracts.IPC.terminalOpenFile, contracts.IPC.mascotsOpenLog]) {

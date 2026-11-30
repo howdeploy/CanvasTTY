@@ -23,11 +23,11 @@ import { codexRateLimitsNetworkUrl, codexSystemProxyEnvironment, type ResolveSys
 const CACHE_TTL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
-// `codex app-server` holds about 55-60 MB while it runs. It is started by the
-// first Codex limits read and stopped after this long without one, so it is not
-// kept for the whole session when nothing reads limits (window hidden, no
-// widget, Even G2 idle). The renderer reads every 60 s while it is visible.
-const CODEX_IDLE_MS = 3 * 60_000;
+// `codex app-server` holds ~120 MB while it runs and `kimi web` holds ~390 MB.
+// Both are started lazily on demand and stopped after a short idle window so they
+// do not stay resident between periodic limit refreshes.
+const CODEX_IDLE_MS = 45_000;
+const KIMI_IDLE_MS = 15_000;
 const MAX_LINE_BYTES = 1_048_576;
 const MAX_BUFFER_BYTES = MAX_LINE_BYTES * 2;
 const MAX_WINDOWS = 12;
@@ -151,6 +151,9 @@ export class LimitsService {
    * make at most one provider request per cache interval.
    */
   async getProviders(providers: readonly LimitProviderId[]): Promise<LimitsSnapshot> {
+    if (providers.length === 0) {
+      return { fetchedAt: Date.now(), providers: [] };
+    }
     const full = this.cache && Date.now() - this.cache.cachedAt < this.cacheTtlMs ? this.cache.value : null;
     const checkedAt = Date.now();
     const values = await Promise.all(providers.map((provider) => {
@@ -719,32 +722,59 @@ function availableCli(
 
 class KimiWebUsageClient {
   private readonly cli: AvailableProviderCli | null;
+  private readonly idleMs: number;
   private child: ChildProcessWithoutNullStreams | null = null;
   private ready: Promise<void> | null = null;
   private baseUrl: string | null = null;
   private token: string | null = null;
   private buffer = "";
   private disposed = false;
+  private inFlight = 0;
+  private idleTimer: NodeJS.Timeout | null = null;
 
-  constructor(cli: AvailableProviderCli | null) {
+  constructor(cli: AvailableProviderCli | null, idleMs = KIMI_IDLE_MS) {
     this.cli = cli;
+    this.idleMs = idleMs;
   }
 
   async readUsage(): Promise<unknown> {
-    await this.ensureConnected();
-    if (!this.baseUrl || !this.token) throw new LimitsAdapterError("protocol-error");
+    this.clearIdleTimer();
+    this.inFlight += 1;
     try {
-      return await fetchUsageJson(`${this.baseUrl}/api/v1/oauth/usage`, this.token);
-    } catch (error) {
-      this.resetConnection();
-      throw error;
+      await this.ensureConnected();
+      if (!this.baseUrl || !this.token) throw new LimitsAdapterError("protocol-error");
+      try {
+        return await fetchUsageJson(`${this.baseUrl}/api/v1/oauth/usage`, this.token);
+      } catch (error) {
+        this.resetConnection();
+        throw error;
+      }
+    } finally {
+      this.inFlight = Math.max(0, this.inFlight - 1);
+      this.scheduleIdleStop();
     }
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.clearIdleTimer();
     this.stopChild();
+  }
+
+  private scheduleIdleStop(): void {
+    this.clearIdleTimer();
+    if (this.disposed || !this.child || this.inFlight > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.inFlight === 0) this.resetConnection();
+    }, this.idleMs);
+    this.idleTimer.unref();
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
   }
 
   private ensureConnected(): Promise<void> {
@@ -828,6 +858,7 @@ class KimiWebUsageClient {
   }
 
   private resetConnection(): void {
+    this.clearIdleTimer();
     this.ready = null;
     this.baseUrl = null;
     this.token = null;

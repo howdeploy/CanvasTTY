@@ -37,7 +37,8 @@ import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { displayCanvasNavigationBinding, displayShortcutBinding, isRenameInputTarget, isShortcutCaptureTarget, matchesPhysicalOrLayoutKey, matchesShortcut, shouldKeepNativeKeyboardInput } from "../../lib/shortcuts";
 import { BrowserCard } from "../browser/BrowserCard";
-import type { FileBrowserCardProps, FileSessionOption } from "../files/FileBrowserCard";
+import type { FileBrowserCardProps } from "../files/FileBrowserCard";
+import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { fileCardRuntimeFor, type FileCardRuntimeState } from "../files/fileCardRuntime";
 import { attentionQueueRenderedAt, attentionSessions } from "../home/attentionQueue";
 import type { LimitsLoadState } from "../home/homeModel";
@@ -200,6 +201,8 @@ type RegionMovePreview = {
 interface WorkspaceCanvasProps {
   sharedWorkspace?: boolean;
   sharedDocument?: boolean;
+  duoSharedFolders?: readonly DuoSharedFolder[];
+  duoCursorEnabled?: boolean;
   terminalRuntime?: import("../../../../shared/contracts").CanvasTTYApi["terminal"];
   settings: AppSettings;
   backgroundsSuspended?: boolean;
@@ -267,13 +270,11 @@ interface WorkspaceCanvasProps {
   onStickyNoteTextChange(id: string, text: string): void;
   onDeleteStickyNote(id: string): void;
   fileCardState: Readonly<Record<string, FileCardRuntimeState>>;
-  fileSessionOptions: readonly FileSessionOption[];
   onOpenFiles(position?: Point): void;
   onFocusFileCard(id: string): void;
   onFileCardBoundsChange(id: string, bounds: SessionBounds): void;
   onCloseFileCard(id: string): void;
   onChooseFileFolder(id: string): void;
-  onRegisterFileSession(id: string, sessionId: string): void;
   onOpenFileDirectory(id: string, relativePath: string): void;
   onNavigateFileFolder(id: string, path: string): void;
   onPlaceFile(id: string, relativePath: string): void;
@@ -315,8 +316,8 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     onCloseBrowser, onCreateCanvasRegion, onChangeCanvasRegion,
     onCanvasRegionBoundsChange, onDeleteCanvasRegion, onCreateStickyNote,
     onStickyNoteBoundsChange, onStickyNoteTextChange, onDeleteStickyNote,
-    fileCardState, fileSessionOptions, onOpenFiles, onFocusFileCard, onFileCardBoundsChange,
-    onCloseFileCard, onChooseFileFolder, onRegisterFileSession, onOpenFileDirectory, onOpenFile,
+    fileCardState, onOpenFiles, onFocusFileCard, onFileCardBoundsChange,
+    onCloseFileCard, onChooseFileFolder, onOpenFileDirectory, onOpenFile,
     onFileQuickOpen, onOpenLink, onNavigateFileFolder, onPlaceFile,
     materials, onAddMaterialFiles, onPickMaterials, onPasteMaterials, onMaterialBoundsChange,
     onMaterialBoundsChangeBatch, onRemoveMaterial, onMaterialCommand, remarks, handoffs, onAddRemark, onRemarkAction,
@@ -1154,6 +1155,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       focusActivation={settings.focusActivation}
       invertTerminalWheel={settings.invertTerminalWheel}
       copyOnSelect={settings.copyOnSelect}
+      terminalEngine={settings.terminalEngine}
       captureCanvasWheelOverWidgets={!fullscreen && (routeWidgetWheelToCanvas || widgetFocus.id !== terminalCanvasWidgetId(session.id))}
       focused={widgetFocus.id === terminalCanvasWidgetId(session.id)}
       focusChangeSource={widgetFocus.source}
@@ -1176,7 +1178,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       ref={viewport}
       data-theme-background={themeBackground ?? (packBackground || isWallpaperId(settings.canvasBackground) ? "custom" : undefined)}
       style={themeBackground || packBackground ? { backgroundImage: packBackground && !backgroundMedia?.animated ? `url("${packBackground}")` : undefined, backgroundSize: settings.canvasBackgroundFit ?? "cover" } : undefined}
-      className={`workspace pattern-${settings.pattern} ${pointerNavigation.panning ? "workspace--panning" : ""} ${wheelNavigation.zooming ? "workspace--zooming" : ""} ${wheelNavigation.wheelPanning ? "workspace--wheel-panning" : ""} ${canvasOverrideActive ? "workspace--canvas-override" : ""} ${autoSortMarked.size > 0 ? "workspace--auto-sorting" : ""}`}
+      className={`workspace pattern-${settings.pattern} ${props.duoCursorEnabled ? "workspace--duo-cursor" : ""} ${pointerNavigation.panning ? "workspace--panning" : ""} ${wheelNavigation.zooming ? "workspace--zooming" : ""} ${wheelNavigation.wheelPanning ? "workspace--wheel-panning" : ""} ${canvasOverrideActive ? "workspace--canvas-override" : ""} ${autoSortMarked.size > 0 ? "workspace--auto-sorting" : ""}`}
       onPointerDownCapture={(event) => {
         if (openRadialLauncher(event)) return;
         const element = event.target as HTMLElement;
@@ -1444,7 +1446,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
                 cardId={card.id}
                 bounds={withGroupNudge(filesLayerId(card.id), card)}
                 root={state.root}
-                sessionOptions={fileSessionOptions}
+                sharedFolders={props.duoSharedFolders}
                 entries={state.entries}
                 childrenByDirectory={state.childrenByDirectory}
                 expandedFolders={card.expandedFolders}
@@ -1461,7 +1463,6 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
                 snapEnabled={settings.snapToGrid}
                 getSnapTargets={snapTargets.forLayer(filesLayerId(card.id))}
                 onChooseFolder={() => onChooseFileFolder(card.id)}
-                onRegisterSession={(sessionId) => onRegisterFileSession(card.id, sessionId)}
                 onOpenDirectory={(relativePath) => onOpenFileDirectory(card.id, relativePath)}
                 onOpenFile={(relativePath) => onOpenFile(card.id, relativePath)}
                 onNavigateFolder={path => onNavigateFileFolder(card.id, path)}
@@ -1528,7 +1529,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       )}
 
       {props.sharedWorkspace && <DuoCanvasCursors camera={camera} design={settings.duoCursorDesign}
-        nickname={settings.duoCursorNickname} locale={settings.locale} />}
+        nickname={settings.duoCursorNickname} locale={settings.locale} localEnabled={props.duoCursorEnabled !== false} />}
       {homeEditing && (
         <div className="home-editor-toolbar" data-interactive="true">
           <strong>{t(settings.locale, "homeEditor")}</strong>
@@ -1792,7 +1793,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
                 )}
                 <button className="shortcut-hints__more" type="button" data-interactive="true"
                   aria-haspopup="dialog" onClick={props.onOpenShortcutReference}>
-                  {t(settings.locale, "keyboardShortcuts")}
+                  {t(settings.locale, "viewAllShortcuts")}
                   <UiIcon name="app-window" size="1.27em" />
                 </button>
               </details>

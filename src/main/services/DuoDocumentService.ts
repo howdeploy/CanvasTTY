@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { IPC, type AppSettings, type FileRootDescriptor, type FileRootReference } from '../../shared/contracts';
+import { realpathSync, statSync } from 'node:fs';
+import { basename, sep } from 'node:path';
+import { IPC, type AppSettings, type FileCard, type FileLocation, type FileRootDescriptor, type FileRootReference } from '../../shared/contracts';
 import { applyDuoSettingsOps, pickDuoSettings, type DuoDocument, type DuoDocumentOp, type DuoDocumentPort } from '../../shared/duoDocument';
 import { DUO_RESOURCE_TRANSFER_LIMIT, DUO_FILE_READ_CHANNELS, DUO_READ_CHANNELS, DUO_WRITE_CHANNELS } from '../../shared/duoResources';
 import type { DuoFileTransferService } from './DuoFileTransferService';
@@ -7,6 +9,20 @@ import { MAX_WALLPAPER_BYTES, MAX_WALLPAPER_PACKAGE_BYTES } from '../../shared/w
 import { MAX_DUO_RESOURCE_CHARS } from '../../shared/readDuoResource';
 
 const CHUNK = 128_000;
+
+function normalizeComparePath(value: string): string {
+  if (process.platform !== 'win32') return value;
+  const withoutLongPrefix = value.startsWith('\\\\?\\') ? value.slice(4) : value;
+  return withoutLongPrefix.toLowerCase();
+}
+
+function isContainedPath(root: string, candidate: string): boolean {
+  const normalizedRoot = normalizeComparePath(root);
+  const normalizedCandidate = normalizeComparePath(candidate);
+  if (normalizedCandidate === normalizedRoot) return true;
+  const prefix = normalizedRoot.endsWith(sep) ? normalizedRoot : `${normalizedRoot}${sep}`;
+  return normalizedCandidate.startsWith(prefix);
+}
 
 function isPluginShared(settings: AppSettings, pluginId: string): boolean {
   return settings.pluginCanvas.some(card => card.pluginId === pluginId)
@@ -16,8 +32,58 @@ function isPluginShared(settings: AppSettings, pluginId: string): boolean {
 export class DuoDocumentService implements DuoDocumentPort {
   private chunks = new Map<string, { text: string; at: number; allowed: () => boolean }>();
   private fileRoots = new Map<string, FileRootReference>();
+  private sharedFolders: string[] | null = null;
+
+  setSharedFolders(paths: readonly string[] | null): void {
+    if (paths === null) {
+      this.sharedFolders = null;
+      return;
+    }
+    const canonical: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of paths) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      try {
+        const real = realpathSync(raw);
+        if (!statSync(real).isDirectory()) continue;
+        const key = normalizeComparePath(real);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        canonical.push(real);
+      } catch {
+        continue;
+      }
+    }
+    this.sharedFolders = canonical;
+    // Release any previously registered root that is outside the updated shared folders.
+    for (const [id, reference] of this.fileRoots) {
+      if (reference.rootType !== 'folder' || !reference.folderPath || !this.isPathAllowed(reference.folderPath)) {
+        this.fileRoots.delete(id);
+        void this.invoke(IPC.filesCloseRoot, [id]).catch(() => undefined);
+      }
+    }
+  }
+
+  isPathAllowed(candidatePath: string): string | null {
+    if (typeof candidatePath !== 'string' || !candidatePath.trim()) return null;
+    let real: string;
+    try {
+      real = realpathSync(candidatePath);
+    } catch {
+      return null;
+    }
+    if (this.sharedFolders === null) return real;
+    if (this.sharedFolders.length === 0) return null;
+    return this.sharedFolders.some(root => isContainedPath(root, real)) ? real : null;
+  }
 
   private sharedRoot(reference: FileRootReference): boolean {
+    if (this.sharedFolders !== null) {
+      if (reference.rootType !== 'folder' || typeof reference.folderPath !== 'string' || !reference.folderPath) {
+        return false;
+      }
+      return this.isPathAllowed(reference.folderPath) !== null;
+    }
     const cards = this.settings.get().fileCards;
     if (reference.rootType === 'session' && typeof reference.sessionId === 'string' && reference.sessionId) {
       return cards.some(({ root }) => root.rootType === 'session' && root.sessionId === reference.sessionId);
@@ -30,11 +96,19 @@ export class DuoDocumentService implements DuoDocumentPort {
 
   private rootReadable(id: unknown, authorized: () => boolean): boolean {
     const reference = typeof id === 'string' ? this.fileRoots.get(id) : undefined;
-    return reference !== undefined && (this.sharedRoot(reference) || authorized());
+    if (!reference) return false;
+    if (this.sharedFolders !== null) {
+      return reference.rootType === 'folder'
+        && typeof reference.folderPath === 'string'
+        && this.isPathAllowed(reference.folderPath) !== null;
+    }
+    return this.sharedRoot(reference) || authorized();
   }
   terminalDirectory(rootId: string): string | undefined {
     const root = this.fileRoots.get(rootId);
-    return root?.rootType === 'folder' ? root.folderPath : undefined;
+    if (root?.rootType !== 'folder' || !root.folderPath) return undefined;
+    if (this.sharedFolders !== null) return this.isPathAllowed(root.folderPath) ?? undefined;
+    return root.folderPath;
   }
   private storage=new Map<string,{pluginId:string;key:string;value:unknown;version:number}>();
   private storageVersion=0;
@@ -55,11 +129,33 @@ export class DuoDocumentService implements DuoDocumentPort {
       this.invoke(IPC.materialsSnapshot,[]),this.invoke(IPC.pluginsList,[]),this.invoke(IPC.browserGetState,[])
     ]);
     const settings = this.settings.get();
-    return {settings:pickDuoSettings(settings),materials,plugins,browser,storageEvents:[...this.storage.values()].filter(e=>isPluginShared(settings,e.pluginId))};
+    const picked = pickDuoSettings(settings);
+    if (this.sharedFolders !== null) {
+      picked.fileCards = (picked.fileCards ?? []).filter((card: FileCard) => {
+        if (card.root.rootType !== 'folder') return false;
+        const folderPath = card.folderPath ?? card.root.folderPath;
+        if (!folderPath) return true;
+        return this.isPathAllowed(folderPath) !== null;
+      });
+    }
+    return {settings:picked,materials,plugins,browser,storageEvents:[...this.storage.values()].filter(e=>isPluginShared(settings,e.pluginId))};
   }
   edit(ops:DuoDocumentOp[],authorized:()=>boolean):Promise<void>{
     const task=this.edits.catch(()=>undefined).then(async()=>{
       if(!authorized())throw Error('Shared workspace control was revoked.');
+      if (this.sharedFolders !== null) {
+        for (const op of ops) {
+          if (op.key !== 'fileCards' || op.after === null || !op.after || typeof op.after !== 'object') continue;
+          const card = op.after as Partial<FileCard>;
+          if (card.root && card.root.rootType !== 'folder') {
+            throw Error('Only shared host folders can be opened in Duo.');
+          }
+          const targetPath = card.folderPath ?? (card.root?.rootType === 'folder' ? card.root.folderPath : undefined);
+          if (targetPath && !this.isPathAllowed(targetPath)) {
+            throw Error('This folder is outside the host\'s shared folders.');
+          }
+        }
+      }
       const patch=applyDuoSettingsOps(this.settings.get(),ops);
       if(!authorized())throw Error('Shared workspace control was revoked.');
       const next=await this.settings.update(patch);this.changed(next);
@@ -85,6 +181,19 @@ export class DuoDocumentService implements DuoDocumentPort {
     }
     const reference = args[0] as FileRootReference | null;
     const register = channel === IPC.filesRegisterRoot;
+    if (channel === IPC.filesLocations && this.sharedFolders !== null) {
+      const scopedLocations: FileLocation[] = this.sharedFolders.map((folderPath, index) => ({
+        label: basename(folderPath) || folderPath,
+        path: folderPath,
+        kind: index === 0 ? 'home' : 'disk'
+      }));
+      return { value: scopedLocations };
+    }
+    if (register && this.sharedFolders !== null) {
+      if (!reference || reference.rootType !== 'folder' || typeof reference.folderPath !== 'string' || !this.isPathAllowed(reference.folderPath)) {
+        throw Error('This folder is outside the host\'s shared folders.');
+      }
+    }
     const scopedRegister = register && reference && this.sharedRoot(reference);
     const closingRoot = channel === IPC.filesCloseRoot && typeof args[0] === 'string' && this.fileRoots.has(args[0]);
     const fileRead = DUO_FILE_READ_CHANNELS.has(channel);
@@ -141,7 +250,9 @@ export class DuoDocumentService implements DuoDocumentPort {
       result=await this.invoke(channel,args);
       if (register && result) {
         const { rootId, folderPath } = result as FileRootDescriptor;
-        if (!connected() || !reference || (!authorized() && !this.sharedRoot(reference))) {
+        const pathPermitted = this.sharedFolders === null
+          || (typeof folderPath === 'string' && this.isPathAllowed(folderPath) !== null);
+        if (!connected() || !reference || !pathPermitted || (!authorized() && !this.sharedRoot(reference))) {
           await this.invoke(IPC.filesCloseRoot, [rootId]);
           throw Error('Shared Files access was revoked.');
         }
@@ -182,6 +293,7 @@ export class DuoDocumentService implements DuoDocumentPort {
     this.revokeControl();
     for (const id of this.fileRoots.keys()) void this.invoke(IPC.filesCloseRoot, [id]).catch(() => undefined);
     this.fileRoots.clear();
+    this.sharedFolders = null;
   }
 }
 

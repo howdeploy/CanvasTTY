@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   AgentProviderId,
   AppSettings,
+  FileEntry,
   LaunchProfileId,
   LaunchRole,
   PluginLaunchValues,
   ProviderId,
   SessionEnvironmentChoice
 } from "../../../../shared/contracts";
+import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
@@ -27,10 +29,59 @@ export function initialProfile(provider: ProviderId, settings: AppSettings, plat
   return resolveDefaultLaunchProfile(provider, settings, isolationAvailable(settings, platform));
 }
 
+function normalizePath(value: string): string {
+  const unified = value.replace(/\\/gu, "/");
+  return unified.length > 1 && !/^[a-z]:\/$/iu.test(unified) ? unified.replace(/\/+$/u, "") : unified;
+}
+
+function parentPathOf(value: string): string {
+  const trimmed = value.replace(/[\\/]+$/u, "");
+  const index = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (index < 0) return "";
+  const parent = trimmed.slice(0, index);
+  return /^[a-z]:$/iu.test(parent) ? `${parent}/` : parent || "/";
+}
+
+function isInsideHostFolder(rootPath: string, candidate: string): boolean {
+  const root = normalizePath(rootPath);
+  const target = normalizePath(candidate);
+  const ci = /^[a-z]:\//iu.test(root) || /^[a-z]:\//iu.test(target);
+  const r = ci ? root.toLowerCase() : root;
+  const c = ci ? target.toLowerCase() : target;
+  if (c === r) return true;
+  return c.startsWith(r.endsWith("/") ? r : `${r}/`);
+}
+
+function relativePathWithinRoot(rootPath: string, targetPath: string): string {
+  const root = normalizePath(rootPath);
+  const target = normalizePath(targetPath);
+  if (!isInsideHostFolder(root, target)) return "";
+  if (root.toLowerCase() === target.toLowerCase()) return "";
+  const prefix = root.endsWith("/") ? root : `${root}/`;
+  return target.slice(prefix.length).replace(/^\/+|\/+$/gu, "");
+}
+
+function joinHostPath(rootPath: string, relPath: string): string {
+  if (!relPath) return rootPath;
+  const sep = rootPath.includes("\\") && !rootPath.includes("/") ? "\\" : "/";
+  const base = rootPath.replace(/[\\/]+$/u, "");
+  return `${base}${sep}${relPath.split("/").join(sep)}`;
+}
+
+function filterAndSortDirs(entries: readonly FileEntry[]): FileEntry[] {
+  return entries
+    .filter(entry => entry.kind === "directory" && !entry.name.startsWith("."))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+}
+
 interface AgentLaunchDialogProps {
-  /** "terminal" opens it only while a plugin environment applies to terminals (folder and Where). */
+  /** "terminal" opens it in Duo mode (showing host directories) or while a plugin environment applies. */
   provider: ProviderId | null;
   settings: AppSettings;
+  /** When set (Duo mode), shows and restricts directory selection strictly to the host's session folders. */
+  hostFolders?: readonly DuoSharedFolder[];
+  /** When set (Host or Demo), lets the host add/remove shared session folders directly from the picker. */
+  onUpdateHostFolders?(nextFolders: string[]): Promise<void>;
   onClose(): void;
   onAcknowledge(provider: AgentProviderId): Promise<void>;
   /** Persists `agentControlEnabled: true`; only ever called from the explicit button. */
@@ -48,15 +99,26 @@ interface AgentLaunchDialogProps {
 export function AgentLaunchDialog({
   provider,
   settings,
+  hostFolders,
+  onUpdateHostFolders,
   onClose,
   onAcknowledge,
   onEnableAgentControl,
   onLaunch
 }: AgentLaunchDialogProps): React.JSX.Element | null {
   const platform = window.canvasTTY?.window?.platform ?? "";
+  const isDuoScoped = hostFolders !== undefined;
+  const defaultCwd = isDuoScoped ? (hostFolders[0]?.path ?? "") : settings.lastDirectory;
   const [profile, setProfile] = useState<LaunchProfileId>(provider ? initialProfile(provider, settings, platform) : "normal");
   const [role, setRole] = useState<LaunchRole>("agent");
-  const [cwd, setCwd] = useState(settings.lastDirectory);
+  const [cwd, setCwd] = useState(defaultCwd);
+  const [browsePath, setBrowsePath] = useState(defaultCwd);
+  const [selectedRootPath, setSelectedRootPath] = useState(hostFolders?.[0]?.path ?? "");
+  const [hostPickerOpen, setHostPickerOpen] = useState(true);
+  const [subdirs, setSubdirs] = useState<FileEntry[]>([]);
+  const [loadingSubdirs, setLoadingSubdirs] = useState(false);
+  const [updatingFolders, setUpdatingFolders] = useState(false);
+  const [folderQuery, setFolderQuery] = useState("");
   const [confirmDanger, setConfirmDanger] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -65,15 +127,99 @@ export function AgentLaunchDialog({
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
   const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => setEnvironment(choice), []);
   const locale = settings.locale;
+  const ru = locale === "ru";
 
+  const activeHostRoot = useMemo(() => {
+    if (!isDuoScoped || !hostFolders.length) return null;
+    const explicit = selectedRootPath
+      ? hostFolders.find(folder => normalizePath(folder.path) === normalizePath(selectedRootPath))
+      : undefined;
+    if (explicit && (!browsePath || isInsideHostFolder(explicit.path, browsePath))) return explicit;
+    const reference = browsePath || cwd;
+    if (reference) {
+      // Prefer the most specific matching shared root if nested roots exist.
+      const matched = [...hostFolders]
+        .filter(folder => isInsideHostFolder(folder.path, reference))
+        .sort((a, b) => b.path.length - a.path.length)[0];
+      if (matched) return matched;
+    }
+    return hostFolders[0] ?? null;
+  }, [isDuoScoped, hostFolders, selectedRootPath, browsePath, cwd]);
+
+  // Reset dialog state ONLY when the dialog opens or switches provider (never on Duo background updates).
   useEffect(() => {
     if (!provider) return;
+    const initialRoot = isDuoScoped ? (hostFolders[0]?.path ?? "") : "";
+    const initialPath = isDuoScoped ? initialRoot : settings.lastDirectory;
     setProfile(initialProfile(provider, settings, platform));
     setRole("agent");
-    setCwd(settings.lastDirectory);
+    setSelectedRootPath(initialRoot);
+    setBrowsePath(initialPath);
+    setCwd(initialPath);
+    setHostPickerOpen(true);
+    setFolderQuery("");
     setConfirmDanger(false);
     setError(null);
-  }, [provider, settings.lastDirectory]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [provider]);
+
+  // If the host changes shared folders while open, only adjust browsePath/cwd if they became invalid.
+  useEffect(() => {
+    if (!provider || !isDuoScoped) return;
+    if (!hostFolders.length) {
+      setSelectedRootPath("");
+      setBrowsePath("");
+      setCwd("");
+      return;
+    }
+    const fallback = hostFolders[0].path;
+    if (!browsePath || !hostFolders.some(folder => isInsideHostFolder(folder.path, browsePath))) {
+      setSelectedRootPath(fallback);
+      setBrowsePath(fallback);
+    }
+    if (!cwd || !hostFolders.some(folder => isInsideHostFolder(folder.path, cwd))) {
+      setCwd(fallback);
+    }
+  }, [provider, isDuoScoped, hostFolders, browsePath, cwd]);
+
+  // Load visible subdirectories of the currently browsed host directory.
+  useEffect(() => {
+    if (!provider || !isDuoScoped || !browsePath) {
+      setSubdirs([]);
+      setLoadingSubdirs(false);
+      return;
+    }
+    let active = true;
+    let openedRootId: string | null = null;
+    setFolderQuery("");
+    setLoadingSubdirs(true);
+    void (async () => {
+      try {
+        const descriptor = await window.canvasTTY.files.registerRoot({ rootType: "folder", folderPath: browsePath });
+        if (!active) {
+          if (descriptor) void window.canvasTTY.files.closeRoot(descriptor.rootId).catch(() => undefined);
+          return;
+        }
+        if (!descriptor?.available) {
+          setSubdirs([]);
+          return;
+        }
+        openedRootId = descriptor.rootId;
+        const entries = await window.canvasTTY.files.list(descriptor.rootId, "");
+        if (active) setSubdirs(filterAndSortDirs(entries));
+      } catch {
+        if (active) setSubdirs([]);
+      } finally {
+        if (active) setLoadingSubdirs(false);
+        if (openedRootId) {
+          const toClose = openedRootId;
+          openedRootId = null;
+          void window.canvasTTY.files.closeRoot(toClose).catch(() => undefined);
+        }
+      }
+    })();
+    return () => { active = false; };
+  }, [provider, isDuoScoped, browsePath]);
 
   useEffect(() => {
     if (!provider) return;
@@ -84,15 +230,91 @@ export function AgentLaunchDialog({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [provider, onClose]);
 
+  const breadcrumbs = useMemo(() => {
+    if (!activeHostRoot) return [] as { label: string; path: string }[];
+    const items: { label: string; path: string }[] = [{ label: activeHostRoot.label, path: activeHostRoot.path }];
+    const rel = relativePathWithinRoot(activeHostRoot.path, browsePath);
+    if (!rel) return items;
+    const parts = rel.split("/").filter(Boolean);
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      items.push({ label: part, path: joinHostPath(activeHostRoot.path, acc) });
+    }
+    return items;
+  }, [activeHostRoot, browsePath]);
+
+  const visibleSubdirs = useMemo(() => {
+    const query = folderQuery.trim().toLowerCase();
+    if (!query) return subdirs;
+    return subdirs.filter(entry => entry.name.toLowerCase().includes(query));
+  }, [subdirs, folderQuery]);
+
   if (!provider) return null;
 
   const isTerminal = provider === "terminal";
   const profiles = isTerminal ? [] : availableProfiles(provider, isolationAvailable(settings, platform));
   const acknowledged = isTerminal || settings.acknowledgedDangerousProfiles.includes(provider);
   const dangerKey = PROVIDERS[provider].dangerKey ?? "confirmLaunch";
-  // An orchestrator without the endpoint would be a plain session with a
-  // misleading badge, so the launch waits for the explicit enable button.
   const endpointMissing = role === "orchestrator" && !settings.agentControlEnabled;
+  const hostFolderMissing = isDuoScoped && (!cwd || !hostFolders.some(folder => isInsideHostFolder(folder.path, cwd)));
+  const parentBrowse = isDuoScoped && browsePath ? parentPathOf(browsePath) : "";
+  const canStepUp = Boolean(
+    isDuoScoped
+    && parentBrowse
+    && normalizePath(parentBrowse) !== normalizePath(browsePath)
+    && hostFolders.some(folder => isInsideHostFolder(folder.path, parentBrowse))
+  );
+
+  const openHostDirectory = (targetPath: string, rootPath?: string): void => {
+    if (rootPath !== undefined) setSelectedRootPath(rootPath);
+    setBrowsePath(targetPath);
+    setCwd(targetPath);
+  };
+
+  const addHostFolderPath = async (folderPath: string): Promise<void> => {
+    if (!onUpdateHostFolders || !hostFolders || updatingFolders) return;
+    const existing = hostFolders.map(folder => folder.path);
+    const alreadyExists = existing.some(item => normalizePath(item) === normalizePath(folderPath));
+    const next = alreadyExists ? existing : [...existing, folderPath];
+    setUpdatingFolders(true);
+    setError(null);
+    try {
+      if (!alreadyExists) await onUpdateHostFolders(next);
+      openHostDirectory(folderPath, folderPath);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setUpdatingFolders(false);
+    }
+  };
+
+  const pickAndAddHostFolder = async (): Promise<void> => {
+    if (!onUpdateHostFolders || updatingFolders) return;
+    try {
+      const picked = await window.canvasTTY.dialog.pickDirectory(cwd || activeHostRoot?.path || settings.lastDirectory);
+      if (!picked) return;
+      await addHostFolderPath(picked);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const removeHostFolderPath = async (folderPath: string): Promise<void> => {
+    if (!onUpdateHostFolders || !hostFolders || updatingFolders) return;
+    const next = hostFolders
+      .map(folder => folder.path)
+      .filter(item => normalizePath(item) !== normalizePath(folderPath));
+    setUpdatingFolders(true);
+    setError(null);
+    try {
+      await onUpdateHostFolders(next);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setUpdatingFolders(false);
+    }
+  };
 
   const enableEndpoint = async (): Promise<void> => {
     setBusy(true);
@@ -107,6 +329,10 @@ export function AgentLaunchDialog({
   };
 
   const chooseDirectory = async (): Promise<void> => {
+    if (isDuoScoped) {
+      setHostPickerOpen(open => !open);
+      return;
+    }
     const selected = await window.canvasTTY.dialog.pickDirectory(cwd);
     if (selected) {
       setCwd(selected);
@@ -115,6 +341,7 @@ export function AgentLaunchDialog({
   };
 
   const pasteDirectory = async (): Promise<void> => {
+    if (isDuoScoped) return;
     try {
       const path = directoryPathFromClipboard(await window.canvasTTY.clipboard.readText());
       if (!path) {
@@ -129,7 +356,7 @@ export function AgentLaunchDialog({
   };
 
   const submit = async (): Promise<void> => {
-    if (endpointMissing) return;
+    if (endpointMissing || hostFolderMissing) return;
     if (profile === "yolo" && !acknowledged && !confirmDanger) {
       setConfirmDanger(true);
       return;
@@ -160,21 +387,241 @@ export function AgentLaunchDialog({
 
         <div className="launch-dialog__top">
           <div className="launch-dialog__provider"><ProviderIcon provider={provider} size="large" /></div>
-          <div className="folder-field">
-            <button className="folder-field__picker" type="button" onClick={() => void chooseDirectory()}>
-              <UiIcon name="folder" size={28} />
-              <span className="folder-field__copy">
-                <small>{t(locale, "projectFolder")}</small>
-                <strong title={cwd}>{cwd}</strong>
-              </span>
-              <UiIcon name="chevron" size={20} />
-            </button>
-            <button className="folder-field__paste" type="button" onClick={() => void pasteDirectory()} title={t(locale, "pasteProjectPath")} aria-label={t(locale, "pasteProjectPath")}>
-              <UiIcon name="copy" size={20} />
-              <span>{t(locale, "pastePath")}</span>
-            </button>
-          </div>
+          {isDuoScoped ? (
+            <div className="folder-field folder-field--host">
+              <button
+                className="folder-field__picker"
+                type="button"
+                aria-expanded={hostPickerOpen}
+                onClick={() => setHostPickerOpen(open => !open)}
+              >
+                <UiIcon name="folder-open" size={28} />
+                <span className="folder-field__copy">
+                  <small>{ru ? "Директория хоста сессии" : "Session host directory"}</small>
+                  <strong title={cwd || undefined}>
+                    {cwd || (ru ? "Хост не выбрал общие папки" : "No shared host folders")}
+                  </strong>
+                </span>
+                <span className={`folder-field__chevron ${hostPickerOpen ? "folder-field__chevron--open" : ""}`} aria-hidden="true">
+                  <UiIcon name="chevron" size={20} />
+                </span>
+              </button>
+              {canStepUp && (
+                <button
+                  type="button"
+                  className="folder-field__paste folder-field__up-action"
+                  title={ru ? "На уровень выше" : "Parent folder"}
+                  aria-label={ru ? "На уровень выше" : "Parent folder"}
+                  onClick={() => openHostDirectory(parentBrowse)}
+                >
+                  <span className="folder-field__up-arrow" aria-hidden="true">↑</span>
+                  <span>{ru ? "Выше" : "Up"}</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="folder-field">
+              <button className="folder-field__picker" type="button" onClick={() => void chooseDirectory()}>
+                <UiIcon name="folder" size={28} />
+                <span className="folder-field__copy">
+                  <small>{t(locale, "projectFolder")}</small>
+                  <strong title={cwd}>{cwd}</strong>
+                </span>
+                <UiIcon name="chevron" size={20} />
+              </button>
+              <button className="folder-field__paste" type="button" onClick={() => void pasteDirectory()} title={t(locale, "pasteProjectPath")} aria-label={t(locale, "pasteProjectPath")}>
+                <UiIcon name="copy" size={20} />
+                <span>{t(locale, "pastePath")}</span>
+              </button>
+            </div>
+          )}
         </div>
+
+        {isDuoScoped && hostPickerOpen && (
+          <section className="host-folder-picker" aria-label={ru ? "Выбор директории хоста" : "Choose host directory"}>
+            {hostFolders.length > 0 && activeHostRoot ? (
+              <>
+                <aside className="host-folder-picker__sidebar" aria-label={ru ? "Доступные папки хоста" : "Shared host folders"}>
+                  <span className="host-folder-picker__label">
+                    {ru ? "Корневые папки" : "Shared roots"}
+                  </span>
+                  <div className="host-folder-picker__roots" role="list">
+                    {hostFolders.map(folder => {
+                      const isCurrentRoot = normalizePath(folder.path) === normalizePath(activeHostRoot.path);
+                      return (
+                        <div
+                          key={folder.path}
+                          role="listitem"
+                          className={`host-folder-picker__root-item ${isCurrentRoot ? "host-folder-picker__root-item--active" : ""}`}
+                        >
+                          <button
+                            type="button"
+                            className="host-folder-picker__root"
+                            title={folder.path}
+                            aria-pressed={isCurrentRoot}
+                            onClick={() => openHostDirectory(folder.path, folder.path)}
+                          >
+                            <UiIcon name={isCurrentRoot ? "folder-open" : "folder"} size={14} />
+                            <span>{folder.label}</span>
+                          </button>
+                          {onUpdateHostFolders && (
+                            <button
+                              type="button"
+                              className="host-folder-picker__root-remove"
+                              disabled={updatingFolders}
+                              title={ru ? "Убрать папку из доступа" : "Remove shared folder"}
+                              aria-label={ru ? "Убрать папку из доступа" : "Remove shared folder"}
+                              onClick={() => void removeHostFolderPath(folder.path)}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  {onUpdateHostFolders && (
+                    <button
+                      type="button"
+                      className="host-folder-picker__add-btn"
+                      disabled={updatingFolders}
+                      onClick={() => void pickAndAddHostFolder()}
+                    >
+                      <UiIcon name="plus" size={13} />
+                      <span>{ru ? "Добавить папку" : "Add folder"}</span>
+                    </button>
+                  )}
+                </aside>
+
+                <div className="host-folder-picker__main">
+                  <div className="host-folder-picker__bar">
+                    <nav className="host-folder-picker__crumbs" aria-label={ru ? "Путь к папке" : "Folder path"}>
+                      {breadcrumbs.map((crumb, index) => {
+                        const isLast = index === breadcrumbs.length - 1;
+                        return (
+                          <span key={crumb.path} className="host-folder-picker__crumb-item">
+                            {index > 0 && <span className="host-folder-picker__crumb-sep" aria-hidden="true">/</span>}
+                            <button
+                              type="button"
+                              className={`host-folder-picker__crumb ${isLast ? "host-folder-picker__crumb--current" : ""}`}
+                              onClick={() => openHostDirectory(crumb.path)}
+                              title={crumb.path}
+                            >
+                              {crumb.label}
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </nav>
+                    <label className="host-folder-picker__search-wrap">
+                      <UiIcon name="search" size={13} />
+                      <input
+                        type="search"
+                        className="host-folder-picker__search"
+                        value={folderQuery}
+                        onChange={event => setFolderQuery(event.target.value)}
+                        placeholder={ru ? "Фильтр…" : "Filter…"}
+                        aria-label={ru ? "Поиск папки" : "Filter folders"}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="host-folder-picker__tree" role="list" aria-label={ru ? "Подпапки хоста" : "Host subfolders"}>
+                    {canStepUp && !folderQuery.trim() && (
+                      <button
+                        type="button"
+                        className="host-folder-picker__row host-folder-picker__row--up"
+                        onClick={() => openHostDirectory(parentBrowse)}
+                        title={parentBrowse}
+                      >
+                        <span className="host-folder-picker__up-icon" aria-hidden="true">↑</span>
+                        <span className="host-folder-picker__name">..</span>
+                        <span className="host-folder-picker__rel">{ru ? "На уровень выше" : "Parent folder"}</span>
+                      </button>
+                    )}
+                    {loadingSubdirs ? (
+                      <p className="host-folder-picker__empty">{ru ? "Загрузка папок…" : "Loading folders…"}</p>
+                    ) : visibleSubdirs.length > 0 ? (
+                      visibleSubdirs.map(entry => {
+                        const nextPath = joinHostPath(browsePath, entry.name);
+                        const isSelected = normalizePath(cwd) === normalizePath(nextPath);
+                        const isAlreadyRoot = hostFolders.some(folder => normalizePath(folder.path) === normalizePath(nextPath));
+                        return (
+                          <div
+                            key={entry.name}
+                            role="listitem"
+                            className={`host-folder-picker__row ${isSelected ? "host-folder-picker__row--selected" : ""}`}
+                          >
+                            <button
+                              type="button"
+                              className="host-folder-picker__row-main"
+                              title={ru ? `${nextPath} — клик: выбрать, двойной клик: открыть` : `${nextPath} — click to select, double-click to open`}
+                              aria-pressed={isSelected}
+                              onClick={() => setCwd(nextPath)}
+                              onDoubleClick={() => openHostDirectory(nextPath)}
+                            >
+                              <UiIcon name={isSelected ? "folder-open" : "folder"} size={14} />
+                              <span className="host-folder-picker__name">{entry.name}</span>
+                              {isSelected && (
+                                <span className="host-folder-picker__check" aria-hidden="true">
+                                  <UiIcon name="done" size={13} />
+                                </span>
+                              )}
+                            </button>
+                            {onUpdateHostFolders && !isAlreadyRoot && (
+                              <button
+                                type="button"
+                                className="host-folder-picker__row-action"
+                                disabled={updatingFolders}
+                                title={ru ? "Добавить в доступные корневые папки" : "Add to shared root folders"}
+                                aria-label={ru ? "Добавить в доступные корневые папки" : "Add to shared root folders"}
+                                onClick={() => void addHostFolderPath(nextPath)}
+                              >
+                                <UiIcon name="plus" size={12} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="host-folder-picker__row-action"
+                              title={ru ? "Открыть папку" : "Open folder"}
+                              aria-label={ru ? "Открыть папку" : "Open folder"}
+                              onClick={() => openHostDirectory(nextPath)}
+                            >
+                              <span aria-hidden="true">›</span>
+                            </button>
+                          </div>
+                        );
+                      })
+                    ) : (
+                      <p className="host-folder-picker__empty">
+                        {folderQuery.trim()
+                          ? (ru ? "Подходящих папок не найдено" : "No matching folders")
+                          : (ru ? "Нет подпапок — запуск откроется в выбранной папке" : "No subfolders — launch will use the selected folder")}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="host-folder-picker__empty host-folder-picker__empty--solo">
+                <p>
+                  {ru ? "Не выбрано ни одной доступной папки для запуска терминалов." : "No shared directories selected for launching terminals."}
+                </p>
+                {onUpdateHostFolders && (
+                  <button
+                    type="button"
+                    className="host-folder-picker__add-btn host-folder-picker__add-btn--inline"
+                    disabled={updatingFolders}
+                    onClick={() => void pickAndAddHostFolder()}
+                  >
+                    <UiIcon name="plus" size={13} />
+                    <span>{ru ? "Добавить папку" : "Add folder"}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
+        )}
 
         {!isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>
           <button className={role === "agent" ? "profile-button profile-button--active" : "profile-button"} type="button" aria-pressed={role === "agent"} onClick={() => setRole("agent")}>{t(locale, "roleAgent")}</button>
@@ -190,7 +637,7 @@ export function AgentLaunchDialog({
                 setConfirmDanger(false);
               }}>{t(locale, PROFILE_LABELS[mode])}</button>
           ))}
-          <button className="launch-submit" type="button" disabled={busy || endpointMissing} onClick={() => void submit()}>
+          <button className="launch-submit" type="button" disabled={busy || endpointMissing || hostFolderMissing} onClick={() => void submit()}>
             {busy ? <span className="launch-submit__busy" /> : <UiIcon name="arrow" size={38} />}
           </button>
         </div>
@@ -212,7 +659,7 @@ export function AgentLaunchDialog({
           </div>
         )}
 
-        <LaunchOptionsSection provider={provider} locale={locale} onChange={changeLaunchOptions} onEnvironmentChange={changeEnvironment} />
+        {!isDuoScoped && <LaunchOptionsSection provider={provider} locale={locale} onChange={changeLaunchOptions} onEnvironmentChange={changeEnvironment} />}
 
         {!isTerminal && profile !== "yolo" && profileNoteKey(provider, profile) && (
           <div className="role-note">

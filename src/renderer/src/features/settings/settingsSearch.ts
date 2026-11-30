@@ -8,6 +8,7 @@ export interface SettingsSearchEntry {
   label?: TranslationKey;
   rawLabel?: { ru: string; en: string };
   description?: TranslationKey;
+  keywords?: readonly string[];
 }
 
 /** Keep destination labels in sync with SettingGroup labels; both locales are searchable. */
@@ -30,6 +31,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "appearance", subtab: "theme", rawLabel: { ru: "Фоны и живые обои", en: "Backgrounds and live wallpapers" } },
   { section: "appearance", subtab: "theme", label: "appSkin" },
 
+  { section: "appearance", subtab: "terminals", label: "terminalEngine", description: "terminalEngineDescription" },
   { section: "appearance", subtab: "terminals", label: "terminalBordersAndThemes" },
   { section: "appearance", subtab: "terminals", label: "terminalSkinDetail" },
   { section: "appearance", subtab: "terminals", rawLabel: { ru: "Каталог фонов", en: "Background catalog" } },
@@ -81,6 +83,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "agents", subtab: "launch", label: "agentIsolation", description: "agentIsolationDescription" },
   { section: "agents", subtab: "launch", label: "defaultLaunchProfile", description: "defaultLaunchProfileDescription" },
   { section: "agents", subtab: "launch", label: "agentDefaultLaunchProfiles", description: "agentDefaultLaunchProfilesDescription" },
+  {
+    section: "agents",
+    subtab: "launch",
+    label: "agentCliOverrides",
+    description: "agentCliOverridesDescription",
+    keywords: ["PATH", "proxy", "прокси", "туннель", "tunnel", "ярлык", "скрипт", "алиас", "alias", "agy", "codex", "claude"]
+  },
   { section: "agents", subtab: "launch", label: "orchestrationMaxDepth", description: "orchestrationMaxDepthDescription" },
   { section: "agents", subtab: "launch", label: "orchestrationMaxSubagents", description: "orchestrationMaxSubagentsDescription" },
   { section: "agents", subtab: "launch", label: "agentControlEnabled", description: "agentControlEnabledDescription" },
@@ -108,8 +117,12 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "devices", subtab: "canvasLink", label: "devices" },
   { section: "devices", subtab: "canvasLink", label: "canvasLink" },
   { section: "devices", subtab: "canvasLink", rawLabel: { ru: "Доступ с Android", en: "Android access" } },
-  { section: "devices", subtab: "evenG2", label: "devicesTabEvenG2" },
+  { section: "devices", subtab: "canvasLink", label: "webCompanionUsbCardTitle", description: "webCompanionUsbCardDescription" },
+  { section: "devices", subtab: "evenG2", label: "devicesTabEvenG2", description: "evenG2ReadResponsesSpeakToAn" },
+  { section: "devices", subtab: "evenG2", label: "evenG2LocalNetwork", description: "evenG2CanvasTTYChoosesALocalNetwork" },
   { section: "devices", subtab: "evenG2", label: "externalIntegrations" },
+  { section: "devices", subtab: "webCompanion", label: "webCompanion", description: "webCompanionOverview" },
+  { section: "devices", subtab: "webCompanion", label: "webCompanionTailscaleTitle", description: "webCompanionTailscaleDescription" },
 
   { section: "plugins", label: "plugins" },
   { section: "plugins", label: "pluginNativeCode", description: "pluginNativeCodeDescription" },
@@ -125,12 +138,15 @@ export function searchSettings(query: string, locale: LocaleId): SettingsSearchE
   const words = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
   if (!words.length) return [];
   return SETTINGS_SEARCH_ENTRIES.filter((entry) => {
-    const text = [locale, locale === "ru" ? "en" : "ru"].flatMap((language) => [
-      t(language as LocaleId, entry.section),
-      entry.label ? t(language as LocaleId, entry.label) : "",
-      entry.rawLabel ? `${entry.rawLabel.ru} ${entry.rawLabel.en}` : "",
-      entry.description ? t(language as LocaleId, entry.description) : ""
-    ]).join(" ").toLocaleLowerCase();
+    const text = [
+      ...[locale, locale === "ru" ? "en" : "ru"].flatMap((language) => [
+        t(language as LocaleId, entry.section),
+        entry.label ? t(language as LocaleId, entry.label) : "",
+        entry.rawLabel ? `${entry.rawLabel.ru} ${entry.rawLabel.en}` : "",
+        entry.description ? t(language as LocaleId, entry.description) : ""
+      ]),
+      ...(entry.keywords ?? [])
+    ].join(" ").toLocaleLowerCase();
     return words.every((word) => text.includes(word));
   });
 }

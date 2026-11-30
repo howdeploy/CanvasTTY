@@ -412,6 +412,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     wallpapers.initialize(),
     pluginManager.load()
   ]);
+  providerClis.setOverrides(settings.get().providerCliOverrides);
   // The renderer is already loading: what its first frame reads (settings, appearance, CLI availability, installed
   // plugins, window chrome) answers from here on; every other call waits in the gate for its own service group.
   protocol.handle("canvastty-plugin", (request) => proxyDuoAsset(request,()=>pluginManager!.protocolResponse(request.url)));
@@ -876,9 +877,21 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       : {})
   });
   // Read-only accounting collection; history is stored in the normal app userData directory.
+  // Only poll quota providers that the user has enabled for HOME limits so disabled CLIs
+  // (e.g. codex app-server) are never spawned in the background.
   usageHistory = new UsageHistoryService({
     directory: userDataPath,
-    limits: limitsService,
+    limits: {
+      getProviders: (providers) => {
+        const currentSettings = settings!.get();
+        const widgetEnabled = currentSettings.homeLayout.some((placement) => placement.widgetId === "core.limits");
+        if (!widgetEnabled || currentSettings.homeLimitProviders.length === 0) {
+          return Promise.resolve({ fetchedAt: Date.now(), providers: [] });
+        }
+        const enabled = new Set(currentSettings.homeLimitProviders);
+        return limitsService!.getProviders(providers.filter((provider) => enabled.has(provider)));
+      }
+    },
     createCollector: (state) => new LocalUsageCollector(homedir(), state, process.env)
   });
   await usageHistory.load();
@@ -935,7 +948,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     mascots: mascotManager,
     settings,
     recheckProviderClis: async () => {
-      providerClis!.refresh();
+      providerClis!.setOverrides(settings.get().providerCliOverrides);
       agentBrowserBridge?.providerClisRefreshed();
       void agentBrowserBridge?.warmProviderProbes().catch(() => undefined);
       await limitsService!.providerClisRefreshed();

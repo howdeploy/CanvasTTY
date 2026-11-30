@@ -109,7 +109,7 @@ export function shouldKeepNativeKeyboardInput(
 export function handleMacNativeSelectAll(event: KeyboardEvent, isMacOS: boolean): boolean {
   if (!isMacOS || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
     || !matchesPhysicalOrLayoutKey(event, "KeyA", "a") || !(event.target instanceof Element)) return false;
-  if (isShortcutCaptureTarget(event.target) || event.target.closest(".xterm")) return false;
+  if (isShortcutCaptureTarget(event.target) || event.target.closest(".xterm, .ghostty-terminal")) return false;
   const field = event.target.closest("input, textarea");
   if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.select();
   else {

@@ -1,9 +1,13 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { createServer, type Server, type IncomingMessage } from "node:http";
+import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { networkInterfaces } from "node:os";
 import type { AddressInfo } from "node:net";
-import type { DuoCard, DuoCommand, DuoComment, DuoCursor, DuoReply, DuoSnapshot, DuoState } from "../../shared/canvasDuo.ts";
+import { CANVAS_LAUNCHER_ITEMS, type AgentProviderId, type LaunchProfileId, type LaunchRole, type ProviderId } from "../../shared/contracts.ts";
+import { LAUNCH_PROFILES } from "../../shared/autoMode.ts";
+import type { DuoCard, DuoCommand, DuoComment, DuoCursor, DuoCursorDesign, DuoParticipants, DuoReply, DuoSharedFolder, DuoSnapshot, DuoState } from "../../shared/canvasDuo.ts";
 import { validSurfaceInputs, validSurfaceFrame, type DuoSurfacePort, type DuoSurfaceInput } from "../../shared/duoSurface.ts";
 import { DuoDiagnostics } from "./DuoDiagnostics.ts";
 import type { DuoDiagnosticEvent } from "../../shared/duoDiagnostics.ts";
@@ -31,7 +35,7 @@ interface DuoTerminalFiles {
   canOpen(id:string,reference:string):Promise<boolean>;
   open(id:string,reference:string,authorized:()=>boolean):Promise<void>;
 }
-type RemoteAction = { rootId?: string; pageId?: string; pageOffset?: number; outputOffsets?:Record<string,number>; documentVersion?:string; ops?:DuoDocumentOp[]; channel?:string; args?:unknown[]; name?:"terminal"|"note"|"home"; frameId?:string; events?:DuoSurfaceInput[]; action: string; cardId?: string; text?: string; x?: number; y?: number; design?: unknown; nickname?: unknown; bounds?: import("../../shared/contracts").SessionBounds; cols?: number; rows?: number };
+type RemoteAction = { rootId?: string; cwd?: string; provider?: ProviderId; profile?: LaunchProfileId; role?: LaunchRole; sharedFolders?: string[]; demoRole?: "host" | "guest"; cursorDesign?: DuoCursorDesign; cursorNickname?: string; pageId?: string; pageOffset?: number; outputOffsets?:Record<string,number>; documentVersion?:string; ops?:DuoDocumentOp[]; channel?:string; args?:unknown[]; name?:"terminal"|"note"|"home"; frameId?:string; events?:DuoSurfaceInput[]; action: string; cardId?: string; text?: string; x?: number; y?: number; design?: unknown; nickname?: unknown; bounds?: import("../../shared/contracts").SessionBounds; cols?: number; rows?: number };
 type Message = RemoteAction & { id: string; peer: string; at: number };
 const LIMIT = 2 * 1024 * 1024;
 // AES envelope base64 adds one third to the plaintext, plus transport framing.
@@ -134,15 +138,90 @@ export class CanvasDuoService {
   private manage = false;
   private fullCanvas = false;
   private documentSync = false;
+  private demo = false;
+  private demoRole: "host" | "guest" = "guest";
+  private demoPeerTimer: ReturnType<typeof setInterval> | null = null;
+  private demoPeerPhase = 0;
+  private sharedFolders: string[] = [];
+  private sharedFoldersConfigured = false;
+  private remoteSharedFolders: DuoSharedFolder[] | undefined;
+  private remoteAvailableProviders: AgentProviderId[] | undefined;
+  private remoteParticipants: DuoParticipants | undefined;
+  private latencyMs: number | undefined;
   private lastSuccessAt = 0;
   private operation: Promise<unknown> = Promise.resolve();
   private receivedMutations: Promise<unknown> = Promise.resolve();
-  private options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; onChanged?:(reply:DuoReply)=>void};
-  constructor(terminals: TerminalPort, options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; onChanged?:(reply:DuoReply)=>void} = {}) { this.terminals = terminals; this.options = options; this.diagnostics = new DuoDiagnostics(options.onDiagnostic); }
+  private options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; availableProviders?:()=>AgentProviderId[]; onChanged?:(reply:DuoReply)=>void};
+  constructor(terminals: TerminalPort, options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; availableProviders?:()=>AgentProviderId[]; onChanged?:(reply:DuoReply)=>void} = {}) { this.terminals = terminals; this.options = options; this.diagnostics = new DuoDiagnostics(options.onDiagnostic); }
+
+  private resolveSharedFolders(raw: unknown): string[] {
+    if (!Array.isArray(raw)) return [];
+    const resolved: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw.slice(0, 16)) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      try {
+        const canonical = realpathSync(item);
+        if (!statSync(canonical).isDirectory()) continue;
+        const key = process.platform === "win32" ? canonical.toLowerCase() : canonical;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        resolved.push(canonical);
+      } catch {
+        continue;
+      }
+    }
+    return resolved;
+  }
+
+  private sharedFolderDescriptors(): DuoSharedFolder[] | undefined {
+    if (this.guest && !this.demo) return this.remoteSharedFolders;
+    if (!this.sharedFoldersConfigured) return undefined;
+    return this.sharedFolders.map(folderPath => ({ path: folderPath, label: basename(folderPath) || folderPath }));
+  }
+
+  private hostAvailableProviders(): AgentProviderId[] | undefined {
+    if (this.guest && !this.demo) return this.remoteAvailableProviders;
+    return this.options.availableProviders?.();
+  }
+
+  private participantSummary(): DuoParticipants | undefined {
+    if (this.guest && !this.demo) return this.remoteParticipants;
+    if (!this.hosting() && !this.demo) return undefined;
+    const host = this.identity("host").nickname;
+    const guest = this.connectedPeer || this.demo ? this.identity("guest").nickname : undefined;
+    return { ...(host ? { host } : {}), ...(guest ? { guest } : {}) };
+  }
+
+  private startDemoPeer(generation: number): void {
+    if (this.demoPeerTimer) { clearInterval(this.demoPeerTimer); this.demoPeerTimer = null; }
+    const peerAuthor: "host" | "guest" = this.demoRole === "guest" ? "host" : "guest";
+    const ownDesign = this.profiles.get(this.demoRole)?.design ?? (this.demoRole === "host" ? "blob" : "circle");
+    const peerDesign = DUO_CURSOR_DESIGNS.find(id => id !== ownDesign) ?? "star";
+    const peerNickname = peerAuthor === "host" ? "Host · Demo" : "Guest · Demo";
+    this.cursors.delete(this.demoRole === "guest" ? "guest" : "host");
+    this.profiles.set(peerAuthor, { design: peerDesign, nickname: peerNickname });
+    const updatePeerCursor = () => {
+      if (!this.demo || generation !== this.generation) return;
+      this.demoPeerPhase += 0.22;
+      const x = Math.round(540 + Math.sin(this.demoPeerPhase) * 210);
+      const y = Math.round(330 + Math.sin(this.demoPeerPhase * 2) * 105);
+      this.peerLastSeen = Date.now();
+      this.lastSuccessAt = Date.now();
+      this.latencyMs = Math.round(9 + (Math.sin(this.demoPeerPhase * 0.7) + 1) * 3);
+      this.cursors.set(peerAuthor, {
+        cardId: "canvas", x, y, author: peerAuthor, at: Date.now(),
+        design: peerDesign, nickname: peerNickname
+      });
+    };
+    updatePeerCursor();
+    this.demoPeerTimer = setInterval(updatePeerCursor, 420);
+    this.demoPeerTimer.unref();
+  }
 
   private publish(reply:DuoReply):void {
     if (!this.options.onChanged) return;
-    const signature = JSON.stringify(reply, (key,value) => key === 'sequence' ? undefined : value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])) : value);
+    const signature = JSON.stringify(reply, (key,value) => key === 'sequence' || key === 'latencyMs' ? undefined : value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])) : value);
     if (signature === this.published) return;
     this.published = signature;
     this.options.onChanged(reply);
@@ -155,7 +234,7 @@ export class CanvasDuoService {
       if (generation !== this.generation) return;
       try {
         let reply: DuoReply;
-        if (this.guest || this.connectedPeer) {
+        if (this.demo || this.guest || this.connectedPeer) {
           const offsets = Object.fromEntries((this.updateSnapshot?.cards ?? []).filter(c => c.output).map(c => [c.id, c.output!.outputOffset]));
           reply = await this.execute(this.documentSync ? { action:'updates', outputOffsets:offsets, documentVersion:this.updateSnapshot?.documentVersion } : { action:'snapshot' });
         } else reply = { state:this.state() };
@@ -230,17 +309,39 @@ export class CanvasDuoService {
     this.cursors.delete("guest");
   }
   state(): DuoState {
-    this.expirePeer();
-    return { role: this.hosting() ? "host" : this.guest ? "guest" : "idle", invites: [...this.invites], expiresAt: this.expiresAt,
-      status: this.hosting() ? (this.connectedPeer ? (Date.now()-this.peerLastSeen < 5000 ? "connected" : "disconnected") : "waiting") : this.guest ? (this.lastSuccessAt && Date.now()-this.lastSuccessAt < 5000 ? "connected" : "disconnected") : "idle", workspaceId:this.workspaceId, manage:this.manage, fullCanvas:this.fullCanvas, documentSync:this.documentSync,
-      available: this.guest ? [] : this.available(), selected: [...this.selected], controlled: [...this.controlled], connection: this.peerHost?.route ?? this.peerClient?.route, peer: Boolean(this.connectedPeer) && Date.now() - this.peerLastSeen < 5000 };
+    if (!this.demo) this.expirePeer();
+    const sharedFolders = this.sharedFolderDescriptors();
+    const availableProviders = this.hostAvailableProviders();
+    const participants = this.participantSummary();
+    return {
+      role: this.demo ? this.demoRole : this.hosting() ? "host" : this.guest ? "guest" : "idle",
+      invites: [...this.invites],
+      expiresAt: this.expiresAt,
+      status: this.demo ? "connected"
+        : this.hosting() ? (this.connectedPeer ? (Date.now()-this.peerLastSeen < 5000 ? "connected" : "disconnected") : "waiting")
+          : this.guest ? (this.lastSuccessAt && Date.now()-this.lastSuccessAt < 5000 ? "connected" : "disconnected") : "idle",
+      workspaceId: this.workspaceId,
+      manage: this.manage,
+      fullCanvas: this.fullCanvas,
+      documentSync: this.documentSync,
+      ...(this.demo ? { demo: true } : {}),
+      ...(sharedFolders !== undefined ? { sharedFolders } : {}),
+      ...(availableProviders !== undefined ? { availableProviders } : {}),
+      ...(participants !== undefined ? { participants } : {}),
+      ...(this.latencyMs !== undefined ? { latencyMs: this.latencyMs } : {}),
+      available: this.guest && !this.demo ? [] : this.available(),
+      selected: [...this.selected],
+      controlled: [...this.controlled],
+      connection: this.peerHost?.route ?? this.peerClient?.route,
+      peer: this.demo || (Boolean(this.connectedPeer) && Date.now() - this.peerLastSeen < 5000)
+    };
   }
   command(command: DuoCommand): Promise<DuoReply> {
     if (!command || typeof command !== "object") return Promise.reject(new Error("Invalid Duo command."));
     // Emergency stop is independent of an outstanding connect/RPC.
     if (command.action === "stop") { this.lifecycleEpoch++; return this.execute(command); }
     // Serialize lifecycle changes, so double-clicking Start cannot leave an orphan listener.
-    if (["host", "join", "stop", "select"].includes(command.action)) {
+    if (["host", "join", "stop", "select", "demo", "demo-switch"].includes(command.action)) {
       const epoch = this.lifecycleEpoch;
       const task = this.operation.catch(() => undefined).then(() => {
         if (epoch !== this.lifecycleEpoch) throw new Error("Duo connection cancelled.");
@@ -272,6 +373,67 @@ export class CanvasDuoService {
       if (leave) await Promise.race([leave, new Promise(resolve => setTimeout(resolve, 150))]);
       return { state: this.state() };
     }
+    if (command.action === "demo") {
+      await this.stop();
+      if (!this.options.document) throw new Error("Full canvas sharing is unavailable in this build.");
+      const generation = this.generation;
+      this.demo = true;
+      this.demoRole = command.demoRole === "host" ? "host" : "guest";
+      this.manage = command.manage !== false;
+      this.fullCanvas = true;
+      this.documentSync = true;
+      this.workspaceId = `demo-${randomUUID()}`;
+      this.expiresAt = Date.now() + TTL;
+      this.connectedPeer = "demo-peer";
+      this.peerLastSeen = Date.now();
+      this.lastSuccessAt = Date.now();
+      const rawFolders = command.sharedFolders !== undefined
+        ? command.sharedFolders
+        : [this.options.cwd ?? process.cwd()];
+      this.sharedFolders = this.resolveSharedFolders(rawFolders);
+      this.sharedFoldersConfigured = true;
+      this.options.document.setSharedFolders?.(this.sharedFolders);
+      if (command.cursorDesign || command.cursorNickname) {
+        this.profiles.set(this.demoRole, {
+          design: normalizeDuoCursorDesign(command.cursorDesign),
+          nickname: normalizeDuoCursorNickname(command.cursorNickname)
+        });
+      }
+      const peerAuthor = this.demoRole === "guest" ? "host" : "guest";
+      this.comments = [{
+        id: randomUUID(),
+        cardId: "canvas",
+        author: peerAuthor,
+        text: "Demo mode active — test cursors, HomeZone launches & shared folders here!",
+        at: Date.now()
+      }];
+      this.startDemoPeer(generation);
+      const snapshot = await this.perform({ action: "snapshot" }, this.demoRole);
+      this.updateSnapshot = snapshot;
+      this.startUpdates(generation);
+      const reply = { state: this.state(), snapshot };
+      this.publish(reply);
+      return reply;
+    }
+    if (command.action === "demo-switch") {
+      if (!this.demo) throw new Error("Demo mode is not active.");
+      if (command.demoRole === "host" || command.demoRole === "guest") this.demoRole = command.demoRole;
+      if (typeof command.manage === "boolean") {
+        this.manage = command.manage;
+        if (!this.manage) this.options.document?.revokeControl?.();
+      }
+      if (command.sharedFolders !== undefined) {
+        this.sharedFolders = this.resolveSharedFolders(command.sharedFolders);
+        this.sharedFoldersConfigured = true;
+        this.options.document?.setSharedFolders?.(this.sharedFolders);
+      }
+      this.startDemoPeer(this.generation);
+      const snapshot = await this.perform({ action: "snapshot" }, this.demoRole);
+      this.updateSnapshot = snapshot;
+      const reply = { state: this.state(), snapshot };
+      this.publish(reply);
+      return reply;
+    }
     if (command.action === "host") {
       await this.stop();
       const trace = this.diagnostics.begin('host',command.transport === 'lan' ? 'lan':'p2p'); this.trace = trace;
@@ -279,6 +441,21 @@ export class CanvasDuoService {
       this.workspaceId = randomUUID(); this.manage = command.manage === true; this.fullCanvas=command.fullCanvas===true;
       this.documentSync=this.fullCanvas&&command.documentSync===true;
       if(this.fullCanvas&&!(this.documentSync?this.options.document:this.options.surface)){await this.stop();throw new Error("Full canvas sharing is unavailable in this build.");}
+      if (command.sharedFolders !== undefined) {
+        this.sharedFolders = this.resolveSharedFolders(command.sharedFolders);
+        this.sharedFoldersConfigured = true;
+        this.options.document?.setSharedFolders?.(this.sharedFolders);
+      } else {
+        this.sharedFolders = [];
+        this.sharedFoldersConfigured = false;
+        this.options.document?.setSharedFolders?.(null);
+      }
+      if (command.cursorDesign || command.cursorNickname) {
+        this.profiles.set("host", {
+          design: normalizeDuoCursorDesign(command.cursorDesign),
+          nickname: normalizeDuoCursorNickname(command.cursorNickname)
+        });
+      }
       const generation = this.generation;
       this.key = randomBytes(32); this.expiresAt = Date.now() + TTL;
       if (command.transport !== 'lan') {
@@ -324,7 +501,20 @@ export class CanvasDuoService {
       this.startUpdates(generation);
       return { state: this.state() };
     }
-    if (command.action === "select") { if (!this.hosting()) throw new Error("Start hosting first."); this.select(command.selected, command.controlled); this.manage=command.manage===true; if(!this.manage) { this.options.surface?.release(); this.options.document?.revokeControl?.(); } return { state: this.state() }; }
+    if (command.action === "select") {
+      if (!this.hosting()) throw new Error("Start hosting first.");
+      this.select(command.selected, command.controlled);
+      this.manage = command.manage === true;
+      if (command.sharedFolders !== undefined) {
+        this.sharedFolders = this.resolveSharedFolders(command.sharedFolders);
+        this.sharedFoldersConfigured = true;
+        this.options.document?.setSharedFolders?.(this.sharedFolders);
+      }
+      if (!this.manage) { this.options.surface?.release(); this.options.document?.revokeControl?.(); }
+      const reply = { state: this.state() };
+      this.publish(reply);
+      return reply;
+    }
     if (command.action === "join") {
       let invite: Invite;
       try { invite = parseDuoInvite(command.invite); } catch { this.diagnostics.begin('guest','p2p').record('invitation-invalid',new Error('Invalid Canvas Duo invitation.')); throw new Error('Invalid Canvas Duo invitation.'); }
@@ -338,15 +528,22 @@ export class CanvasDuoService {
         if(generation!==this.generation)throw new Error("Duo connection cancelled.");
         trace.record('snapshot-start');
         const snapshot = await this.remote({ action: "snapshot" }); trace.record('connected'); this.expiresAt = snapshot.expiresAt;
+        if (command.cursorDesign || command.cursorNickname) {
+          void this.remote({
+            action: "focus",
+            design: command.cursorDesign,
+            nickname: command.cursorNickname
+          }).catch(() => undefined);
+        }
         this.updateSnapshot = snapshot;
         this.startHeartbeat(generation);
         this.startUpdates(generation);
         return { state: this.state(), snapshot }; }
       catch (error) { trace.record('join-failed',error); if (generation === this.generation) await this.stop(); throw error; }
     }
-    if (!this.hosting() && !this.guest) throw new Error("Start or join a Duo session first.");
+    if (!this.hosting() && !this.guest && !this.demo) throw new Error("Start or join a Duo session first.");
     const generation = this.generation;
-    const snapshot = this.guest ? await this.remote(command) : await this.perform(command, "host");
+    const snapshot = this.guest ? await this.remote(command) : await this.perform(command, this.demo ? this.demoRole : "host");
     if (generation !== this.generation) throw new Error("Duo session changed.");
     return { state: this.state(), snapshot };
   }
@@ -510,11 +707,15 @@ export class CanvasDuoService {
     const result = openDuo(encrypted, key, "response") as { id: string; ok: boolean; error?: string; snapshot: DuoSnapshot };
     if (generation !== this.generation || result.id !== id) throw new Error("Duo session changed.");
     authenticated = true; this.lastSuccessAt = Date.now();
+    this.latencyMs = Math.max(1, Math.round(performance.now() - started));
     if (!result.ok) throw new Error(result.error ?? "Duo request failed.");
     if (!result.snapshot || !Array.isArray(result.snapshot.cards) || result.snapshot.cards.length > 128 || !Array.isArray(result.snapshot.comments) || !Array.isArray(result.snapshot.cursors)) throw new Error("Invalid Duo snapshot.");
     if(result.snapshot.surface&&!validSurfaceFrame(result.snapshot.surface))throw new Error("Invalid shared canvas frame.");
     if (command.action === 'document-page') return result.snapshot;
     this.workspaceId=result.snapshot.workspaceId ?? ""; this.manage=result.snapshot.manage===true; this.fullCanvas=result.snapshot.fullCanvas===true; this.documentSync=result.snapshot.documentSync===true;
+    if (result.snapshot.sharedFolders !== undefined) this.remoteSharedFolders = result.snapshot.sharedFolders;
+    if (result.snapshot.availableProviders !== undefined) this.remoteAvailableProviders = result.snapshot.availableProviders;
+    if (result.snapshot.participants !== undefined) this.remoteParticipants = result.snapshot.participants;
     return result.snapshot;
     } catch (error) { trace?.record(authenticated?"remote-rejected":"request-failed",error); if (!authenticated && generation === this.generation) { this.lastSuccessAt = 0; this.manage = false; } throw error; }
     finally { if(performance.now()-started>2000)trace?.record("request-slow"); }
@@ -576,7 +777,7 @@ export class CanvasDuoService {
       if(!connected())throw Error('Duo session changed.');
       if (command.action === 'resource') return { partial:true, cards:[], comments:[], cursors:[], result,
         expiresAt:this.expiresAt, workspaceId:this.workspaceId, manage:this.manage, fullCanvas:true, documentSync:true };
-      return {incremental:true,sequence:++this.snapshotSequence,cards:this.available(),comments:this.comments,cursors:[],expiresAt:this.expiresAt,workspaceId:this.workspaceId,manage:this.manage,fullCanvas:true,documentSync:true,
+      return {incremental:true,sequence:++this.snapshotSequence,cards:this.available(),comments:this.comments,cursors:this.visibleCursors(),expiresAt:this.expiresAt,workspaceId:this.workspaceId,manage:this.manage,fullCanvas:true,documentSync:true,
         ...(command.action==='document-edit'?{document:await this.options.document.snapshot()}:{result})};
     }
     if (command.action === "leave" && author === "guest") {
@@ -616,13 +817,37 @@ export class CanvasDuoService {
     if(command.action==='create') {
       if(author==='guest'&&!this.manage)throw new Error("The host has not granted shared workspace control.");
       if(!this.terminals.create||!finite(command.x)||!finite(command.y)||(this.fullCanvas?this.available().length:this.selected.size)>=(this.fullCanvas?128:8))throw new Error("Cannot create this shared terminal (limit: 8).");
+      const requestedProvider = command.provider ?? "terminal";
+      if (!(CANVAS_LAUNCHER_ITEMS as readonly string[]).includes(requestedProvider)) throw new Error("Unsupported terminal provider.");
+      const requestedProfile = command.profile ?? "normal";
+      if (!(LAUNCH_PROFILES as readonly string[]).includes(requestedProfile)) throw new Error("Unsupported launch profile.");
+      const requestedRole: LaunchRole = command.role === "orchestrator" ? "orchestrator" : "agent";
       let cwd = this.options.cwd ?? process.cwd();
-      if (command.rootId !== undefined) {
+      if (typeof command.cwd === "string" && command.cwd.trim()) {
+        const allowed = this.options.document?.isPathAllowed?.(command.cwd);
+        if (this.sharedFoldersConfigured) {
+          if (!allowed) throw Error("The selected folder is outside the host's shared folders.");
+          cwd = allowed;
+        } else if (allowed) {
+          cwd = allowed;
+        } else {
+          throw Error("The selected host folder is no longer available.");
+        }
+      } else if (command.rootId !== undefined) {
         const selected = this.documentSync && this.options.document?.terminalDirectory?.(command.rootId);
         if (!selected) throw Error('The selected host folder is no longer available.');
         cwd = selected;
+      } else if (this.sharedFoldersConfigured) {
+        if (this.sharedFolders.length === 0) throw Error("No shared host folders are configured.");
+        cwd = this.sharedFolders[0]!;
       }
-      const session=this.terminals.create({provider:'terminal',profile:'normal',cwd,position:{x:command.x,y:command.y},title:'Duo · Terminal'});
+      const session = this.terminals.create({
+        provider: requestedProvider as ProviderId,
+        profile: requestedProfile as LaunchProfileId,
+        cwd,
+        position: { x: command.x, y: command.y },
+        ...(requestedProvider === "terminal" ? { title: "Duo · Terminal" } : { role: requestedRole })
+      });
       if (author === 'guest') this.guestTerminalCreators.set(session.id, this.connectedPeer);
       createdId=session.id;this.selected.add(session.id);if(this.manage)this.controlled.add(session.id);
     } else if (command.action !== "snapshot" && command.action !== 'updates') {
@@ -691,7 +916,16 @@ export class CanvasDuoService {
       snapshot = await this.snapshot();
     }
     // Recheck sharing after async terminal parsing: revocation must take effect immediately.
-    return { ...snapshot, workspaceId:this.workspaceId, manage:this.manage, fullCanvas:this.fullCanvas, documentSync:this.documentSync, createdId, cards: snapshot.cards.filter(c => this.fullCanvas||this.selected.has(c.id)).map(c => ({ ...c, control: this.documentSync?this.manage:this.controlled.has(c.id) })), comments: this.comments.filter(c => c.cardId==="canvas"||this.fullCanvas||this.selected.has(c.cardId)), cursors: this.visibleCursors() };
+    const sharedFolders = this.sharedFolderDescriptors();
+    const availableProviders = this.hostAvailableProviders();
+    const participants = this.participantSummary();
+    return { ...snapshot, workspaceId:this.workspaceId, manage:this.manage, fullCanvas:this.fullCanvas, documentSync:this.documentSync,
+      ...(this.demo ? { demo: true } : {}),
+      ...(sharedFolders !== undefined ? { sharedFolders } : {}),
+      ...(availableProviders !== undefined ? { availableProviders } : {}),
+      ...(participants !== undefined ? { participants } : {}),
+      ...(this.latencyMs !== undefined ? { latencyMs: this.latencyMs } : {}),
+      createdId, cards: snapshot.cards.filter(c => this.fullCanvas||this.selected.has(c.id)).map(c => ({ ...c, control: this.documentSync?this.manage:this.controlled.has(c.id) })), comments: this.comments.filter(c => c.cardId==="canvas"||this.fullCanvas||this.selected.has(c.cardId)), cursors: this.visibleCursors() };
   }
   private async snapshot(updates?:RemoteAction): Promise<DuoSnapshot> {
     const sequence = ++this.snapshotSequence;
@@ -744,6 +978,11 @@ export class CanvasDuoService {
     this.trace?.record("stopped"); this.trace=undefined;
     this.receivedMutations = Promise.resolve();
     this.generation++; this.options.surface?.release(); this.options.document?.clear(); this.fullCanvas=false; this.documentSync=false;
+    this.demo = false; this.demoRole = "guest"; this.demoPeerPhase = 0;
+    this.sharedFolders = []; this.sharedFoldersConfigured = false;
+    this.remoteSharedFolders = undefined; this.remoteAvailableProviders = undefined;
+    this.remoteParticipants = undefined; this.latencyMs = undefined;
+    if (this.demoPeerTimer) { clearInterval(this.demoPeerTimer); this.demoPeerTimer = null; }
     this.connectAbort?.abort(); this.connectAbort = null;
     const server = this.server; this.server = null;
     const host = this.peerHost; this.peerHost = null;

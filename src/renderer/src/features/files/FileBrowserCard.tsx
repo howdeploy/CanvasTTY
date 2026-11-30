@@ -7,6 +7,7 @@ import type {
   Point,
   SessionBounds
 } from "../../../../shared/contracts";
+import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { filesLayerId } from "../workspace/canvasSelectionGesture";
@@ -22,12 +23,6 @@ import { resolveActiveFileRead, type FileReadBinding } from "./fileViewer";
 const MarkdownView = lazy(() => import("./MarkdownView").then((module) => ({ default: module.MarkdownView })));
 const CodeView = lazy(() => import("./CodeView").then((module) => ({ default: module.CodeView })));
 
-/** A selectable terminal session working directory offered as a Files root. */
-export interface FileSessionOption {
-  sessionId: string;
-  label: string;
-}
-
 /**
  * The Files card is strictly presentational: every piece of data and every
  * action arrives through props. IPC, tree loading, root registration, search,
@@ -39,8 +34,8 @@ export interface FileBrowserCardProps {
   bounds: SessionBounds;
   /** Opaque root handle; null means the card still needs a root selected. */
   root: FileRootDescriptor | null;
-  /** Sessions offered as session roots while no root is selected. */
-  sessionOptions?: readonly FileSessionOption[];
+  /** When set (Duo scoped mode), restricts navigation strictly to these host-shared folders. */
+  sharedFolders?: readonly DuoSharedFolder[];
   /** Root directory listing. */
   entries: readonly FileEntry[];
   /** Loaded child listings keyed by directory relative path. */
@@ -71,7 +66,6 @@ export interface FileBrowserCardProps {
   snapEnabled: boolean;
   getSnapTargets(): readonly SessionBounds[];
   onChooseFolder(): void;
-  onRegisterSession(sessionId: string): void;
   onOpenDirectory(relativePath: string): void;
   onOpenFile(relativePath: string): void;
   onNavigateFolder?(path: string): void;
@@ -99,11 +93,40 @@ interface ResizeState extends DragState {
 const RESIZE_DIRECTIONS: ResizeDirection[] = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
 const EMPTY_CHILDREN: Readonly<Record<string, readonly FileEntry[]>> = {};
 
+function normalizeSlashPath(value: string): string {
+  const unified = value.replace(/\\/gu, "/");
+  if (unified.length > 1 && !/^[a-z]:\/$/iu.test(unified)) {
+    return unified.replace(/\/+$/u, "");
+  }
+  return unified;
+}
+
+function isInsideFolder(rootPath: string, candidatePath: string): boolean {
+  const root = normalizeSlashPath(rootPath);
+  const candidate = normalizeSlashPath(candidatePath);
+  const caseInsensitive = /^[a-z]:\//iu.test(root) || /^[a-z]:\//iu.test(candidate);
+  const r = caseInsensitive ? root.toLowerCase() : root;
+  const c = caseInsensitive ? candidate.toLowerCase() : candidate;
+  if (c === r) return true;
+  const prefix = r.endsWith("/") ? r : `${r}/`;
+  return c.startsWith(prefix);
+}
+
+function parentFolderPath(current: string): string {
+  const trimmed = current.replace(/[\\/]+$/u, "");
+  if (!trimmed) return "";
+  const slash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (slash < 0) return "";
+  const parent = trimmed.slice(0, slash);
+  if (/^[a-z]:$/iu.test(parent)) return `${parent}/`;
+  return parent || "/";
+}
+
 export function FileBrowserCard({
   cardId,
   bounds,
   root,
-  sessionOptions = [],
+  sharedFolders,
   entries,
   childrenByDirectory = EMPTY_CHILDREN,
   expandedFolders,
@@ -121,7 +144,6 @@ export function FileBrowserCard({
   snapEnabled,
   getSnapTargets,
   onChooseFolder,
-  onRegisterSession,
   onOpenDirectory,
   onOpenFile,
   onNavigateFolder,
@@ -138,26 +160,85 @@ export function FileBrowserCard({
   const [locations, setLocations] = useState<FileLocation[]>([]);
   const [currentPath, setCurrentPath] = useState(root?.folderPath ?? "");
   const [pathDraft, setPathDraft] = useState(root?.folderPath ?? "");
+  const [pathError, setPathError] = useState<string | null>(null);
   const [fileMenu, setFileMenu] = useState<{ path: string; x: number; y: number } | null>(null);
   const [mediaError, setMediaError] = useState(false);
   const ru = locale === "ru";
-  useEffect(() => { let active = true; void window.canvasTTY.files.locations?.().then(items => { if (active) setLocations(items); }).catch(() => undefined); return () => { active = false; }; }, []);
+  const scoped = sharedFolders !== undefined;
+
+  useEffect(() => {
+    if (scoped) return;
+    let active = true;
+    void window.canvasTTY.files.locations?.().then(items => {
+      if (active) setLocations(items);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [scoped]);
+
   useEffect(() => {
     let active = true;
     const path = root?.folderPath ?? "";
-    setCurrentPath(path); setPathDraft(path); setFileMenu(null);
-    if (root && !path) void window.canvasTTY.files.resolvePath(root.rootId, "").then(value => {
-      if (active) { setCurrentPath(value); setPathDraft(value); }
-    }).catch(() => undefined);
+    setCurrentPath(path);
+    setPathDraft(path);
+    setPathError(null);
+    setFileMenu(null);
+    if (root && !path) {
+      void window.canvasTTY.files.resolvePath(root.rootId, "").then(value => {
+        if (active) {
+          setCurrentPath(value);
+          setPathDraft(value);
+        }
+      }).catch(() => undefined);
+    }
     return () => { active = false; };
   }, [root?.rootId, root?.folderPath]);
+
   useEffect(() => {
     if (!fileMenu) return;
-    const dismiss = (event: PointerEvent): void => { if (!(event.target instanceof Element) || !event.target.closest('.file-browser-card__context')) setFileMenu(null); };
-    document.addEventListener('pointerdown', dismiss);
-    return () => document.removeEventListener('pointerdown', dismiss);
+    const dismiss = (event: PointerEvent): void => {
+      if (!(event.target instanceof Element) || !event.target.closest(".file-browser-card__context")) {
+        setFileMenu(null);
+      }
+    };
+    document.addEventListener("pointerdown", dismiss);
+    return () => document.removeEventListener("pointerdown", dismiss);
   }, [fileMenu]);
+
   useEffect(() => setMediaError(false), [activeFile, root?.rootId]);
+
+  const places: FileLocation[] = useMemo(() => {
+    if (!scoped) return locations;
+    return sharedFolders.map((folder, index) => ({
+      label: folder.label,
+      path: folder.path,
+      kind: index === 0 ? "home" : "disk"
+    }));
+  }, [scoped, sharedFolders, locations]);
+
+  const isPathPermitted = (candidate: string): boolean => {
+    if (!scoped) return true;
+    return sharedFolders.some(folder => isInsideFolder(folder.path, candidate));
+  };
+
+  const parentPath = currentPath ? parentFolderPath(currentPath) : "";
+  const canGoUp = Boolean(
+    currentPath
+    && parentPath
+    && normalizeSlashPath(parentPath) !== normalizeSlashPath(currentPath)
+    && isPathPermitted(parentPath)
+  );
+
+  const navigateSafe = (target: string): void => {
+    const trimmed = target.trim();
+    if (!trimmed) return;
+    if (!isPathPermitted(trimmed)) {
+      setPathError(ru ? "Доступны только папки, выбранные хостом" : "Only host-shared folders are accessible");
+      return;
+    }
+    setPathError(null);
+    onNavigateFolder?.(trimmed);
+  };
+
   const initialBounds = constrainFileBrowserResize({ position: bounds.position, size: bounds.size }, "se");
   const [position, setPosition] = useState(initialBounds.position);
   const [size, setSize] = useState(initialBounds.size);
@@ -176,7 +257,7 @@ export function FileBrowserCard({
   const viewer = resolveActiveFileRead(activeFile, readResult);
   const activeName = activeFile ? basename(activeFile) : null;
   const treeTitle = root?.label ?? t(locale, "files");
-  const headerDetail = activeName ?? (root ? t(locale, "filesNoFile") : t(locale, "filesSelectRoot"));
+  const headerDetail = activeName ?? (currentPath || (root ? t(locale, "filesNoFile") : t(locale, "filesSelectRoot")));
   const trimmedQuery = quickOpenQuery.trim();
   const unsupportedText = viewer?.kind === "unsupported"
     ? unsupportedReasonText(locale, viewer.reason)
@@ -223,7 +304,6 @@ export function FileBrowserCard({
   const drag = (event: React.PointerEvent<HTMLElement>): void => {
     const state = dragState.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    // A buttonless move is a hover, not a drag.
     if (event.buttons === 0) return;
     const rawPosition = {
       x: state.startBounds.position.x + (event.clientX - state.startClient.x) / zoom,
@@ -241,15 +321,8 @@ export function FileBrowserCard({
     onChangeBounds(liveBounds.current);
   };
 
-  // A group drag takes pointer capture without a pointerup; drop local state so
-  // a later hover cannot act on it.
-  const cancelDrag = (): void => {
-    dragState.current = null;
-  };
-
-  const cancelResize = (): void => {
-    resizeState.current = null;
-  };
+  const cancelDrag = (): void => { dragState.current = null; };
+  const cancelResize = (): void => { resizeState.current = null; };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
     event.preventDefault();
@@ -267,7 +340,6 @@ export function FileBrowserCard({
   const resize = (event: React.PointerEvent<HTMLDivElement>): void => {
     const state = resizeState.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    // A buttonless move is a hover, not a resize.
     if (event.buttons === 0) return;
     event.preventDefault();
     event.stopPropagation();
@@ -299,6 +371,8 @@ export function FileBrowserCard({
     onChangeBounds(liveBounds.current);
   };
 
+  const effectiveError = pathError ?? error;
+
   return (
     <article
       className={`file-browser-card ${summaryMode ? "file-browser-card--summary" : ""} ${groupSelected ? "file-browser-card--selected" : ""}`}
@@ -326,23 +400,36 @@ export function FileBrowserCard({
         onLostPointerCapture={cancelDrag}
       >
         <span className="file-browser-card__title">
-          <UiIcon name="folder" size="1.69em" />
+          <span className="file-browser-card__badge" aria-hidden="true">
+            <UiIcon name="folder-open" size="1.25em" />
+          </span>
           <span>
             <strong title={treeTitle}>{treeTitle}</strong>
             <small title={headerDetail}>{headerDetail}</small>
           </span>
         </span>
         <div className="file-browser-card__actions">
-          {activeFile && onPlaceFile && <button type="button" className="file-browser-card__place" onClick={() => onPlaceFile(activeFile)}>{ru ? "На холст" : "Open on canvas"}</button>}
-          <button
-            className="file-browser-card__choose"
-            type="button"
-            onClick={onChooseFolder}
-            title={t(locale, "filesChooseFolder")}
-            aria-label={t(locale, "filesChooseFolder")}
-          >
-            <UiIcon name="folder" size={16} />
-          </button>
+          {scoped && (
+            <span className="file-browser-card__scope-pill" title={ru ? "Показаны только папки, выбранные хостом" : "Only folders shared by the host are accessible"}>
+              {ru ? "Папки хоста" : "Host folders"}
+            </span>
+          )}
+          {activeFile && onPlaceFile && (
+            <button type="button" className="file-browser-card__place" onClick={() => onPlaceFile(activeFile)}>
+              {ru ? "На холст" : "Open on canvas"}
+            </button>
+          )}
+          {!scoped && (
+            <button
+              className="file-browser-card__choose"
+              type="button"
+              onClick={onChooseFolder}
+              title={t(locale, "filesChooseFolder")}
+              aria-label={t(locale, "filesChooseFolder")}
+            >
+              <UiIcon name="folder" size="1.15em" />
+            </button>
+          )}
           <button
             className="file-browser-card__close"
             type="button"
@@ -350,29 +437,85 @@ export function FileBrowserCard({
             title={t(locale, "close")}
             aria-label={t(locale, "close")}
           >
-            <UiIcon name="close" size="1.23em" />
+            <UiIcon name="close" size="1.15em" />
           </button>
         </div>
       </header>
 
       <div className="file-browser-card__body">
-          <form className="file-browser-card__path" onSubmit={event => { event.preventDefault(); if (pathDraft.trim()) onNavigateFolder?.(pathDraft.trim()); }}>
-            <button type="button" aria-label={ru ? "На уровень выше" : "Parent folder"} disabled={!currentPath} onClick={() => {
-              const path = currentPath.replace(/[\\/]+$/, "");
-              const parent = path.slice(0, Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")));
-              onNavigateFolder?.(parent.match(/^[a-z]:$/i) ? parent + "/" : parent || "/");
-            }}>↑</button>
-            <input aria-label={ru ? "Путь к папке" : "Folder path"} value={pathDraft} onChange={event => setPathDraft(event.target.value)} placeholder={ru ? "Путь к папке…" : "Folder path…"} />
-            <button type="submit" aria-label={ru ? "Перейти" : "Go"}>↵</button>
-          </form>
+        <form
+          className="file-browser-card__path"
+          onSubmit={event => {
+            event.preventDefault();
+            navigateSafe(pathDraft);
+          }}
+        >
+          <button
+            type="button"
+            className="file-browser-card__path-btn"
+            aria-label={ru ? "На уровень выше" : "Parent folder"}
+            title={ru ? "На уровень выше" : "Parent folder"}
+            disabled={!canGoUp}
+            onClick={() => navigateSafe(parentPath)}
+          >
+            ↑
+          </button>
+          <input
+            aria-label={ru ? "Путь к папке" : "Folder path"}
+            value={pathDraft}
+            readOnly={scoped && sharedFolders.length === 0}
+            onChange={event => {
+              setPathDraft(event.target.value);
+              if (pathError) setPathError(null);
+            }}
+            placeholder={ru ? "Путь к папке…" : "Folder path…"}
+          />
+          <button
+            type="submit"
+            className="file-browser-card__path-btn"
+            aria-label={ru ? "Перейти" : "Go"}
+            title={ru ? "Перейти" : "Go"}
+            disabled={!pathDraft.trim() || (scoped && sharedFolders.length === 0)}
+          >
+            ↵
+          </button>
+        </form>
+
         <aside className="file-browser-card__sidebar">
-          <nav className="file-browser-card__places" aria-label={ru ? "Папки и диски" : "Places and drives"}>
-            {locations.map(place => <button type="button" key={place.path} title={place.path} aria-current={currentPath === place.path ? "location" : undefined} onClick={() => onNavigateFolder?.(place.path)}>
-              <UiIcon name="folder" size={14} />{ru ? ({ home: "Домой", desktop: "Рабочий стол", downloads: "Загрузки", disk: place.label })[place.kind] : place.label}
-            </button>)}
+          <div className="file-browser-card__sidebar-label">
+            {scoped ? (ru ? "Папки хоста" : "Host folders") : (ru ? "Места" : "Places")}
+          </div>
+          <nav className="file-browser-card__places" aria-label={scoped ? (ru ? "Папки хоста" : "Host folders") : (ru ? "Папки и диски" : "Places and drives")}>
+            {places.map(place => {
+              const activePlace = Boolean(currentPath)
+                && (normalizeSlashPath(currentPath) === normalizeSlashPath(place.path)
+                  || (scoped && isInsideFolder(place.path, currentPath)));
+              const label = scoped
+                ? place.label
+                : ru
+                  ? ({ home: "Домой", desktop: "Рабочий стол", downloads: "Загрузки", disk: place.label })[place.kind]
+                  : place.label;
+              return (
+                <button
+                  type="button"
+                  key={place.path}
+                  title={place.path}
+                  aria-current={activePlace ? "location" : undefined}
+                  onClick={() => navigateSafe(place.path)}
+                >
+                  <UiIcon name="folder" size={14} />
+                  <span>{label}</span>
+                </button>
+              );
+            })}
+            {scoped && places.length === 0 && (
+              <p className="file-browser-card__places-empty">
+                {ru ? "Хост не открыл ни одной папки" : "No host folders shared"}
+              </p>
+            )}
           </nav>
-          {sessionOptions.length > 0 && <div className="file-browser-card__session-options">{sessionOptions.map(option => <button type="button" key={option.sessionId} title={option.label} onClick={() => onRegisterSession(option.sessionId)}>{option.label}</button>)}</div>}
         </aside>
+
         <aside className="file-browser-card__tree">
           <div className="file-browser-card__tree-toolbar">
             <span className="file-browser-card__tree-search">
@@ -405,7 +548,6 @@ export function FileBrowserCard({
                     onOpenFile(relativePath);
                     onQuickOpen("");
                   }}
-
                 >
                   {relativePath}
                 </button>
@@ -416,7 +558,13 @@ export function FileBrowserCard({
           {rootUnavailable ? (
             <TreeNotice icon="error" title={t(locale, "filesRootUnavailable")} detail={t(locale, "filesRootUnavailableHint")} />
           ) : root === null ? (
-            <TreeNotice icon="folder" title={t(locale, "filesSelectRoot")} detail={t(locale, "filesSelectRootHint")} />
+            <TreeNotice
+              icon="folder"
+              title={t(locale, "filesSelectRoot")}
+              detail={scoped
+                ? (ru ? "Выберите одну из папок хоста слева." : "Select one of the host folders on the left.")
+                : t(locale, "filesSelectRootHint")}
+            />
           ) : rows.length === 0 && !loading ? (
             <TreeNotice icon="folder" title={t(locale, "filesEmptyDirectory")} />
           ) : (
@@ -438,9 +586,14 @@ export function FileBrowserCard({
                   onDoubleClick={() => { if (!row.isDirectory) onPlaceFile?.(row.entry.relativePath); }}
                   onContextMenu={event => {
                     if (row.isDirectory || !onPlaceFile) return;
-                    event.preventDefault(); event.stopPropagation();
+                    event.preventDefault();
+                    event.stopPropagation();
                     const rect = event.currentTarget.closest("article")!.getBoundingClientRect();
-                    setFileMenu({ path: row.entry.relativePath, x: Math.max(0, Math.min(size.width - 220, (event.clientX - rect.left) / zoom)), y: Math.max(0, Math.min(size.height - 80, (event.clientY - rect.top) / zoom)) });
+                    setFileMenu({
+                      path: row.entry.relativePath,
+                      x: Math.max(0, Math.min(size.width - 220, (event.clientX - rect.left) / zoom)),
+                      y: Math.max(0, Math.min(size.height - 80, (event.clientY - rect.top) / zoom))
+                    });
                   }}
                 >
                   <span className="file-browser-card__tree-caret" aria-hidden="true">
@@ -455,15 +608,31 @@ export function FileBrowserCard({
         </aside>
 
         <section className="file-browser-card__viewer" aria-label={activeName ?? t(locale, "files")}>
-          {activeName && <div className="file-browser-card__preview-title" title={activeFile ?? undefined}>{activeName}</div>}
+          {activeName && (
+            <div className="file-browser-card__preview-title" title={activeFile ?? undefined}>
+              <UiIcon name="file" size={14} />
+              <span>{activeName}</span>
+            </div>
+          )}
           {renderViewer()}
         </section>
       </div>
 
-      {fileMenu && <div className="file-browser-card__context" role="menu" style={{ left: fileMenu.x, top: fileMenu.y }} onKeyDown={event => { if (event.key === "Escape") setFileMenu(null); }}>
-        <button type="button" role="menuitem" autoFocus onClick={() => { onPlaceFile?.(fileMenu.path); setFileMenu(null); }}>{ru ? "Открыть на холсте" : "Open on canvas"}</button>
-        <button type="button" role="menuitem" onClick={() => setFileMenu(null)}>{ru ? "Отмена" : "Cancel"}</button>
-      </div>}
+      {fileMenu && (
+        <div
+          className="file-browser-card__context"
+          role="menu"
+          style={{ left: fileMenu.x, top: fileMenu.y }}
+          onKeyDown={event => { if (event.key === "Escape") setFileMenu(null); }}
+        >
+          <button type="button" role="menuitem" autoFocus onClick={() => { onPlaceFile?.(fileMenu.path); setFileMenu(null); }}>
+            {ru ? "Открыть на холсте" : "Open on canvas"}
+          </button>
+          <button type="button" role="menuitem" onClick={() => setFileMenu(null)}>
+            {ru ? "Отмена" : "Cancel"}
+          </button>
+        </div>
+      )}
 
       <button
         className="file-browser-card__summary"
@@ -472,7 +641,7 @@ export function FileBrowserCard({
         tabIndex={-1}
       >
         <span className="file-browser-card__summary-content">
-          <UiIcon name="folder" size={34} />
+          <UiIcon name="folder-open" size={34} />
           <strong>{treeTitle}</strong>
           <small>{headerDetail}</small>
         </span>
@@ -506,52 +675,64 @@ export function FileBrowserCard({
     if (root === null) {
       return (
         <div className="file-browser-card__root-select" data-file-action="true">
-          <UiIcon name="folder" size={34} />
+          <UiIcon name="folder-open" size={34} />
           <strong>{t(locale, "filesSelectRoot")}</strong>
-          <p>{t(locale, "filesSelectRootHint")}</p>
-          <button type="button" onClick={onChooseFolder}>
-            <UiIcon name="folder" size={15} />{t(locale, "filesChooseFolder")}
-          </button>
-          {sessionOptions.length > 0 && (
-            <>
-              <small>{t(locale, "filesSessionRoot")}</small>
-              <div className="file-browser-card__session-options">
-                {sessionOptions.map((option) => (
-                  <button
-                    key={option.sessionId}
-                    type="button"
-                    title={option.label}
-                    onClick={() => onRegisterSession(option.sessionId)}
-                  >
-                    {option.label}
+          <p>
+            {scoped
+              ? (ru ? "В режиме Duo доступны только папки, выбранные хостом." : "In Duo mode, only folders shared by the host are accessible.")
+              : t(locale, "filesSelectRootHint")}
+          </p>
+          {scoped ? (
+            places.length > 0 ? (
+              <div className="file-browser-card__shared-picks">
+                {places.map((place) => (
+                  <button key={place.path} type="button" title={place.path} onClick={() => navigateSafe(place.path)}>
+                    <UiIcon name="folder" size={15} />
+                    <span>{place.label}</span>
                   </button>
                 ))}
               </div>
-            </>
+            ) : null
+          ) : (
+            <button type="button" onClick={onChooseFolder}>
+              <UiIcon name="folder" size={15} />{t(locale, "filesChooseFolder")}
+            </button>
           )}
         </div>
       );
     }
-    if (error !== null) {
-      return <ViewerState icon="error" title={t(locale, "filesError")} detail={error} />;
+    if (effectiveError !== null) {
+      return <ViewerState icon="error" title={t(locale, "filesError")} detail={effectiveError} />;
     }
     if (activeFile === null) {
       return <ViewerState icon="folder" title={t(locale, "filesNoFile")} detail={t(locale, "filesNoFileHint")} />;
     }
     if (viewer === null) {
-      // The active file has no read bound to it yet: show loading instead of the
-      // previous file's content.
       return <ViewerState icon="working" title={t(locale, "filesLoading")} />;
     }
     switch (viewer.kind) {
-      case "media": return <div className="file-browser-card__media" data-file-action="true">
-        {mediaError ? <p role="alert">{ru ? "Не удалось воспроизвести файл. Проверьте доступ к файлу. Поддерживаются H.264 MP4, WebM и MP3." : "Cannot play this file. Check file access and codec support (H.264 MP4, WebM, MP3)."}</p>
-          : viewer.mediaType.startsWith("video/")
-            ? <video key={viewer.url} src={viewer.url} controls playsInline preload="metadata" onError={() => setMediaError(true)} />
-            : <audio key={viewer.url} src={viewer.url} controls preload="metadata" onError={() => setMediaError(true)} />}
-        <small>{viewer.mediaType} · {viewer.sizeLabel}</small>
-        {onPlaceFile && <button type="button" onClick={() => onPlaceFile(activeFile!)}>{ru ? "Открыть на холсте" : "Open on canvas"}</button>}
-      </div>;
+      case "media":
+        return (
+          <div className="file-browser-card__media" data-file-action="true">
+            {mediaError ? (
+              <p role="alert">
+                {ru
+                  ? "Не удалось воспроизвести файл. Проверьте доступ к файлу. Поддерживаются H.264 MP4, WebM и MP3."
+                  : "Cannot play this file. Check file access and codec support (H.264 MP4, WebM, MP3)."}
+              </p>
+            ) : viewer.mediaType.startsWith("video/") ? (
+              <video key={viewer.url} src={viewer.url} controls playsInline preload="metadata" onError={() => setMediaError(true)} />
+            ) : (
+              <audio key={viewer.url} src={viewer.url} controls preload="metadata" onError={() => setMediaError(true)} />
+            )}
+            <small>{viewer.mediaType} · {viewer.sizeLabel}</small>
+            {onPlaceFile && (
+              <button type="button" onClick={() => onPlaceFile(activeFile)}>
+                {ru ? "Открыть на холсте" : "Open on canvas"}
+              </button>
+            )}
+          </div>
+        );
       case "text":
         return (
           <>
@@ -656,8 +837,8 @@ function basename(relativePath: string): string {
 function constrainFileBrowserResize(bounds: SessionBounds, direction: ResizeDirection): SessionBounds {
   const right = bounds.position.x + bounds.size.width;
   const bottom = bounds.position.y + bounds.size.height;
-  const width = clamp(bounds.size.width, 460, 1_600);
-  const height = clamp(bounds.size.height, 340, 1_200);
+  const width = clamp(bounds.size.width, 480, 1_600);
+  const height = clamp(bounds.size.height, 360, 1_200);
   return {
     position: {
       x: direction.includes("w") ? right - width : bounds.position.x,

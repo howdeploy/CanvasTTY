@@ -83,6 +83,7 @@ export type MinimapInteractionMode = "click" | "drag";
 export type BrowserViewportSurface = "native" | "placeholder" | "hidden";
 export type FocusActivation = "off" | "single" | "double";
 export type TerminalLinkOpenMode = "canvas" | "external" | "ask";
+export type TerminalEngineId = "ghostty" | "xterm";
 export type ShortcutAction = keyof ShortcutBindings;
 export type KeyboardPreset = "macos" | "windows" | "linux" | "custom";
 export type RadialLauncherActionId = "note" | "browser" | "settings";
@@ -566,6 +567,7 @@ export interface AppSettings {
   appSkin: AppSkinId;
   snapToGrid: boolean;
   copyOnSelect: boolean;
+  terminalEngine: TerminalEngineId;
   terminalLinkOpenMode: TerminalLinkOpenMode;
   invertTerminalWheel: boolean;
   invertCanvasWheel: boolean;
@@ -641,6 +643,8 @@ export interface AppSettings {
   defaultLaunchProfile: DefaultLaunchProfile;
   /** Optional per-agent overrides for the common launch mode. */
   defaultLaunchProfiles: Partial<Record<AgentProviderId, DefaultLaunchProfile>>;
+  /** Optional per-agent executable/script/launcher path overrides (e.g. proxy wrappers). */
+  providerCliOverrides: Partial<Record<AgentProviderId, string>>;
 }
 
 export type AgentIsolationSetting = "on" | "off";

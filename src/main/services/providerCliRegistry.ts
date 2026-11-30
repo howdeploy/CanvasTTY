@@ -94,6 +94,7 @@ export interface ProviderCliRegistry {
   get(provider: AgentProviderId): ProviderCliResolution;
   snapshot(): Readonly<Record<AgentProviderId, ProviderCliResolution>>;
   refresh(): Readonly<Record<AgentProviderId, ProviderCliResolution>>;
+  setOverrides(overrides: Partial<Record<AgentProviderId, string>>): Readonly<Record<AgentProviderId, ProviderCliResolution>>;
 }
 
 export function providerCliAvailability(registry: ProviderCliRegistry): AgentCliAvailability {
@@ -128,6 +129,7 @@ export function createProviderCliRegistry(options: ProviderCliRegistryOptions = 
   const platformDirectories = defaultPlatformDirectories(platform, options.platformRoot);
   const sharedDirectories = sharedUserDirectories(platform, environment, homeDirectory);
   const definitions = normalizeProviderCliDefinitions(options.definitions);
+  let userOverrides: Partial<Record<AgentProviderId, string>> = {};
   const resolveAll = (): Readonly<Record<AgentProviderId, ProviderCliResolution>> => {
     // Every provider checks every search directory for its commands: about 500
     // candidate paths on a normal PATH, most of them in directories that do not
@@ -154,6 +156,7 @@ export function createProviderCliRegistry(options: ProviderCliRegistryOptions = 
       platform
     );
     const childPath = childDirectories.join(platform === "win32" ? ";" : ":");
+    const mergedOverrides = { ...userOverrides, ...options.overrides };
     const resolutions = Object.fromEntries(definitions.map((definition) => {
       const providerDirectories = uniquePaths([
         ...inputDirectories,
@@ -166,7 +169,14 @@ export function createProviderCliRegistry(options: ProviderCliRegistryOptions = 
         commands: definition.commands,
         platform,
         environment,
-        override: normalizeOverride(options.overrides?.[definition.id], platform, startupDirectory),
+        override: normalizeOverride(
+          mergedOverrides[definition.id],
+          platform,
+          startupDirectory,
+          homeDirectory,
+          providerDirectories,
+          inspectCandidate
+        ),
         directories: providerDirectories,
         pathKey,
         childPath,
@@ -185,6 +195,11 @@ export function createProviderCliRegistry(options: ProviderCliRegistryOptions = 
       return resolutions;
     },
     refresh(): Readonly<Record<AgentProviderId, ProviderCliResolution>> {
+      resolutions = resolveAll();
+      return resolutions;
+    },
+    setOverrides(overrides: Partial<Record<AgentProviderId, string>>): Readonly<Record<AgentProviderId, ProviderCliResolution>> {
+      userOverrides = { ...overrides };
       resolutions = resolveAll();
       return resolutions;
     }
@@ -436,11 +451,26 @@ function pathEntries(value: string | undefined, platform: NodeJS.Platform, start
 function normalizeOverride(
   override: string | undefined,
   platform: NodeJS.Platform,
-  startupDirectory: string
+  startupDirectory: string,
+  homeDirectory: string,
+  directories: readonly string[],
+  inspectCandidate: (path: string, platform: NodeJS.Platform) => ProviderCliRejectionReason | null
 ): string | undefined {
-  if (!override) return undefined;
+  const trimmed = override?.trim();
+  if (!trimmed) return undefined;
   const path = platform === "win32" ? win32 : posix;
-  return path.isAbsolute(override) ? path.normalize(override) : path.resolve(startupDirectory, override);
+  const expanded = trimmed === "~"
+    ? homeDirectory
+    : (trimmed.startsWith("~/") || (platform === "win32" && trimmed.startsWith("~\\")))
+      ? path.join(homeDirectory, trimmed.slice(2))
+      : trimmed;
+  if (path.isAbsolute(expanded)) return path.normalize(expanded);
+  if (!expanded.includes("/") && !expanded.includes("\\")) {
+    for (const candidate of providerCandidates([expanded], [...directories], platform, false)) {
+      if (inspectCandidate(candidate, platform) === null) return candidate;
+    }
+  }
+  return path.resolve(startupDirectory, expanded);
 }
 
 function childPathWithExecutable(childPath: string, executable: string, platform: NodeJS.Platform): string {

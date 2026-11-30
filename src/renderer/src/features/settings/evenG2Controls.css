@@ -537,3 +537,40 @@
 .g2-speech-setup progress { width: 100%; }
 
 .g2-pair-code { font-size: clamp(32px, 4vw, 48px); line-height: 1.4; user-select: all; letter-spacing: .16em; font-variant-numeric: tabular-nums; }
+
+.g2-controls--embedded {
+  padding-top: 1.25em;
+}
+.g2-controls--overview .g2-settings__entry--multi {
+  max-width: none;
+  justify-content: flex-end;
+}
+.g2-section-label {
+  margin: .55em 0 -.2em;
+  padding: 0 .2em;
+  font: 600 10px/1.3 var(--font-mono);
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: var(--text-muted-on-dark);
+}
+.g2-section-label:first-child {
+  margin-top: 0;
+}
+.g2-settings__notice {
+  grid-column: 1 / -1;
+  margin: 0 .9em .9em;
+  padding: .7em .85em;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--primary) 28%, transparent);
+  background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text);
+}
+.g2-settings[data-setting-label]:focus {
+  outline: none;
+}
+.g2-settings[data-setting-highlight] {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 1px var(--primary);
+}

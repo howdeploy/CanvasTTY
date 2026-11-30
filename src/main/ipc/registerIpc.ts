@@ -337,12 +337,15 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     throw Error('Unsupported Canvas resource.');
   },next=>getMainWindow()?.webContents.send(IPC.settingsChanged,next),async(channel,args,allowed)=>browser.duoDocumentResource(channel,args,allowed),transfers);
   setDuoStorageReceiver((id,key,value)=>document.storageChanged(id,key,value));
-  const duo = new CanvasDuoService(terminals,{onDiagnostic:duoDiagnostic,cwd:app.getPath('home'),surface:new DuoCanvasSurface(getMainWindow,browser),document,
+  const duo = new CanvasDuoService(terminals,{onDiagnostic:duoDiagnostic,cwd:settings.get().lastDirectory || app.getPath('home'),surface:new DuoCanvasSurface(getMainWindow,browser),document,
+    availableProviders: () => settings.get().homeLauncherProviders,
     files:{
-      canOpen:async(id,reference)=>{const session=terminals.getMetadata(id);return session?canOpenTerminalFile(reference,session.cwd):false;},
+      canOpen:async(id,reference)=>{const session=terminals.getMetadata(id);if(!session||!await canOpenTerminalFile(reference,session.cwd))return false;const resolved=await resolveTerminalFilePath(reference,session.cwd).catch(()=>null);return Boolean(resolved&&document.isPathAllowed(resolved));},
       open:async(id,reference,authorized)=>{
         const session=terminals.getMetadata(id);if(!session)throw Error('Terminal session does not exist.');
-        const path=await resolveTerminalFilePath(reference,session.cwd), folderPath=dirname(path), current=settings.get();
+        const path=await resolveTerminalFilePath(reference,session.cwd);
+        if(!document.isPathAllowed(path))throw Error('This file is outside the host\'s shared folders.');
+        const folderPath=dirname(path), current=settings.get();
         const card={id:randomUUID(),root:{rootType:'folder' as const,folderPath},label:basename(folderPath),folderPath,activeFile:basename(path),expandedFolders:[],position:{x:session.position.x+60,y:session.position.y+60},size:{width:780,height:520}};
         await document.edit(duoSettingsOps(pickDuoSettings(current),{fileCards:[...current.fileCards,card]}),authorized);
       }
@@ -469,7 +472,11 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   });
   ipcMain.handle(IPC.settingsUpdate, async (event, patch: Partial<AppSettings>) => {
     assertMainRenderer(event, getMainWindow);
-    const next = await settings.update(patch);
+    let next = await settings.update(patch);
+    if (patch && "providerCliOverrides" in patch) {
+      const refreshed = await recheckProviderClis();
+      next = refreshed.settings;
+    }
     agentChatHistory.settingsChanged();
     await applyBrowserSettings(next);
     return next;
@@ -612,7 +619,12 @@ export function registerIpc(ipcMain: IpcRegistrar, {
 
   ipcMain.handle(IPC.limitsGet, (event) => {
     assertMainRenderer(event, getMainWindow);
-    return limits.get();
+    const currentSettings = settings.get();
+    const widgetEnabled = currentSettings.homeLayout.some((placement) => placement.widgetId === "core.limits");
+    if (!widgetEnabled || currentSettings.homeLimitProviders.length === 0) {
+      return { fetchedAt: Date.now(), providers: [] };
+    }
+    return limits.getProviders(currentSettings.homeLimitProviders);
   });
 
   ipcMain.handle(IPC.pluginsSearch, (event, query: string) => {

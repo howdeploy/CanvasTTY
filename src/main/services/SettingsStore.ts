@@ -43,6 +43,7 @@ import type {
   SessionRestoreMode,
   SessionRowColorMode,
   ShortcutBindings,
+  TerminalEngineId,
   TerminalLinkOpenMode,
   StickyNote,
   TerminalBorderSkinId,
@@ -113,6 +114,7 @@ const EDGE_PAN_SPEEDS = new Set<EdgePanSpeed>(["slow", "normal", "fast"]);
 const ZOOM_SENSITIVITIES = new Set<ZoomSensitivity>(["slow", "normal", "fast"]);
 const FOCUS_ACTIVATIONS = new Set<FocusActivation>(["off", "single", "double"]);
 const TERMINAL_LINK_OPEN_MODES = new Set<TerminalLinkOpenMode>(["canvas", "external", "ask"]);
+const TERMINAL_ENGINES = new Set<TerminalEngineId>(["ghostty", "xterm"]);
 const CANVAS_WHEEL_CAPTURE_MODES = new Set<CanvasWheelCaptureMode>(["off", "always", "key"]);
 const CANVAS_OVERLAY_PLACEMENTS = new Set<CanvasOverlayPlacement>([
   "top-left",
@@ -217,7 +219,9 @@ export class SettingsStore {
         || !("agentChatHistorySearchSessions" in source)
         || !("agentControlEnabled" in source)
         || !("defaultLaunchProfiles" in source)
+        || !("providerCliOverrides" in source)
         || !("sessionRestoreMode" in source)
+        || !("terminalEngine" in source)
         || !("terminalLinkOpenMode" in source)
         || !("persistCanvasRegions" in source)
         || !("persistStickyNotes" in source)
@@ -479,6 +483,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     appSkin: "classic",
     snapToGrid: true,
     copyOnSelect: false,
+    terminalEngine: "ghostty",
     terminalLinkOpenMode: "ask",
     invertTerminalWheel: false,
     invertCanvasWheel: false,
@@ -529,7 +534,8 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     orchestrationMaxDepth: DEFAULT_ORCHESTRATION_MAX_DEPTH,
     orchestrationMaxSubagents: DEFAULT_ORCHESTRATION_MAX_SUBAGENTS,
     defaultLaunchProfile: "auto",
-    defaultLaunchProfiles: {}
+    defaultLaunchProfiles: {},
+    providerCliOverrides: {}
   };
 }
 
@@ -661,6 +667,10 @@ export function normalizeSettings(
     source.defaultLaunchProfiles,
     fallback.defaultLaunchProfiles ?? {}
   );
+  const providerCliOverrides = normalizeProviderCliOverrides(
+    source.providerCliOverrides,
+    fallback.providerCliOverrides ?? {}
+  );
   const palette = PALETTES.has(source.palette as PaletteId) ? source.palette as PaletteId : fallback.palette;
   const canvasColorCandidate = (source as Record<string, unknown>).canvasColor;
   const canvasColor = canvasColorCandidate === undefined || canvasColorCandidate === "palette"
@@ -791,6 +801,9 @@ export function normalizeSettings(
       : fallback.appSkin,
     snapToGrid: typeof source.snapToGrid === "boolean" ? source.snapToGrid : fallback.snapToGrid,
     copyOnSelect: typeof source.copyOnSelect === "boolean" ? source.copyOnSelect : fallback.copyOnSelect,
+    terminalEngine: TERMINAL_ENGINES.has(source.terminalEngine as TerminalEngineId)
+      ? source.terminalEngine as TerminalEngineId
+      : fallback.terminalEngine,
     terminalLinkOpenMode: TERMINAL_LINK_OPEN_MODES.has(source.terminalLinkOpenMode as TerminalLinkOpenMode)
       ? source.terminalLinkOpenMode as TerminalLinkOpenMode
       : fallback.terminalLinkOpenMode,
@@ -909,8 +922,29 @@ export function normalizeSettings(
     defaultLaunchProfile: isDefaultLaunchProfile(source.defaultLaunchProfile)
       ? source.defaultLaunchProfile
       : isDefaultLaunchProfile(fallback.defaultLaunchProfile) ? fallback.defaultLaunchProfile : "auto",
-    defaultLaunchProfiles
+    defaultLaunchProfiles,
+    providerCliOverrides
   };
+}
+
+function normalizeProviderCliOverrides(
+  candidate: unknown,
+  fallback: Partial<Record<AgentProviderId, string>>
+): Partial<Record<AgentProviderId, string>> {
+  if (candidate === undefined) return { ...fallback };
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return {};
+
+  const source = candidate as Record<string, unknown>;
+  const result: Partial<Record<AgentProviderId, string>> = {};
+  for (const provider of AGENT_PROVIDERS) {
+    const raw = source[provider];
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && trimmed.length <= 1024) {
+      result[provider] = trimmed;
+    }
+  }
+  return result;
 }
 
 function normalizeDefaultLaunchProfiles(

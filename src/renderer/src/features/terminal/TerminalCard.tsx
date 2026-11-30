@@ -13,6 +13,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { drawTerminalWebglSnapshot } from "./terminalWebglFrames";
 import { cacheTerminalRenderers } from "./terminalRendererCache";
+import { GhosttyTerminalSurface } from "./ghostty/GhosttyTerminalSurface";
 import { Terminal } from "@xterm/xterm";
 import {
   INITIAL_TERMINAL_COLS,
@@ -30,7 +31,8 @@ import type {
   Size,
   PixelSkinPreferredDetail,
   ShortcutBindings,
-  TerminalBorderSkinId
+  TerminalBorderSkinId,
+  TerminalEngineId
 } from "../../../../shared/contracts";
 import { usePluginCardDecorations } from "../plugins/cardDecorations";
 import { ProviderIcon } from "../../components/ProviderIcon";
@@ -119,6 +121,7 @@ interface TerminalCardProps {
   focusActivation: FocusActivation;
   invertTerminalWheel: boolean;
   copyOnSelect: boolean;
+  terminalEngine?: TerminalEngineId;
   captureCanvasWheelOverWidgets: boolean;
   focused: boolean;
   focusChangeSource: "explicit" | "hover";
@@ -219,6 +222,7 @@ function TerminalCardView({
   focusActivation,
   invertTerminalWheel,
   copyOnSelect,
+  terminalEngine = "ghostty",
   captureCanvasWheelOverWidgets,
   focused,
   focusChangeSource,
@@ -250,6 +254,7 @@ function TerminalCardView({
   const terminalHost = useRef<HTMLDivElement>(null);
   const backgroundOutputActivity = useRef<(() => void) | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
+  const ghosttySurfaceRef = useRef<GhosttyTerminalSurface | null>(null);
   const terminalWriterRef = useRef<((data: string) => void) | null>(null);
   const shortcutsRef = useRef(shortcuts);
   shortcutsRef.current = shortcuts;
@@ -466,6 +471,8 @@ function TerminalCardView({
     setRestarting(true);
     try {
       await onRestart(session.id, resume);
+      const ghostty = ghosttySurfaceRef.current;
+      if (ghostty) terminalRuntime.resize(session.id, ghostty.cols, ghostty.rows);
       const terminal = terminalRef.current;
       if (terminal) terminalRuntime.resize(session.id, terminal.cols, terminal.rows);
     } finally {
@@ -496,6 +503,319 @@ function TerminalCardView({
     const resolveMonoFont = (): string =>
       getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
       || '"JetBrains Mono", "Cascadia Code", monospace';
+
+    if (terminalEngine === "ghostty") {
+      setOscTitle(null);
+      let lastReportedGrid = "";
+      const reportGrid = (cols: number, rows: number): void => {
+        const grid = `${cols}x${rows}`;
+        if (grid === lastReportedGrid) return;
+        lastReportedGrid = grid;
+        terminalRuntime.resize(session.id, cols, rows);
+      };
+
+      const pinnedInput = document.createElement("div");
+      pinnedInput.className = "terminal-card__pinned-input";
+      pinnedInput.hidden = true;
+      pinnedInput.setAttribute("aria-hidden", "true");
+      host.append(pinnedInput);
+
+      let pinnedRows = 0;
+      let pinnedFitFrame: number | null = null;
+      let onScreen = true;
+      let pinnedLayoutChanged = true;
+      let maxPinnedRows = 1;
+      let renderedPinnedInput: (PinnedTerminalInput & { cols: number }) | null = null;
+      let ghosttySurface: GhosttyTerminalSurface | null = null;
+
+      const renderPinnedInput = (): void => {
+        const surface = ghosttySurface;
+        if (!surface) return;
+        const completePinned = pinnedTerminalInput(surface.getBufferLike(), surface.rows + pinnedRows);
+        const previous = renderedPinnedInput;
+        if (!completePinned && previous === null) return;
+        const layoutChanged = pinnedLayoutChanged || previous === null;
+        if (completePinned && layoutChanged) maxPinnedRows = Math.max(1, Math.floor(host.clientHeight / (14 * 1.2) / 2));
+        const pinned = completePinned ? limitPinnedTerminalInput(completePinned, maxPinnedRows) : null;
+        const nextRows = pinned?.rows.length ?? 0;
+        const changed = pinned && (!previous || previous.cols !== surface.cols
+          || previous.cursorRow !== pinned.cursorRow || previous.cursorColumn !== pinned.cursorColumn
+          || previous.rows.length !== pinned.rows.length
+          || pinned.rows.some((text, index) => text !== previous.rows[index]));
+        if (pinned && !changed && !layoutChanged) return;
+        const width = pinned && layoutChanged ? host.clientWidth : 0;
+        pinnedLayoutChanged = false;
+        if ((pinned !== null) !== (previous !== null)) {
+          pinnedInput.hidden = pinned === null;
+          host.classList.toggle("terminal-card__surface--pinned-input", pinned !== null);
+        }
+        if (pinned) {
+          if (nextRows !== pinnedRows) {
+            host.style.setProperty("--pinned-input-height", `calc(${nextRows} * 1.2em)`);
+            pinnedInput.style.setProperty("--pinned-row-count", String(nextRows));
+          }
+          if (layoutChanged) {
+            pinnedInput.style.left = "0px";
+            pinnedInput.style.width = `${width}px`;
+          }
+          if (previous?.cols !== surface.cols) pinnedInput.style.setProperty("--pinned-terminal-columns", String(surface.cols));
+          if (changed) {
+            pinnedInput.replaceChildren(...pinned.rows.map((text, rowIndex) => {
+              const row = document.createElement("div");
+              row.className = "terminal-card__pinned-input-row";
+              for (const part of text.match(/\s+|\S+/gu) ?? []) {
+                if (/^\s+$/u.test(part)) row.append(document.createTextNode(part));
+                else {
+                  const word = document.createElement("span");
+                  word.textContent = part;
+                  row.append(word);
+                }
+              }
+              if (rowIndex === pinned.cursorRow) {
+                const cursorColumn = Math.min(pinned.cursorColumn, Math.max(0, surface.cols - 1));
+                row.classList.add("terminal-card__pinned-input-row--cursor");
+                row.dataset.cursorColumn = String(cursorColumn);
+                row.style.setProperty("--pinned-cursor-column", String(cursorColumn));
+              }
+              return row;
+            }));
+            renderedPinnedInput = { ...pinned, cols: surface.cols };
+          }
+        } else {
+          host.style.removeProperty("--pinned-input-height");
+          if (renderedPinnedInput !== null) {
+            pinnedInput.replaceChildren();
+            renderedPinnedInput = null;
+          }
+          pinnedInput.style.removeProperty("--pinned-terminal-columns");
+          pinnedInput.style.removeProperty("--pinned-row-count");
+        }
+        if (nextRows !== pinnedRows) {
+          pinnedRows = nextRows;
+          if (pinnedFitFrame === null) pinnedFitFrame = requestAnimationFrame(() => {
+            pinnedFitFrame = null;
+            if (surfaceIsLive(lifecycleRef.current)) fitRef.current?.();
+          });
+        }
+      };
+
+      const pinnedRefresh = createPinnedInputRefresh({
+        isLive: () => surfaceIsLive(lifecycleRef.current) && onScreen && !document.hidden,
+        refresh: renderPinnedInput,
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (frame) => cancelAnimationFrame(frame)
+      });
+      const updatePinnedInput = pinnedRefresh.schedule;
+      const invalidatePinnedLayout = (): void => {
+        pinnedLayoutChanged = true;
+        updatePinnedInput();
+      };
+      const pinnedVisibility = new IntersectionObserver(([entry]) => {
+        onScreen = entry.isIntersecting;
+        if (onScreen) invalidatePinnedLayout();
+      });
+      pinnedVisibility.observe(host);
+      document.addEventListener("visibilitychange", invalidatePinnedLayout);
+      pinnedInputRefreshRef.current = invalidatePinnedLayout;
+
+      ghosttySurface = new GhosttyTerminalSurface({
+        host,
+        initialCols: INITIAL_TERMINAL_COLS,
+        initialRows: INITIAL_TERMINAL_ROWS,
+        fontFamily: resolveMonoFont(),
+        fontSize: 14,
+        lineHeight: 1.2,
+        scrollbackLines: 5_000,
+        theme: terminalTheme(palette, pixelSkinTheme, hasAsciiBackground),
+        asciiReadable: hasAsciiBackground && backgroundReadability,
+        readabilityStrength: backgroundReadabilityStrength / 100,
+        isMacOS: window.canvasTTY.window.isMacOS,
+        getCopyOnSelect: () => copyOnSelectRef.current,
+        getInvertWheel: () => invertTerminalWheelRef.current,
+        getCaptureCanvasWheel: () => captureCanvasWheelRef.current,
+        getSuppressFocusReport: () => suppressFocusReport.current,
+        onData: (data, isReply = false) => {
+          if (suppressFocusReport.current && (data === TERMINAL_FOCUS_IN || data === TERMINAL_FOCUS_OUT)) return;
+          const text = data.startsWith("\u001b[200~")
+            ? data.slice(6).replace(/\u001b\[201~$/, "") : data;
+          if (!isReply && !text.startsWith("\u001b") && /[^\u0000-\u001f\u007f]/.test(text)) {
+            window.dispatchEvent(new CustomEvent("canvastty:terminal-input", { detail: { sessionId: session.id } }));
+          }
+          terminalRuntime.input(session.id, data, isReply);
+        },
+        onResize: (cols, rows) => {
+          reportGrid(cols, rows);
+          invalidatePinnedLayout();
+        },
+        onTitleChange: (title) => setOscTitle(title),
+        onOpenUrl: (uri) => onOpenUrlRef.current(uri),
+        onOpenFile: openFile,
+        canOpenFile: (reference) => terminalRuntime.canOpenFile(session.id, reference),
+        onSearchResults: (results) => setSearchMatches(results),
+        onViewportOrCursorChange: updatePinnedInput,
+        customKeyEventHandler: (event) => {
+          const surface = ghosttySurface;
+          if (!surface || event.isComposing) return true;
+          const editor = nativeEditorRef.current;
+          const editorAction = editor && (
+            [editor.submit, editor.submitAlternate, editor.submitSuper].some((binding) => matchesShortcut(event, binding)) ? "submit"
+              : matchesShortcut(event, editor.newline) ? "newline"
+                : matchesShortcut(event, editor.selectAll) ? "selectAll" : null
+          );
+          if (editor && editorAction && event.type === "keydown" && !event.isComposing) {
+            const sequence = (editorAction === "submit" ? editor.submitSequence
+              : editorAction === "newline" ? editor.newlineSequence : undefined) ?? codexShortcutSequence(event);
+            if (sequence !== null) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (matchesShortcut(event, editor.selectAll)) surface.clearSelection();
+              terminalRuntime.input(session.id, sequence);
+              return false;
+            }
+          }
+          const selectCodexDraft = nativeEditorRef.current?.selectAll ? false
+            : shouldSelectCodexDraft(event, window.canvasTTY.window.isMacOS, session.provider);
+          if (selectCodexDraft) {
+            event.preventDefault();
+            event.stopPropagation();
+            surface.clearSelection();
+            terminalRuntime.input(session.id, CODEX_SELECT_ALL_SEQUENCE);
+            return false;
+          }
+          if (matchesShortcut(event, shortcutsRef.current.toggleDetail)
+            && terminalHost.current?.closest(".terminal-card")?.getAttribute("data-pixel-skin") === "true") {
+            return false;
+          }
+          if (shouldSearchTerminalOutput(event, shortcutsRef.current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (searchOpenRef.current) {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            } else {
+              setSearchOpen(true);
+            }
+            return false;
+          }
+          if (shouldRestartExitedTerminal(event, sessionExited.current, shortcutsRef.current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            void restartAction.current();
+            return false;
+          }
+          if (!nativeEditorRef.current && shouldSendTerminalLineBreak(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            terminalRuntime.input(session.id, SHIFT_ENTER_SEQUENCE);
+            return false;
+          }
+          const pageDirection = shouldScrollTerminalPage(event, shortcutsRef.current);
+          if (pageDirection !== 0 && surface.getBufferLike().type === "normal") {
+            event.preventDefault();
+            event.stopPropagation();
+            surface.scrollPages(pageDirection);
+            return false;
+          }
+          if (shouldCopyTerminalSelection(event, surface.hasSelection() || session.provider === "codex", shortcutsRef.current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (surface.hasSelection()) window.canvasTTY.clipboard.writeText(surface.getSelection());
+            else if (session.provider === "codex") terminalRuntime.input(session.id,
+              event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.code === "KeyC"
+                ? "\u0003" : "\u001b[99;9u");
+            return false;
+          }
+          const windowsCodexImagePaste = window.canvasTTY.window.platform === "win32"
+            && session.provider === "codex" && event.type === "keydown" && !event.isComposing
+            && matchesShortcut(event, "Ctrl+V");
+          const clipboardPaste = shouldPasteTerminalClipboard(event, shortcutsRef.current);
+          if (!clipboardPaste && !windowsCodexImagePaste) {
+            const codexEnter = codexEnterSequence(event, session.provider);
+            if (codexEnter !== null) {
+              event.preventDefault();
+              event.stopPropagation();
+              terminalRuntime.input(session.id, codexEnter);
+              return false;
+            }
+            return true;
+          }
+
+          event.preventDefault();
+          event.stopPropagation();
+          const pasteStartedAt = sessionStartedAt.current;
+          const acceptsPaste = () => ghosttySurfaceRef.current === surface && !sessionExited.current
+            && sessionStartedAt.current === pasteStartedAt;
+          if (!acceptsPaste()) return false;
+          void window.canvasTTY.clipboard.hasImage()
+            .then(async (hasImage) => {
+              if (!acceptsPaste()) return;
+              if (hasImage) {
+                terminalRuntime.input(session.id, "\u0016");
+                return;
+              }
+              if (!clipboardPaste) {
+                terminalRuntime.input(session.id, "\u0016");
+                return;
+              }
+              const text = await window.canvasTTY.clipboard.readText();
+              if (text && acceptsPaste()) surface.paste(text);
+            })
+            .catch(() => setActionToast({ tone: "error", message: t(locale, "clipboardReadFailed") }));
+          return false;
+        },
+      });
+
+      ghosttySurfaceRef.current = ghosttySurface;
+      ghosttySurface.setLive(surfaceIsLive(lifecycleRef.current));
+      fitRef.current = () => ghosttySurface?.fit();
+
+      const outputWriter = terminalWriteScheduler().create(
+        (data, parsed) => ghosttySurface?.write(data, parsed),
+        (error) => {
+          console.error("CanvasTTY could not parse terminal output.", error);
+          setActionToast({ tone: "error", message: error instanceof Error ? error.message : String(error) });
+        }
+      );
+      terminalWriterRef.current = outputWriter.write;
+
+      const unsubscribe = attachTerminalOutput(
+        terminalRuntime,
+        session.id,
+        (data, parsed) => {
+          backgroundOutputActivity.current?.();
+          outputWriter.write(data, parsed);
+        },
+        (error) => {
+          console.error("CanvasTTY could not load terminal history.", error);
+          outputWriter.write(`\r\n[CanvasTTY] ${t(locale, "terminalHistoryFailed")}\r\n`);
+        },
+        (missing) => t(locale, "terminalReplayTrimmed").replace("{count}", String(missing))
+      );
+
+      markBootOnce("restoredTerminalInteractive");
+      const fontsReady = document.fonts?.ready.then(() => {
+        if (ghosttySurfaceRef.current === ghosttySurface) ghosttySurface?.refreshMetrics();
+      });
+      void fontsReady;
+
+      return () => {
+        fitRef.current = null;
+        unsubscribe();
+        if (terminalWriterRef.current === outputWriter.write) terminalWriterRef.current = null;
+        outputWriter.dispose();
+        pinnedVisibility.disconnect();
+        document.removeEventListener("visibilitychange", invalidatePinnedLayout);
+        pinnedRefresh.dispose();
+        if (pinnedFitFrame !== null) cancelAnimationFrame(pinnedFitFrame);
+        if (pinnedInputRefreshRef.current === invalidatePinnedLayout) pinnedInputRefreshRef.current = null;
+        host.classList.remove("terminal-card__surface--pinned-input");
+        host.style.removeProperty("--pinned-input-height");
+        pinnedInput.remove();
+        renderedPinnedInput = null;
+        if (ghosttySurfaceRef.current === ghosttySurface) ghosttySurfaceRef.current = null;
+        ghosttySurface?.dispose();
+      };
+    }
 
     const terminal = new Terminal({
       cols: INITIAL_TERMINAL_COLS,
@@ -922,16 +1242,17 @@ function TerminalCardView({
       if (rendererCacheRef.current === rendererCache) rendererCacheRef.current = null;
       terminal.dispose();
     };
-  }, [session.id]);
+  }, [session.id, terminalEngine]);
 
   useEffect(() => {
     const onFontsChanged = (event: Event): void => {
-      const terminal = terminalRef.current;
-      if (!terminal) return;
       const detail = (event as CustomEvent<{ monoFontStack?: string }>).detail;
       const nextFont = detail?.monoFontStack
         || getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
         || '"JetBrains Mono", "Cascadia Code", monospace';
+      ghosttySurfaceRef.current?.setFontFamily(nextFont);
+      const terminal = terminalRef.current;
+      if (!terminal) return;
       if (terminal.options.fontFamily !== nextFont) {
         terminal.options.fontFamily = nextFont;
         terminal.refresh(0, Math.max(0, terminal.rows - 1));
@@ -944,7 +1265,7 @@ function TerminalCardView({
   useEffect(() => {
     const terminal = terminalRef.current;
     const host = terminalHost.current;
-    if (!hasAsciiBackground || !terminal || !host) return;
+    if (terminalEngine === "ghostty" || !hasAsciiBackground || !terminal || !host) return;
     let disposed = false;
     let detach = () => {};
     import("./terminalTextBackdrop").then((module) => {
@@ -953,12 +1274,18 @@ function TerminalCardView({
       }
     });
     return () => { disposed = true; detach(); };
-  }, [session.id, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength, lifecycle]);
+  }, [session.id, terminalEngine, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength, lifecycle]);
 
   useEffect(() => {
+    const nextTheme = terminalTheme(palette, pixelSkinTheme, hasAsciiBackground);
+    ghosttySurfaceRef.current?.setTheme(
+      nextTheme,
+      hasAsciiBackground && backgroundReadability,
+      backgroundReadabilityStrength / 100
+    );
     const terminal = terminalRef.current;
     if (terminal) {
-      terminal.options.theme = terminalTheme(palette, pixelSkinTheme, hasAsciiBackground);
+      terminal.options.theme = nextTheme;
       terminal.refresh(0, terminal.rows - 1);
     }
   }, [palette, pixelSkinTheme, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength]);
@@ -1045,16 +1372,18 @@ function TerminalCardView({
   };
 
   useEffect(() => {
+    if (terminalEngine === "ghostty") return;
     // The pool gives WebGL to on-screen cards in priority order. Above WEBGL_MAX_SCALE the canvas raster
     // would be an upscale, and in summary mode the terminal is not drawn, so those cards stay on DOM.
     // ASCII scenes keep their existing DOM renderer path.
     webglContextPool().update(session.id, { eligible: !hasAsciiBackground && !summaryMode && webglScaleAllowed, focused });
-  }, [session.id, focused, summaryMode, webglScaleAllowed, hasAsciiBackground]);
+  }, [session.id, terminalEngine, focused, summaryMode, webglScaleAllowed, hasAsciiBackground]);
 
   useEffect(() => {
+    if (terminalEngine === "ghostty") return;
     // Moving or resizing the card changes what it covers on screen.
     webglContextPool().viewportChanged();
-  }, [position, size]);
+  }, [terminalEngine, position, size]);
 
   // The card's surface lifecycle: suspended while it draws no terminal (summary thumbnail, HOME editing).
   // Off-screen and minimized cards stay live on purpose: the main process can replay only its scrollback
@@ -1070,11 +1399,21 @@ function TerminalCardView({
   }, [session.id]);
   useEffect(() => {
     deliveryGate.current?.set(lifecycle);
+    const live = surfaceIsLive(lifecycle);
+    const ghostty = ghosttySurfaceRef.current;
+    if (ghostty) {
+      ghostty.setLive(live);
+      if (live) {
+        pinnedInputRefreshRef.current?.();
+        const frame = requestAnimationFrame(() => fitRef.current?.());
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
     // The suspended surface hides xterm's screen so its IntersectionObserver pauses painting;
     // output still advances the parser and scrollback. Keep the host's geometry for fitting.
     const terminal = terminalRef.current;
     if (!terminal) return;
-    const live = surfaceIsLive(lifecycle);
     terminal.options.cursorBlink = live;
     if (live) {
       pinnedInputRefreshRef.current?.();
@@ -1082,23 +1421,27 @@ function TerminalCardView({
       const frame = requestAnimationFrame(() => fitRef.current?.());
       return () => cancelAnimationFrame(frame);
     }
-  }, [session.id, lifecycle]);
+  }, [session.id, terminalEngine, lifecycle]);
 
   useEffect(() => {
     if (!surfaceIsLive(lifecycle)) restoreRendererTransition();
   }, [lifecycle]);
 
   useEffect(() => {
+    const ghostty = ghosttySurfaceRef.current;
     const terminal = terminalRef.current;
-    if (!terminal) return;
+    if (!ghostty && !terminal) return;
     suppressFocusReport.current = focusChangeSource === "hover";
-    if (focused && !renaming && !summaryMode) terminal.focus();
-    else if (!focused) {
-      terminal.blur();
+    if (focused && !renaming && !summaryMode) {
+      ghostty?.focus();
+      terminal?.focus();
+    } else if (!focused) {
+      ghostty?.blur();
+      terminal?.blur();
       renameInput.current?.blur();
     }
     suppressFocusReport.current = false;
-  }, [focusChangeSource, focusRevision, focused, renaming, summaryMode]);
+  }, [focusChangeSource, focusRevision, focused, renaming, summaryMode, terminalEngine]);
 
   useEffect(() => {
     searchOpenRef.current = searchOpen;
@@ -1128,6 +1471,7 @@ function TerminalCardView({
     renameInitial.current = initial;
     renameClosed.current = false;
     input.value = initial;
+    ghosttySurfaceRef.current?.blur();
     terminalRef.current?.blur();
     input.focus({ preventScroll: true });
     input.select();
@@ -1293,8 +1637,17 @@ function TerminalCardView({
   };
 
   const runSearch = (query: string, direction: "next" | "previous", incremental: boolean): void => {
-    const addon = searchAddonRef.current;
     setSearchQuery(query);
+    const ghostty = ghosttySurfaceRef.current;
+    if (ghostty) {
+      if (!query) {
+        ghostty.clearSearch();
+        return;
+      }
+      ghostty.search(query, direction);
+      return;
+    }
+    const addon = searchAddonRef.current;
     if (!addon) return;
     if (!query) {
       addon.clearDecorations();
@@ -1310,9 +1663,13 @@ function TerminalCardView({
     setSearchOpen(false);
     setSearchQuery("");
     setSearchMatches({ current: 0, total: 0 });
+    ghosttySurfaceRef.current?.clearSearch();
     searchAddonRef.current?.clearDecorations();
     // Hand the keyboard back to the terminal so the next keystrokes reach the PTY.
-    if (!renaming && !summaryMode) terminalRef.current?.focus();
+    if (!renaming && !summaryMode) {
+      ghosttySurfaceRef.current?.focus();
+      terminalRef.current?.focus();
+    }
   };
 
   const toggleSearch = (): void => {
@@ -1400,6 +1757,7 @@ function TerminalCardView({
       onPointerDownCapture={(event) => {
         onSelect(session.id);
         if (!renaming && !summaryMode && !(event.target as HTMLElement).closest("button, input, .terminal-card__skin-drag")) {
+          ghosttySurfaceRef.current?.focus();
           terminalRef.current?.focus();
         }
       }}
@@ -1423,18 +1781,24 @@ function TerminalCardView({
         if (!event.dataTransfer.types.includes("Files") && !event.dataTransfer.types.includes("application/x-canvastty-file")) return;
         event.preventDefault();
         event.stopPropagation();
+        const ghostty = ghosttySurfaceRef.current;
         const terminal = terminalRef.current;
-        if (!terminal || sessionExited.current || renaming) return;
+        if ((!ghostty && !terminal) || sessionExited.current || renaming) return;
         try {
           const token = event.dataTransfer.types.includes("application/x-canvastty-file")
             ? event.dataTransfer.getData("application/x-canvastty-file") : "";
           const text = token ? await window.canvasTTY.plugins.fileDropText(token)
             : await terminalRuntime.fileDropText(Array.from(event.dataTransfer.files));
           // Resolving a plugin handle crosses IPC; the target may have closed meanwhile.
-          if (terminalRef.current !== terminal || sessionExited.current || renaming) return;
+          if ((ghostty ? ghosttySurfaceRef.current !== ghostty : terminalRef.current !== terminal) || sessionExited.current || renaming) return;
           onSelect(session.id);
-          terminal.focus();
-          terminal.paste(text);
+          if (ghostty) {
+            ghostty.focus();
+            ghostty.paste(text);
+          } else if (terminal) {
+            terminal.focus();
+            terminal.paste(text);
+          }
         } catch {
           terminalWriterRef.current?.(`\r\n[CanvasTTY] ${t(locale, "terminalFileDropFailed")}\r\n`);
         }
@@ -1746,6 +2110,6 @@ function DuoTerminalParticipants({ sessionId, locale }: { sessionId: string; loc
   return <>
     {participant && <span className="terminal-card__role duo-terminal-owner" data-duo-participant={participant}
       title={ru ? "Кто создал терминал" : "Terminal creator"}>{ownerLabel}</span>}
-    {focusedBy && <span className="terminal-card__role">{ru ? "Выбран" : "Selected"} · {focusedBy}</span>}
+    {focusedBy && <span className="terminal-card__role">{focusedBy}</span>}
   </>;
 }

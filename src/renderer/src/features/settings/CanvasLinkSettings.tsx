@@ -141,7 +141,7 @@ export function CanvasLinkSettings({ locale, open }: { locale: LocaleId; open: b
         layout="stacked"
       >
         <p className="setting-group__description">
-          {text("Очки Even G2 настраиваются во вкладке Even G2 выше. Коды и доступы независимы.", "Even G2 glasses are configured in the Even G2 tab above. Their codes and access are independent.")}
+          {text("Очки Even G2 и веб-компаньон настраиваются на отдельных вкладках выше. Коды и доступы независимы.", "Even G2 glasses and Web companion are configured in the separate tabs above. Their codes and access are independent.")}
         </p>
       </SettingGroup>
 

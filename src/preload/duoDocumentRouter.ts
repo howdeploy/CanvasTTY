@@ -7,7 +7,7 @@ import { DUO_RESOURCE_TRANSFER_LIMIT, DUO_READ_CHANNELS, DUO_WRITE_CHANNELS, DUO
 
 /** Routes only explicit Canvas capabilities. The global API and the local profile are never replaced. */
 export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Promise<any>,emit:(channel:string,payload:any)=>void){
-  let document:DuoDocument|null=null,localSettings:AppSettings|null=null,workspace='',sequence=0;
+  let document:DuoDocument|null=null,localSettings:AppSettings|null=null,workspace='',sequence=0,demo=false;
   let matchingPacks: Promise<Set<string>> | undefined;
   let confirmed:DuoDocument|null=null;
   const pending:Array<{ops:DuoDocumentOp[]}> = [];
@@ -34,13 +34,14 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
     for(const event of next.storageEvents??[])if(!previous?.storageEvents?.some(old=>old.pluginId===event.pluginId&&old.key===event.key&&old.version===event.version))emit(IPC.pluginsStorageChanged,event);
   };
   const acceptNow=async(reply:DuoReply):Promise<DuoReply>=>{
+    demo=Boolean(reply.state.demo);
     if(reply.state.role==='guest'&&reply.state.documentSync){
       if(workspace!==reply.state.workspaceId){matchingPacks=undefined;workspace=reply.state.workspaceId??'';sequence=0;document=null;confirmed=null;pending.length=0;localSettings=await raw(IPC.settingsGet);}
       if(reply.snapshot?.document&&(reply.snapshot.sequence??0)>=sequence){
         sequence=reply.snapshot.sequence??0;const previous=document;confirmed=reply.snapshot.document;document=project();if(document)notify(document,previous);
       }
     }else if(workspace){
-      matchingPacks=undefined;workspace='';document=null;confirmed=null;pending.length=0;sequence=0;
+      matchingPacks=undefined;workspace='';document=null;confirmed=null;pending.length=0;sequence=0;demo=false;
       const [settings,materials,browser]=await Promise.all([raw(IPC.settingsGet),raw(IPC.materialsSnapshot),raw(IPC.browserGetState)]);
       localSettings=settings;emit(IPC.settingsChanged,settings);emit(IPC.materialsChanged,materials);emit(IPC.browserState,{snapshot:browser});
     }
@@ -139,6 +140,7 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
         if (bytes) return bytes;
       }
     }
+    if(channel===IPC.dialogPickDirectory&&demo)return raw(channel,...args);
     if(DUO_READ_CHANNELS.has(channel)||DUO_WRITE_CHANNELS.has(channel))return resource(channel,args);
     if(channel.startsWith('plugins:')||channel===IPC.filesOpenFolder||channel===IPC.dialogPickDirectory||channel===IPC.materialsPick||channel===IPC.materialsPaste)throw Error('Это действие выполняется хозяином общего Canvas.');
     return raw(channel,...args);

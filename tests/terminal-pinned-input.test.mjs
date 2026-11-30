@@ -168,7 +168,7 @@ test("disposing a pinned input refresh cancels pending work and prevents late ca
 
 test("steady output touches no pinned DOM or layout until the row or its geometry changes", async () => {
   const card = await readFile(new URL("../src/renderer/src/features/terminal/TerminalCard.tsx", import.meta.url), "utf8");
-  const source = card.slice(card.indexOf("    let pinnedRows ="), card.indexOf("    const pinnedRefresh ="));
+  const source = card.slice(card.indexOf("\n    let pinnedRows ="), card.indexOf("\n    const pinnedRefresh ="));
   let reads = 0, writes = 0;
   const style = { setProperty() { writes++; }, removeProperty() { writes++; } };
   const node = () => ({ style: { ...style, set left(_value) { writes++; }, set width(_value) { writes++; } },

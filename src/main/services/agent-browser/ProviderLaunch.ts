@@ -104,8 +104,7 @@ export class ProviderLaunchAdapters {
   private kimiGeneration = 0;
   /** The temporary Kimi configuration per Kimi home (the default home and account homes) and its launches. */
   private readonly kimiConfigurations = new Map<string, { configuration: KimiTemporaryConfiguration; users: number }>();
-  private hermesConfiguration: HermesTemporaryConfiguration | null = null;
-  private hermesConfigurationUsers = 0;
+  private readonly hermesConfigurations = new Map<string, { configuration: HermesTemporaryConfiguration; users: number }>();
 
   constructor(options: ProviderLaunchOptions) {
     validateStdioHelperLaunch(options.helper);
@@ -162,7 +161,7 @@ export class ProviderLaunchAdapters {
    * the `KIMI_CODE_HOME` a launch contributor started this launch with; Kimi's temporary configuration goes there when
    * it is an account home (accountHomes.ts), since that is the only home this Kimi reads.
    */
-  prepare(provider: AgentProvider, connectionId: string, options?: {
+  prepare(provider: AgentProvider, connectionId: string, optionsOrHermesHome?: string | {
     claudeChannel?: StdioHelperLaunch;
     orchestration?: boolean;
     orchestrationTools?: readonly string[];
@@ -170,7 +169,11 @@ export class ProviderLaunchAdapters {
     accountHome?: string;
     /** The card's own (already filtered) environment; the launch reads the person's OpenCode inline config from it. */
     environment?: Readonly<Record<string, string | undefined>>;
+    hermesHomeDirectory?: string | null;
   }): PreparedProviderLaunch {
+    const options = typeof optionsOrHermesHome === "string"
+      ? { hermesHomeDirectory: optionsOrHermesHome }
+      : optionsOrHermesHome;
     const providerCli = this.providerClis.get(provider);
     if (providerCli.state === "unavailable") throw new Error(providerCli.diagnostic);
     const orchestrationHelper = orchestrationHelperFor(this.options, options);
@@ -210,7 +213,11 @@ export class ProviderLaunchAdapters {
       return {
         args: [],
         environment: {},
-        releaseConfiguration: this.acquireHermesConfiguration(browserHelper, orchestrationHelper)
+        releaseConfiguration: this.acquireHermesConfiguration(
+          options?.hermesHomeDirectory ?? this.hermesHomeDirectory,
+          browserHelper,
+          orchestrationHelper
+        )
       };
     }
     const home = ownedAccountHome({
@@ -227,38 +234,49 @@ export class ProviderLaunchAdapters {
     KimiTemporaryConfiguration.recover(this.kimiHomeDirectory);
   }
 
-  recoverHermesConfiguration(): void {
-    HermesTemporaryConfiguration.recover(this.hermesHomeDirectory);
+  recoverHermesConfiguration(profileHomes: readonly string[] = []): void {
+    for (const home of new Set([this.hermesHomeDirectory, ...profileHomes])) {
+      HermesTemporaryConfiguration.recover(home);
+    }
   }
 
-  private acquireHermesConfiguration(browserHelper: StdioHelperLaunch | null, orchestrationHelper?: StdioHelperLaunch): () => void {
+  private acquireHermesConfiguration(
+    home: string,
+    browserHelper: StdioHelperLaunch | null,
+    orchestrationHelper?: StdioHelperLaunch
+  ): () => void {
     const requiresOrchestration = orchestrationHelper !== undefined;
-    if (!this.hermesConfiguration) {
-      this.hermesConfiguration = HermesTemporaryConfiguration.begin({
-        homeDirectory: this.hermesHomeDirectory,
-        helper: browserHelper,
-        ...(requiresOrchestration ? { orchestrationHelper } : {})
-      });
-    } else if (this.hermesConfiguration.hasBrowserEntry !== (browserHelper !== null)) {
+    let entry = this.hermesConfigurations.get(home);
+    if (!entry) {
+      entry = {
+        configuration: HermesTemporaryConfiguration.begin({
+          homeDirectory: home,
+          helper: browserHelper,
+          ...(requiresOrchestration ? { orchestrationHelper } : {})
+        }),
+        users: 0
+      };
+      this.hermesConfigurations.set(home, entry);
+    } else if (entry.configuration.hasBrowserEntry !== (browserHelper !== null)) {
       // Browser access changed while Hermes agents run on the shared config.yaml: never hand a launch the other set.
       throw new Error("Hermes browser access cannot change while a temporary Hermes configuration is active.");
-    } else if (requiresOrchestration && !this.hermesConfiguration.hasOrchestrationEntry) {
+    } else if (requiresOrchestration && !entry.configuration.hasOrchestrationEntry) {
       // The shared temporary config.yaml cannot be extended under active
       // launches. Failing loudly beats silently launching an orchestrator
       // without its canvastty_agents tools; the extra entry in the other
       // direction (orchestration config, plain launch) is harmless.
       throw new Error("Hermes MCP orchestration cannot be enabled while a temporary Hermes configuration is active.");
     }
-    this.hermesConfigurationUsers += 1;
+    entry.users += 1;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.hermesConfigurationUsers -= 1;
-      if (this.hermesConfigurationUsers !== 0) return;
-      const configuration = this.hermesConfiguration;
-      this.hermesConfiguration = null;
-      configuration?.cleanup();
+      entry.users -= 1;
+      if (entry.users !== 0) return;
+      if (this.hermesConfigurations.get(home) !== entry) return;
+      this.hermesConfigurations.delete(home);
+      entry.configuration.cleanup();
     };
   }
 

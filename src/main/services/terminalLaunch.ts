@@ -3,6 +3,7 @@ import { posix, win32 } from "node:path";
 import type { ProviderId, ShortcutBindings } from "../../shared/contracts.ts";
 import { CODEX_KEYMAP_NEWLINE_SEQUENCE, CODEX_KEYMAP_SUBMIT_SEQUENCE } from "../../shared/codexKeyboard.ts";
 import { normalizeThreadId } from "../../agent-runtime/runtime-protocol.mjs";
+import { isValidHermesProfileName } from "./hermesProfiles.ts";
 import { openCodeAutoEnvironment, openCodeYoloEnvironment } from "./openCodeConfig.ts";
 import { autoKind, CLAUDE_SANDBOX_SETTINGS, profileArguments, profileAvailable, type LaunchProfile } from "../../shared/autoMode.ts";
 import { providerEffortArguments, providerModelArguments, type ReasoningEffort } from "../../shared/launchModel.ts";
@@ -49,6 +50,7 @@ interface LaunchResolutionOptions {
   cwd?: string;
   initialPrompt?: string;
   initialImagePath?: string;
+  hermesProfile?: string | null;
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -117,6 +119,7 @@ export function resolveTerminalLaunch(
     "-c", 'tui.keymap.editor.insert_newline=["ctrl-j","ctrl-m","enter","shift-enter","alt-enter"]'
   ] : [];
   const providerArgs = [
+    ...hermesProfileArguments(provider, options.hermesProfile ?? null),
     ...(provider === "codex" && agentBrowserArgs.includes("-c") ? ["--no-daemon"] : []),
     ...((profile === "yolo" || containedAuto) && provider !== "opencode" ? DANGEROUS_ARGUMENTS[provider] : []),
     ...(provider === "codex" && options.isolated === true && profile !== "yolo"
@@ -309,6 +312,14 @@ const DANGEROUS_ARGUMENTS: Record<Exclude<ProviderId, "terminal" | "opencode">, 
   // and --sandbox exist; no --yolo spelling.
   antigravity: ["--dangerously-skip-permissions"]
 };
+
+function hermesProfileArguments(provider: ProviderId, hermesProfile: string | null): string[] {
+  if (provider !== "hermes" || !hermesProfile) return [];
+  if (!isValidHermesProfileName(hermesProfile)) {
+    throw new Error(`Unknown Hermes profile: ${hermesProfile}`);
+  }
+  return ["-p", hermesProfile];
+}
 
 function resolveWindowsShell(
   environment: Readonly<NodeJS.ProcessEnv>,

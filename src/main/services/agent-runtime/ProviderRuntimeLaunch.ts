@@ -127,9 +127,7 @@ export class ProviderRuntimeLaunchAdapters {
   private kimiOverlay: KimiRuntimeHooks | null = null;
   private kimiOverlaySignature: string | null = null;
   private kimiUsers = 0;
-  private hermesOverlay: HermesRuntimeHooks | null = null;
-  private hermesOverlaySignature: string | null = null;
-  private hermesUsers = 0;
+  private readonly hermesOverlays = new Map<string, { overlay: HermesRuntimeHooks; signature: string; users: number }>();
   private grokOverlay: GrokRuntimeHooks | null = null;
   private grokOverlaySignature: string | null = null;
   private grokUsers = 0;
@@ -214,7 +212,8 @@ export class ProviderRuntimeLaunchAdapters {
     claudeHttpHookBase?: string,
     accountHome?: string,
     /** The card's own (already filtered) environment; the launch reads the person's OpenCode inline config from it. */
-    environment: Readonly<Record<string, string | undefined>> = this.environment
+    environment: Readonly<Record<string, string | undefined>> = this.environment,
+    hermesHomeDirectory: string | null = null
   ): PreparedProviderRuntimeLaunch {
     const pluginRegistrations = this.options.pluginHooks?.list(provider) ?? [];
     const gate = decisions && this.decisionsSupported(provider);
@@ -235,7 +234,7 @@ export class ProviderRuntimeLaunchAdapters {
       }
       : {};
     if (!hasHooks) {
-      this.clearSharedOverlay(provider);
+      this.clearSharedOverlay(provider, hermesHomeDirectory ?? this.hermesHomeDirectory);
       return prepared([], hookEnvironment);
     }
     if (provider === "claude") {
@@ -284,30 +283,34 @@ export class ProviderRuntimeLaunchAdapters {
       return prepared([], hookEnvironment, this.acquireKimi(coreHooksEnabled, pluginCommands));
     }
     if (provider === "hermes") {
-      return prepared([], hookEnvironment, this.acquireHermes(coreHooksEnabled, pluginCommands));
+      return prepared([], hookEnvironment, this.acquireHermes(hermesHomeDirectory ?? this.hermesHomeDirectory, coreHooksEnabled, pluginCommands));
     }
     if (provider === "grok") return prepared([], hookEnvironment, this.acquireGrok(coreHooksEnabled, pluginCommands));
     if (provider === "antigravity") return prepared([], hookEnvironment, this.acquireAntigravity(coreHooksEnabled, pluginCommands));
     return prepared([], hookEnvironment);
   }
 
-  recoverConfigurations(): void {
+  recoverConfigurations(hermesProfileHomes: readonly string[] = []): void {
     recoverQwenHookSettings(this.options.runtimeDirectory);
     KimiRuntimeHooks.recover(this.kimiHomeDirectory);
-    HermesRuntimeHooks.recover(this.hermesHomeDirectory);
+    for (const home of new Set([this.hermesHomeDirectory, ...hermesProfileHomes])) {
+      HermesRuntimeHooks.recover(home);
+    }
     GrokRuntimeHooks.recover(this.grokHomeDirectory);
     AntigravityRuntimeHooks.recover(this.antigravityConfigDirectory);
   }
 
-  private clearSharedOverlay(provider: AgentProvider): void {
+  private clearSharedOverlay(provider: AgentProvider, hermesHome = this.hermesHomeDirectory): void {
     if (provider === "kimi" && this.kimiOverlay) {
       this.kimiOverlay.cleanup();
       this.kimiOverlay = null;
       this.kimiOverlaySignature = null;
-    } else if (provider === "hermes" && this.hermesOverlay) {
-      this.hermesOverlay.cleanup();
-      this.hermesOverlay = null;
-      this.hermesOverlaySignature = null;
+    } else if (provider === "hermes") {
+      const entry = this.hermesOverlays.get(hermesHome);
+      if (entry) {
+        entry.overlay.cleanup();
+        this.hermesOverlays.delete(hermesHome);
+      }
     } else if (provider === "grok" && this.grokOverlay) {
       this.grokOverlay.cleanup();
       this.grokOverlay = null;
@@ -345,29 +348,31 @@ export class ProviderRuntimeLaunchAdapters {
     });
   }
 
-  private acquireHermes(coreHooksEnabled: boolean, pluginCommands: readonly ProviderHookCommand[]): () => void {
+  private acquireHermes(home: string, coreHooksEnabled: boolean, pluginCommands: readonly ProviderHookCommand[]): () => void {
     const signature = overlaySignature(coreHooksEnabled, pluginCommands);
-    if (!this.hermesOverlay || this.hermesOverlaySignature !== signature) {
-      this.hermesOverlay?.cleanup();
-      this.hermesOverlay = null;
-      this.hermesOverlaySignature = null;
-      this.hermesOverlay = HermesRuntimeHooks.begin(
-        this.hermesHomeDirectory,
-        this.options.helper,
-        this.platform,
-        coreHooksEnabled,
-        pluginCommands
-      );
-      this.hermesOverlaySignature = signature;
+    let entry = this.hermesOverlays.get(home);
+    if (!entry || entry.signature !== signature) {
+      entry?.overlay.cleanup();
+      entry = {
+        overlay: HermesRuntimeHooks.begin(
+          home,
+          this.options.helper,
+          this.platform,
+          coreHooksEnabled,
+          pluginCommands
+        ),
+        signature,
+        users: 0
+      };
+      this.hermesOverlays.set(home, entry);
     }
-    this.hermesUsers += 1;
+    entry.users += 1;
     return once(() => {
-      this.hermesUsers -= 1;
-      if (this.hermesUsers !== 0) return;
-      const overlay = this.hermesOverlay;
-      this.hermesOverlay = null;
-      this.hermesOverlaySignature = null;
-      overlay?.cleanup();
+      entry.users -= 1;
+      if (entry.users !== 0) return;
+      if (this.hermesOverlays.get(home) !== entry) return;
+      this.hermesOverlays.delete(home);
+      entry.overlay.cleanup();
     });
   }
 

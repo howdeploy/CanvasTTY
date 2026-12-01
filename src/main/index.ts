@@ -102,6 +102,7 @@ import {
   recoverHermesConfigurationOnStartup,
   resolveHermesHomeDirectory
 } from "./services/hermesConfig";
+import { DEFAULT_HERMES_PROFILE, listHermesProfiles } from "./services/hermesProfiles";
 import { startupPageUrl } from "./startupPage";
 import { mainWindowChromeOptions } from "./windowChrome";
 import { markMainBoot, mainBootMarks } from "./bootMarks";
@@ -421,8 +422,12 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // Recovery is independent of gateway availability: interrupted provider config
   // overlays must be restored before any new terminal can launch, including on Windows.
   const hermesHomeDirectory = resolveHermesHomeDirectory();
+  const hermesProfileHomes = listHermesProfiles(hermesHomeDirectory)
+    .filter((profile) => profile.name !== DEFAULT_HERMES_PROFILE)
+    .map((profile) => profile.home);
   hermesHudService = new HermesHudService(providerClis, hermesHomeDirectory);
   recoverHermesConfigurationOnStartup(hermesHomeDirectory);
+  for (const home of hermesProfileHomes) recoverHermesConfigurationOnStartup(home);
   const kimiHomeDirectory = resolveKimiHomeDirectory();
   recoverKimiConfigurationOnStartup(kimiHomeDirectory);
   const userDataPath = app.getPath("userData");
@@ -617,6 +622,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       providerClis,
       runtimeDirectory,
       hermesHomeDirectory,
+      hermesProfileHomes,
       kimiHomeDirectory,
       accountHomesRoot: join(userDataPath, "plugin-data")
     });
@@ -675,6 +681,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       runtimeDirectory: lifecycleRuntimeDirectory,
       openCodePluginPath,
       hermesHomeDirectory,
+      hermesProfileHomes,
       kimiHomeDirectory,
       // Account homes a launch contributor starts Grok/Kimi with live in plugin data (ProviderRuntimeLaunch.ownAccountHome).
       accountHomesRoot: join(userDataPath, "plugin-data"),
@@ -750,6 +757,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     });
   }
   terminalManager.configureRedaction(redaction);
+  terminalManager.configureHermesHome(hermesHomeDirectory);
   terminalManager.setKeyboardShortcuts(settings.get().shortcuts);
   // The operating-system isolation layer (Settings → Agents → Agent isolation) and YOLO only where the person
   // acknowledged it: both decided here, in the main process, for every launch whoever asks for it.

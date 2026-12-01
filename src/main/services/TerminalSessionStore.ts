@@ -13,6 +13,7 @@ import { normalizeThreadId } from "../../agent-runtime/runtime-protocol.mjs";
 import { isLaunchProfile } from "../../shared/autoMode.ts";
 import { isProviderId } from "../../shared/providerCatalog.ts";
 import { launchEffortProblem, launchModelProblem, type ReasoningEffort } from "../../shared/launchModel.ts";
+import { isValidHermesProfileName } from "./hermesProfiles.ts";
 
 const TERMINAL_SESSION_STORE_VERSION = 2;
 /**
@@ -58,6 +59,8 @@ export interface PersistedTerminalSession {
   /** The model and reasoning effort its launches ask the CLI for (launchModel.ts). */
   model?: string;
   effort?: ReasoningEffort;
+  /** Hermes profile name (`-p <name>`), when launched into a named profile. */
+  hermesProfile?: string;
   /** An isolated session ran since then and its repositories were not audited yet, or a report is still open. */
   gitAuditSince?: number;
 }
@@ -272,7 +275,9 @@ export function persistedTerminalSession(
     ...(extras.ownerPluginId ? { ownerPluginId: extras.ownerPluginId } : {}),
     ...(extras.gitAuditSince !== undefined ? { gitAuditSince: extras.gitAuditSince } : {}),
     ...(metadata.model !== undefined ? { model: metadata.model } : {}),
-    ...(metadata.effort !== undefined ? { effort: metadata.effort } : {})
+    ...(metadata.effort !== undefined ? { effort: metadata.effort } : {}),
+    ...(metadata.provider === "hermes" && isValidHermesProfileName(metadata.hermesProfile)
+      ? { hermesProfile: metadata.hermesProfile } : {})
   };
 }
 
@@ -358,7 +363,9 @@ export function normalizePersistedTerminalSessions(candidate: unknown): Persiste
       ...(session.provider !== "terminal" && session.model !== undefined && launchModelProblem(session.provider as ProviderId, session.model) === null
         ? { model: session.model } : {}),
       ...(session.provider !== "terminal" && session.effort !== undefined && launchEffortProblem(session.provider as ProviderId, session.effort) === null
-        ? { effort: session.effort } : {})
+        ? { effort: session.effort } : {}),
+      ...(session.provider === "hermes" && isValidHermesProfileName(session.hermesProfile)
+        ? { hermesProfile: session.hermesProfile } : {})
     });
     ids.add(session.id);
   }

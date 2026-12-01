@@ -77,6 +77,8 @@ import { normalizeExternalUrl } from "../../shared/externalUrl";
 import type { WallpaperRegistry } from "../services/WallpaperRegistry";
 import { readHomeMedia } from "../services/homeMedia";
 import { canOpenTerminalFile, resolveTerminalFilePath } from "../services/terminalFileEditor";
+import { listHermesProfiles } from "../services/hermesProfiles";
+import { resolveHermesHomeDirectory } from "../services/hermesConfig";
 
 interface CriticalDependencies {
   settings: SettingsStore;
@@ -687,6 +689,11 @@ export function registerIpc(ipcMain: IpcRegistrar, {
       return { fetchedAt: Date.now(), providers: [] };
     }
     return limits.getProviders(currentSettings.homeLimitProviders);
+  });
+
+  ipcMain.handle(IPC.hermesProfilesList, (event) => {
+    assertMainRenderer(event, getMainWindow);
+    return listHermesProfiles(resolveHermesHomeDirectory());
   });
 
   ipcMain.handle(IPC.pluginsSearch, (event, query: string) => {

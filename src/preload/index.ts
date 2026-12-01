@@ -234,6 +234,9 @@ const api: CanvasTTYApi = {
   limits: {
     get: () => invoke(IPC.limitsGet)
   },
+  hermes: {
+    listProfiles: () => invoke(IPC.hermesProfilesList)
+  },
   providerSecrets: {
     status: () => invoke(IPC.providerSecretsStatus),
     set: (secretId: string, value: string) => invoke(IPC.providerSecretsSet, secretId, value),

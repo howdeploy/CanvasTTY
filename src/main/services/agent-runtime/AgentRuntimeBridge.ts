@@ -32,6 +32,8 @@ export interface PrepareAgentRuntimeLaunchInput {
   accountHome?: string;
   /** The card's own (already filtered) environment, which the launch builds from instead of the app's. */
   environment?: Readonly<Record<string, string | undefined>>;
+  /** Hermes: the selected profile's home directory (`~/.hermes` or `~/.hermes/profiles/<name>`). */
+  hermesHomeDirectory?: string | null;
 }
 
 export interface PreparedAgentRuntimePtyLaunch {
@@ -64,6 +66,7 @@ export interface AgentRuntimeBridgeOptions extends ProviderRuntimeLaunchOptions 
   shellCodexHelper?: HelperLaunch;
   recoverOnStart?: boolean;
   coreHooksEnabled?: boolean;
+  hermesProfileHomes?: readonly string[];
   /** Whether a launch of this agent needs the decision hook (base protection on, or a decision plugin applies). */
   wantsDecisions?(provider: Exclude<ProviderId, "terminal">): boolean;
   /** The longest decision budget for this agent (ms); the session's gate deadlines are sized from it. */
@@ -98,7 +101,7 @@ export class AgentRuntimeBridge implements AgentRuntimeLaunchCoordinator {
     this.claudeCodeMcpEnabled = options.claudeCodeMcpEnabled === true;
     this.grokAcpEnabled = options.grokAcpEnabled === true;
     this.kimiAcpEnabled = options.kimiAcpEnabled === true;
-    if (options.recoverOnStart) this.providers.recoverConfigurations();
+    if (options.recoverOnStart) this.providers.recoverConfigurations(options.hermesProfileHomes ?? []);
   }
 
   prepareShellLaunch(input: { terminalSessionId: string; cli: AvailableProviderCli; environment: Record<string, string> }): PreparedAgentRuntimePtyLaunch {
@@ -167,7 +170,7 @@ export class AgentRuntimeBridge implements AgentRuntimeLaunchCoordinator {
     let prepared;
     try {
       prepared = this.providers.prepare(input.provider, input.terminalSessionId, this.coreHooksEnabled, decisions, budgetMs,
-        httpHookBase ?? undefined, input.accountHome, input.environment);
+        httpHookBase ?? undefined, input.accountHome, input.environment, input.hermesHomeDirectory ?? null);
     } catch (error) {
       if (capability) this.gateway.revokeTerminalSession(input.terminalSessionId, capability.capabilityToken);
       throw error;

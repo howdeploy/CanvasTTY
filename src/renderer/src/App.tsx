@@ -13,6 +13,7 @@ import type {
   FileCard,
   FileRootDescriptor,
   GithubPluginSearchResult,
+  HermesProfileSummary,
   HomeAccentColors,
   HomeGridSize,
   HomeWidgetPlacement,
@@ -144,6 +145,7 @@ const ShortcutReference = lazy(() =>
 
 const FALLBACK_SETTINGS: AppSettings = {
   locale: "ru",
+  lastHermesProfile: "default",
   sessionRestoreMode: "off",
   persistCanvasRegions: true,
   persistStickyNotes: true,
@@ -487,6 +489,19 @@ export function App(): React.JSX.Element {
   const fileRuntimeWorkspace = useRef('');
   const [launchProvider, setLaunchProvider] = useState<ProviderId | null>(null);
   const [launchPosition, setLaunchPosition] = useState<Point | null>(null);
+  const [hermesProfiles, setHermesProfiles] = useState<HermesProfileSummary[] | null>(null);
+  useEffect(() => {
+    if (launchProvider !== "hermes") {
+      setHermesProfiles(null);
+      return;
+    }
+    let cancelled = false;
+    setHermesProfiles(null);
+    void window.canvasTTY.hermes.listProfiles()
+      .then((profiles) => { if (!cancelled) setHermesProfiles(profiles); })
+      .catch(() => { if (!cancelled) setHermesProfiles([]); });
+    return () => { cancelled = true; };
+  }, [launchProvider]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPresent, setSettingsPresent] = useState(false);
   const [clockEditorPresent, setClockEditorPresent] = useState(false);
@@ -881,7 +896,8 @@ export function App(): React.JSX.Element {
     role: LaunchRole = "agent",
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
-    initial?: { initialPrompt: string; initialImagePath: string }
+    initial?: { initialPrompt: string; initialImagePath: string },
+    hermesProfile?: string | null
   ): Promise<SessionSnapshot> => {
     const currentSettings = settingsRef.current;
     if ((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && (duoWorkspace.get().reply?.state.role === "guest" || duoWorkspace.get().reply?.state.demo))) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
@@ -934,6 +950,7 @@ export function App(): React.JSX.Element {
       const session = await terminalApi.create({
         provider, profile, cwd, position, role, ...(launchOptions ? { launchOptions } : {}),
         ...(environment ? { environment } : {}),
+        ...(provider === "hermes" && hermesProfile ? { hermesProfile } : {}),
         ...(initial ?? {})
       });
       const sizedSession = pixelSkin ? { ...session, size: { ...cardSize } } : session;
@@ -942,7 +959,10 @@ export function App(): React.JSX.Element {
       setSessions((current) => upsertSnapshot(current, sizedSession));
       setActiveSessionId(session.id);
       if (duoWorkspace.get().reply?.state.role !== "guest") {
-        await saveSettings({ lastDirectory: cwd });
+        await saveSettings({
+          lastDirectory: cwd,
+          ...(provider === "hermes" && hermesProfile ? { lastHermesProfile: hermesProfile } : {})
+        });
       }
       isHomeCamera.current = false;
       setCamera(focusCamera(position, sizedSession.size));
@@ -1018,11 +1038,12 @@ export function App(): React.JSX.Element {
     provider: ProviderId,
     profile: LaunchProfileId,
     cwd: string,
+    hermesProfile: string | null,
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice
   ): Promise<void> => {
-    await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment);
+    await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment, undefined, hermesProfile);
     setLaunchPosition(null);
     showToast(provider === "terminal" ? t(settings.locale, "terminalStarted") : `${t(settings.locale, "sessionStarted")}: ${provider}`);
   }, [createSession, launchPosition, settings.locale, showToast]);
@@ -2638,6 +2659,7 @@ export function App(): React.JSX.Element {
           projectsAvailable={!duoView.reply?.state.role || duoView.reply.state.role === "idle"}
           hostFolders={duoSharedFolders}
           onUpdateHostFolders={canManageDuoFolders ? updateDuoSharedFolders : undefined}
+          hermesProfiles={hermesProfiles}
           onClose={() => {
             setLaunchProvider(null);
             setLaunchPosition(null);

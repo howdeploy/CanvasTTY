@@ -1,5 +1,5 @@
 import { readDuoResource } from '../../shared/readDuoResource';
-import { projectEnvironmentKey, projectHistoryKey } from '../../shared/projectHistory';
+import { historyPathIdentity, projectEnvironmentKey } from '../../shared/projectHistory';
 import { projectHistoryEnvironment, recordProjectLaunch } from '../services/projectHistory';
 import { listSystemFonts } from "../services/systemFonts";
 import { AuthorThemeService } from "../services/AuthorThemeService";
@@ -492,8 +492,18 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   ipcMain.handle(IPC.settingsProjectFavorite, async (event, key: unknown, favorite: unknown) => {
     assertMainRenderer(event, getMainWindow);
     if (typeof key !== "string" || key.length > 10000 || typeof favorite !== "boolean") throw new Error("Invalid project favorite.");
+    let parsed: unknown;
+    try { parsed = JSON.parse(key); } catch { throw new Error("Invalid project favorite."); }
+    if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
+      throw new Error("Invalid project favorite.");
+    }
+    const [path, environmentKey] = parsed;
+    const isEnvironment = environmentKey !== projectEnvironmentKey(null);
+    const identity = historyPathIdentity(path, isEnvironment, process.platform);
     const next = await settings.updateLatest((latest) => ({ projectHistory: latest.projectHistory.map((project) =>
-      projectHistoryKey(project) === key ? { ...project, favorite } : project) }));
+      projectEnvironmentKey(project.environment) === environmentKey
+        && historyPathIdentity(project.path, Boolean(project.environment), process.platform) === identity
+        ? { ...project, favorite } : project) }));
     getMainWindow()?.webContents.send(IPC.settingsChanged, next);
   });
   ipcMain.handle(IPC.settingsUpdate, async (event, patch: Partial<AppSettings>) => {

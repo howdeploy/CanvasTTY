@@ -18,6 +18,8 @@ import { CanvasDuoService } from "../src/main/services/CanvasDuoService.ts";
 import { tmpdir } from "node:os";
 import * as contracts from "../src/shared/contracts.ts";
 import { PluginBrowserOpenBroker } from "../src/main/ipc/PluginBrowserOpenBroker.ts";
+import { TerminalManager } from "../src/main/services/TerminalManager.ts";
+import { availableRegistry, fakeSpawner } from "./helpers/terminal.mjs";
 
 const ipcPath = new URL("../src/main/ipc/registerIpc.ts", import.meta.url);
 const senderGuard = /assertMainRenderer\(event, getMainWindow\)|if \(!?isMainRenderer\(event, getMainWindow\)/;
@@ -244,6 +246,77 @@ test("registered privileged handlers refuse foreign frames before side effects",
     await callback(event, ...args);
     assert.deepEqual(calls, [[name, ...args, ...(fireAndForget ? [false] : [])]], `${channel}: the trusted frame still reaches the service once`);
   }
+});
+
+test("a favorite update matches a Windows project after its path spelling changes", async () => {
+  const { registerIpc } = await ipcModules({ platform: "win32" });
+  const { window, event } = rendererIdentity();
+  window.webContents.send = () => {};
+  const handlers = new Map();
+  let history = [{ path: "C:\\Projects\\App", favorite: false, lastLaunchedAt: 1 }];
+  const staleKey = projectHistory.projectHistoryKey(history[0]);
+  history = projectHistoryService.recordProjectLaunch(history, "c:/projects/app/.", undefined, 2, "win32");
+  const environment = { pluginId: "example.env", kind: "box" };
+  history = projectHistoryService.recordProjectLaunch(history, "c:/projects/app", environment, 3, "win32");
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, terminals: { configureProjectLaunch() {} },
+    settings: { updateLatest: async (derive) => { history = derive({ projectHistory: history }).projectHistory; return { projectHistory: history }; } }
+  });
+  await handlers.get(contracts.IPC.settingsProjectFavorite)(event, staleKey, true);
+  assert.equal(history.find((entry) => !entry.environment).favorite, true);
+  assert.equal(history.find((entry) => entry.environment).favorite, false);
+});
+
+test("history preserves the chosen symbolic link and parent component", { skip: process.platform === "win32" }, async (t) => {
+  const base = await fileSystem.mkdtemp(paths.join(tmpdir(), "ctty-history-link-"));
+  t.after(() => fileSystem.rm(base, { recursive: true, force: true }));
+  await fileSystem.mkdir(paths.join(base, "work"));
+  await fileSystem.mkdir(paths.join(base, "other", "project"), { recursive: true });
+  await fileSystem.symlink(paths.join(base, "other", "project"), paths.join(base, "work", "link"));
+  const { registerIpc } = await ipcModules();
+  const { window, event } = rendererIdentity();
+  const events = [];
+  window.webContents.send = (...args) => events.push(args);
+  const handlers = new Map();
+  const calls = [];
+  const manager = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true, fakeSpawner(calls));
+  t.after(() => manager.shutdown());
+  let recorded;
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, terminals: manager,
+    settings: { updateLatest: async (derive) => { recorded = derive({ projectHistory: [] }).projectHistory; return { projectHistory: recorded }; } }
+  });
+  const selected = `${base}/work/link/..`;
+  handlers.get(contracts.IPC.terminalCreate)(event, {
+    provider: "claude", profile: "normal", cwd: selected, position: { x: 0, y: 0 }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(recorded[0].path, selected);
+  assert.deepEqual(events, [[contracts.IPC.settingsChanged, { projectHistory: recorded }]]);
+  assert.equal(calls[0].options.cwd, selected);
+  assert.equal(await fileSystem.realpath(recorded[0].path.replace(/\/\.\.$/, "")), await fileSystem.realpath(paths.join(base, "other", "project")));
+  assert.equal(calls.length, 1);
+});
+
+test("a history write failure never fails or repeats an already started agent", async (t) => {
+  const { registerIpc } = await ipcModules();
+  const { window, event } = rendererIdentity();
+  const handlers = new Map();
+  const calls = [];
+  const manager = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true, fakeSpawner(calls));
+  t.after(() => manager.shutdown());
+  let writes = 0;
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, terminals: manager,
+    settings: { updateLatest: async () => { writes++; throw new Error("disk unavailable"); } }
+  });
+  const session = handlers.get(contracts.IPC.terminalCreate)(event, {
+    provider: "claude", profile: "normal", cwd: process.cwd(), position: { x: 0, y: 0 }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(session.exitCode, null);
+  assert.equal(calls.length, 1);
+  assert.equal(writes, 1);
 });
 
 for (const platform of ["linux", "win32", "darwin"]) {

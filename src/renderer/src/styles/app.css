@@ -920,15 +920,18 @@ button { border: 0; }
 .launch-projects__select, .launch-projects__star, .launch-projects__toggle { color: var(--text-dark); background: transparent; cursor: pointer; }
 .launch-projects__select { min-width: 0; padding: 8px 10px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .launch-projects__favorite .launch-projects__select { max-width: 220px; font-weight: 800; }
-.launch-projects__star { flex: 0 0 36px; font-size: 20px; }
+.launch-projects__star { flex: 0 0 36px; display: grid; place-items: center; }
+.launch-projects__star[aria-pressed="true"] { color: white; background: var(--surface); }
 .launch-projects__recent { min-height: 0; flex: 0 1 auto; margin-top: 10px; display: flex; flex-direction: column; }
 .launch-dialog > :not(.launch-projects__recent) { flex-shrink: 0; }
 .launch-projects__toggle { flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px; font-weight: 800; }
 .launch-projects__list { min-height: 0; flex: 0 1 auto; max-height: min(357px, 30vh); overflow-y: auto; display: flex; flex-direction: column; gap: 3px; }
 .launch-projects__row { flex: 0 0 33px; }
 .launch-projects__row .launch-projects__select { flex: 1; }
-.launch-projects__select:hover, .launch-projects__star:hover, .launch-projects__toggle:hover { background: rgba(255,255,255,.34); }
+.launch-projects__select:hover, .launch-projects__star:not([aria-pressed="true"]):hover, .launch-projects__toggle:hover { background: rgba(255,255,255,.34); }
+.launch-projects__star[aria-pressed="true"]:hover { opacity: .8; }
 .launch-projects__select:focus-visible, .launch-projects__star:focus-visible, .launch-projects__toggle:focus-visible { outline: 2px solid var(--surface); outline-offset: -2px; }
+.launch-projects__star[aria-pressed="true"]:focus-visible { outline-color: white; }
 .role-row { margin-top: 13px; display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .role-row .profile-button { min-height: 48px; }
 .role-note { margin-top: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border-radius: 12px; color: var(--text-dark); background: rgba(255,255,255,.34); font-size: 12px; line-height: 1.35; }

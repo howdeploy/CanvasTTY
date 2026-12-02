@@ -1,7 +1,11 @@
 import { win32, posix } from "node:path";
 import { createHash } from "node:crypto";
 import type { ProjectHistoryEntry, SessionEnvironmentChoice } from "../../shared/contracts.ts";
-import { projectEnvironmentKey, projectHistoryKey } from "../../shared/projectHistory.ts";
+import { historyPathIdentity, projectEnvironmentKey, projectHistoryKey } from "../../shared/projectHistory.ts";
+
+function historyIdentity(entry: Pick<ProjectHistoryEntry, "path" | "environment">, platform: string): string {
+  return projectHistoryKey({ ...entry, path: historyPathIdentity(entry.path, Boolean(entry.environment), platform) });
+}
 
 export function normalizeProjectHistory(value: unknown, platform: string): ProjectHistoryEntry[] {
   if (!Array.isArray(value)) return [];
@@ -25,13 +29,10 @@ export function normalizeProjectHistory(value: unknown, platform: string): Proje
     }
     const paths = (platform === "win32" || platform === "windows") ? win32 : posix;
     if (!paths.isAbsolute(path)) continue;
-    const normalized = paths.normalize(path);
-    const localPath = normalized.length > paths.parse(normalized).root.length ? normalized.replace(platform === "win32" || platform === "windows" ? /[\\/]+$/ : /\/+$/, "") : normalized;
-    const environmentPath = path.length > paths.parse(path).root.length
-      ? path.replace(platform === "win32" || platform === "windows" ? /[\\/]+$/ : /\/+$/, "") : path;
-    const entry: ProjectHistoryEntry = { path: choice ? environmentPath : localPath, ...(choice ? { environment: choice } : {}), lastLaunchedAt, favorite };
-    const identityPath = !choice && (platform === "win32" || platform === "windows") ? entry.path.toLowerCase() : entry.path;
-    const key = JSON.stringify([identityPath, projectEnvironmentKey(choice)]);
+    const trimmed = path.replace(platform === "win32" || platform === "windows" ? /[\\/]+$/ : /\/+$/, "");
+    const savedPath = paths.isAbsolute(trimmed) ? trimmed : paths.parse(path).root;
+    const entry: ProjectHistoryEntry = { path: savedPath, ...(choice ? { environment: choice } : {}), lastLaunchedAt, favorite };
+    const key = historyIdentity(entry, platform);
     const old = entries.get(key);
     if (!old || old.lastLaunchedAt < entry.lastLaunchedAt) entries.set(key, { ...entry, favorite: entry.favorite || Boolean(old?.favorite) });
     else if (entry.favorite) old.favorite = true;
@@ -49,9 +50,8 @@ export function recordProjectLaunch(history: ProjectHistoryEntry[], path: string
   const safeEnvironment = projectHistoryEnvironment(environment);
   const next = normalizeProjectHistory([{ path, ...(safeEnvironment ? { environment: safeEnvironment } : {}), lastLaunchedAt: at, favorite: false }], platform)[0];
   if (!next) return history;
-  const identity = (entry: ProjectHistoryEntry): string => projectHistoryKey({ ...entry,
-    path: !entry.environment && (platform === "win32" || platform === "windows") ? entry.path.toLowerCase() : entry.path });
-  const old = history.find((entry) => identity(entry) === identity(next));
+  const key = historyIdentity(next, platform);
+  const old = history.find((entry) => historyIdentity(entry, platform) === key);
   if (old && old.lastLaunchedAt > next.lastLaunchedAt) return history;
-  return normalizeProjectHistory([{ ...next, favorite: old?.favorite ?? false }, ...history.filter((entry) => identity(entry) !== identity(next))], platform);
+  return normalizeProjectHistory([{ ...next, favorite: old?.favorite ?? false }, ...history.filter((entry) => historyIdentity(entry, platform) !== key)], platform);
 }

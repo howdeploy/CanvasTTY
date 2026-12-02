@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   AgentProviderId,
   AppSettings,
@@ -21,7 +21,7 @@ import {
   resolveDefaultLaunchProfile
 } from "../../../../shared/autoMode";
 import { PROFILE_LABELS, profileNoteKey } from "../../lib/launchProfiles";
-import { projectEnvironmentKey, projectFolderName, projectHistoryKey } from "../../../../shared/projectHistory";
+import { historyPathIdentity, projectEnvironmentKey, projectFolderName, projectHistoryKey } from "../../../../shared/projectHistory";
 
 /** The mode the launcher starts in for this CLI: the person's default, else the next one the CLI has. */
 export function initialProfile(provider: ProviderId, settings: AppSettings, platform: string): LaunchProfileId {
@@ -64,6 +64,8 @@ export function AgentLaunchDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [recentOpen, setRecentOpen] = useState(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<{ path: string; environmentKey: string; favorite: boolean; source: HTMLButtonElement } | null>(null);
   const [launchOptions, setLaunchOptions] = useState<Record<string, PluginLaunchValues>>({});
   const changeLaunchOptions = useCallback((options: Record<string, PluginLaunchValues>) => setLaunchOptions(options), []);
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
@@ -72,7 +74,7 @@ export function AgentLaunchDialog({
   const locale = settings.locale;
 
   useEffect(() => {
-    if (!provider) return;
+    if (!provider) { pendingFocus.current = null; return; }
     setProfile(initialProfile(provider, settings, platform));
     setRole("agent");
     setCwd(settings.lastDirectory);
@@ -89,6 +91,24 @@ export function AgentLaunchDialog({
     }).catch(() => undefined);
     return () => { active = false; };
   }, [environment]);
+
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending || !provider || !projectsAvailable) return;
+    const isEnvironment = pending.environmentKey !== projectEnvironmentKey(null);
+    const path = historyPathIdentity(pending.path, isEnvironment, platform);
+    const project = settings.projectHistory.find((entry) => projectEnvironmentKey(entry.environment) === pending.environmentKey
+      && historyPathIdentity(entry.path, Boolean(entry.environment), platform) === path);
+    if (!project || project.favorite !== pending.favorite) return;
+    pendingFocus.current = null;
+    if (document.activeElement !== pending.source && document.activeElement !== document.body) return;
+    const dialog = dialogRef.current;
+    const key = projectHistoryKey(project);
+    const star = [...(dialog?.querySelectorAll<HTMLButtonElement>(".launch-projects__star") ?? [])]
+      .find((button) => button.dataset.projectKey === key && button.getAttribute("aria-pressed") === String(pending.favorite));
+    (star ?? dialog?.querySelector<HTMLButtonElement>(".launch-projects__toggle")
+      ?? dialog?.querySelector<HTMLButtonElement>(".folder-field__picker"))?.focus();
+  }, [settings.projectHistory, provider, projectsAvailable, recentOpen, platform]);
 
   useEffect(() => {
     if (!provider) return;
@@ -113,9 +133,11 @@ export function AgentLaunchDialog({
   const favorites = projects.filter((project) => project.favorite);
   const recent = projects.filter((project) => !project.favorite);
   const selectProject = (path: string): void => { setCwd(path); setError(null); };
-  const setFavorite = async (key: string, favorite: boolean): Promise<void> => {
-    try { await window.canvasTTY.settings.setProjectFavorite(key, favorite); setError(null); }
-    catch { setError(t(locale, "projectFavoriteFailed")); }
+  const setFavorite = async (project: AppSettings["projectHistory"][number], favorite: boolean, source: HTMLButtonElement): Promise<void> => {
+    pendingFocus.current = document.activeElement === source
+      ? { path: project.path, environmentKey: projectEnvironmentKey(project.environment), favorite, source } : null;
+    try { await window.canvasTTY.settings.setProjectFavorite(projectHistoryKey(project), favorite); setError(null); }
+    catch { pendingFocus.current = null; setError(t(locale, "projectFavoriteFailed")); }
   };
 
   const enableEndpoint = async (): Promise<void> => {
@@ -179,7 +201,7 @@ export function AgentLaunchDialog({
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
-      <section className="launch-dialog" role="dialog" aria-modal="true" aria-label={isTerminal ? t(locale, "launchTerminal") : `${t(locale, "launchAgent")}: ${PROVIDERS[provider].label}`}>
+      <section ref={dialogRef} className="launch-dialog" role="dialog" aria-modal="true" aria-label={isTerminal ? t(locale, "launchTerminal") : `${t(locale, "launchAgent")}: ${PROVIDERS[provider].label}`}>
         <div className="launch-dialog__toolbar">
           <button className="launch-dialog__close" type="button" onClick={onClose} aria-label={t(locale, "close")}><UiIcon name="close" size={18} /></button>
         </div>
@@ -206,9 +228,9 @@ export function AgentLaunchDialog({
           {favorites.map((project) => <div className="launch-projects__favorite" key={projectHistoryKey(project)}>
             <button type="button" className="launch-projects__select" title={project.path} aria-label={project.path}
               onClick={() => selectProject(project.path)}>{projectFolderName(project.path, platform)}</button>
-            <button type="button" className="launch-projects__star" aria-pressed="true"
+            <button type="button" className="launch-projects__star" aria-pressed="true" data-project-key={projectHistoryKey(project)}
               aria-label={`${t(locale, "removeProjectFavorite")}: ${project.path}`} title={t(locale, "removeProjectFavorite")}
-              onClick={() => void setFavorite(projectHistoryKey(project), false)}>★</button>
+              onClick={(event) => void setFavorite(project, false, event.currentTarget)}><UiIcon name="star" size={18} /></button>
           </div>)}
         </div>}
         {recent.length > 0 && <div className="launch-projects__recent">
@@ -217,9 +239,9 @@ export function AgentLaunchDialog({
           {recentOpen && <div className="launch-projects__list">
             {recent.map((project) => <div className="launch-projects__row" key={projectHistoryKey(project)}>
               <button type="button" className="launch-projects__select" title={project.path} onClick={() => selectProject(project.path)}>{project.path}</button>
-              <button type="button" className="launch-projects__star" aria-pressed="false"
+              <button type="button" className="launch-projects__star" aria-pressed="false" data-project-key={projectHistoryKey(project)}
                 aria-label={`${t(locale, "addProjectFavorite")}: ${project.path}`} title={t(locale, "addProjectFavorite")}
-                onClick={() => void setFavorite(projectHistoryKey(project), true)}>☆</button>
+                onClick={(event) => void setFavorite(project, true, event.currentTarget)}><UiIcon name="star" size={18} /></button>
             </div>)}
           </div>}
         </div>}

@@ -38,6 +38,7 @@ import sendIcon from "../assets/icons/lucide/send.svg";
 import settingsIcon from "../assets/icons/lucide/settings.svg";
 import slidersHorizontalIcon from "../assets/icons/lucide/sliders-horizontal.svg";
 import stickyNoteIcon from "../assets/icons/lucide/sticky-note.svg";
+import starIcon from "../assets/icons/lucide/star.svg";
 import terminalIcon from "../assets/icons/lucide/square-terminal.svg";
 import trashIcon from "../assets/icons/lucide/trash-2.svg";
 import undoIcon from "../assets/icons/lucide/undo-2.svg";
@@ -75,6 +76,7 @@ export type UiIconName =
   | "pencil"
   | "search"
   | "sticky-note"
+  | "star"
   | "image-plus"
   | "image"
   | "file"
@@ -131,6 +133,7 @@ const ICONS: Record<UiIconName, string> = {
   pencil: pencilIcon,
   search: searchIcon,
   "sticky-note": stickyNoteIcon,
+  star: starIcon,
   "image-plus": imagePlusIcon,
   image: imageIcon,
   file: fileIcon,

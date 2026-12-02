@@ -102,6 +102,13 @@ export type DuoCommand =
   | { action: "cursor"; cardId: string; x: number; y: number; design?: DuoCursorDesign; nickname?: string };
 export interface DuoReply { state: DuoState; snapshot?: DuoSnapshot; invitation?: string; error?: string }
 
+/** Duo input is limited in UTF-16 units, but each chunk is encoded separately as UTF-8. */
+export function duoInputChunk(text: string, start = 0): string {
+  let end = Math.min(start + 4096, text.length);
+  if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+  return text.slice(start, end);
+}
+
 /** Merge wire deltas without losing terminal history, documents or deleted cards. */
 export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSnapshot): DuoSnapshot {
   if (!previous) return next;
@@ -126,7 +133,8 @@ export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSna
       const start = card.output.startOffset;
       const oldStart = old.output.outputOffset - old.output.buffer.length;
       if (start >= oldStart && start <= old.output.outputOffset) {
-        output = { ...card.output, buffer: (old.output.buffer.slice(0, start - oldStart) + card.output.buffer).slice(-32768), restorePrefix: card.output.restorePrefix ?? old.output.restorePrefix };
+        const buffer = (old.output.buffer.slice(0, start - oldStart) + card.output.buffer).slice(-32768);
+        output = { ...card.output, buffer, startOffset: card.output.outputOffset - buffer.length, restorePrefix: card.output.restorePrefix ?? old.output.restorePrefix };
       }
     }
     return { ...card, ...(output ? { output } : {}) };

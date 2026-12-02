@@ -7,6 +7,7 @@ import type {
 } from "../../../../shared/evenG2";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
+import { CompanionLink } from "./CompanionLink";
 import { pollWhileOpen } from "./settingsPolling";
 import "./evenG2Controls.css";
 
@@ -879,9 +880,7 @@ export function EvenG2Controls({
           {isBrowserMode ? (
             <p>
               {t(locale, isUsbMode ? "webCompanionUsbPairOpen" : "webCompanionPairOpen")}{" "}
-              <a href={`${state.config.publicOrigin}/mobile/`} target="_blank" rel="noreferrer">
-                {state.config.publicOrigin}/mobile/
-              </a>
+              <CompanionLink origin={state.config.publicOrigin} onError={setError} />
               {t(locale, "webCompanionPairInstructions")}
             </p>
           ) : (
@@ -1052,9 +1051,7 @@ export function EvenG2Controls({
               <p className="g2-muted">
                 {t(locale, "usbCompanionStatus")}{" "}
                 {state.config.enabled ? t(locale, "evenG2Enabled") : t(locale, "evenG2Off")} ·{" "}
-                <a href={`${USB_ORIGIN}/mobile/`} target="_blank" rel="noreferrer">
-                  {USB_ORIGIN}/mobile/
-                </a>
+                <CompanionLink origin={USB_ORIGIN} onError={setError} />
               </p>
               {connectionControls}
             </div>
@@ -1117,9 +1114,7 @@ export function EvenG2Controls({
               <p className="g2-muted">
                 {t(locale, "webCompanionStatus")}{" "}
                 {state.config.enabled ? t(locale, "evenG2Enabled") : t(locale, "evenG2Off")} ·{" "}
-                <a href={`${state.config.publicOrigin}/mobile/`} target="_blank" rel="noreferrer">
-                  {state.config.publicOrigin}/mobile/
-                </a>
+                <CompanionLink origin={state.config.publicOrigin} onError={setError} />
               </p>
               {connectionControls}
             </div>

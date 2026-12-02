@@ -89,6 +89,25 @@ export class LocalLink {
       throw new Error("invalid-local-bootstrap");
     return { version: 1, computer: this.identity.computer, key, bootstrapId: id, origins };
   }
+  // A phone can return after rejection, expiry or restart. Its old key proves which computer
+  // issued the request. Answer only the discovery probe and final decision, without accessing
+  // active sessions or cached responses from a formerly approved device.
+  private async inactivePairingReply(packet: LocalPacket, deviceId: string): Promise<LocalPacket> {
+    if (packet.data.length > 1024 || this.active >= 8) throw new Error("local-device-unavailable");
+    this.active++;
+    try {
+      const connection = this.deviceConnection(deviceId, []);
+      const request = await unsealLocal<LocalRequest>(connection, packet, "request");
+      validateLocalRequest(request);
+      if (request.method === "GET" && request.path === "/g2/api/home" && !request.token)
+        return await sealLocal(connection, { status: 401, body: { error: "unauthorized" } }, "response", packet.id);
+      if (request.method === "GET" && request.path === "/g2/api/pair-status" && request.token)
+        return await sealLocal(connection, { status: 200, body: { state: "rejected" } }, "response", packet.id);
+      throw new Error("local-device-unavailable");
+    } finally {
+      this.active--;
+    }
+  }
   async receive(
     packet: LocalPacket,
     forward: (request: LocalRequest) => Promise<LocalResponse>,
@@ -98,15 +117,15 @@ export class LocalLink {
     const now = Date.now();
     for (const [id, bootstrap] of this.bootstraps)
       if (bootstrap.until <= now) this.bootstraps.delete(id);
+    if (packet.deviceId && !activeDevice(packet.deviceId))
+      return this.inactivePairingReply(packet, packet.deviceId);
     const route = packet.deviceId
       ? `device:${packet.deviceId}`
       : packet.bootstrapId
         ? `bootstrap:${packet.bootstrapId}`
         : "";
     const connection = packet.deviceId
-      ? activeDevice(packet.deviceId)
-        ? this.deviceConnection(packet.deviceId, [])
-        : null
+      ? this.deviceConnection(packet.deviceId, [])
       : packet.bootstrapId && this.bootstraps.has(packet.bootstrapId)
         ? this.bootstrapConnection(
             packet.bootstrapId,

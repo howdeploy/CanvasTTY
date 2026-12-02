@@ -921,6 +921,7 @@ button { border: 0; }
 .launch-projects__select { min-width: 0; padding: 8px 10px; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .launch-projects__favorite .launch-projects__select { max-width: 220px; font-weight: 800; }
 .launch-projects__star { flex: 0 0 36px; display: grid; place-items: center; }
+.launch-projects__star-icon { width: 18px; height: 18px; }
 .launch-projects__star[aria-pressed="true"] { color: white; background: var(--surface); }
 .launch-projects__recent { min-height: 0; flex: 0 1 auto; margin-top: 10px; display: flex; flex-direction: column; }
 .launch-dialog > :not(.launch-projects__recent) { flex-shrink: 0; }

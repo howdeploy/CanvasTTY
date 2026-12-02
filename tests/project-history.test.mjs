@@ -102,6 +102,26 @@ test("environment projects merge trailing separators while preserving favorites 
   }
 });
 
+test("local identity removes internal dots and duplicate separators without resolving parent components", () => {
+  for (const [platform, first, second, parent, expected] of [
+    ["linux", "/projects/app", "/projects//./app", "/projects/link/../app", "/projects//./app"],
+    ["win32", "C:\\Projects\\App", "c:/projects//./app", "C:/projects/link/../app", "c:/projects//./app"]
+  ]) {
+    let history = recordProjectLaunch([], first, undefined, 1, platform);
+    history[0].favorite = true;
+    history = recordProjectLaunch(history, second, undefined, 2, platform);
+    assert.equal(history.length, 1);
+    assert.equal(history[0].path, expected);
+    assert.equal(history[0].favorite, true);
+    history = recordProjectLaunch(history, parent, undefined, 3, platform);
+    assert.equal(history.length, 2);
+  }
+  const environment = { pluginId: "example.env", kind: "host" };
+  let history = recordProjectLaunch([], "/projects/app", environment, 1, "linux");
+  history = recordProjectLaunch(history, "/projects//./app", environment, 2, "linux");
+  assert.equal(history.length, 2);
+});
+
 test("saved local paths keep parent components until the filesystem resolves them", () => {
   const history = normalizeProjectHistory([{ path: "/work/link/..", lastLaunchedAt: 1, favorite: true }], "linux");
   assert.equal(history[0].path, "/work/link/..");

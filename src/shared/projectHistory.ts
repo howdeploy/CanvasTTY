@@ -8,9 +8,16 @@ export function projectEnvironmentKey(environment?: SessionEnvironmentChoice | n
 
 export function historyPathIdentity(path: string, environment: boolean, platform: string): string {
   const windows = platform === "win32" || platform === "windows";
-  const withoutDots = path.replace(windows ? /(?:[\\/]\.)+$/ : /(?:\/\.)+$/, "");
-  const identity = !withoutDots ? "/" : windows && /^[a-z]:$/i.test(withoutDots) ? `${withoutDots}\\` : withoutDots;
-  return !environment && windows ? identity.replace(/\//g, "\\").toLowerCase() : identity;
+  if (environment) {
+    const withoutDots = path.replace(windows ? /(?:[\\/]\.)+$/ : /(?:\/\.)+$/, "");
+    return !withoutDots ? "/" : windows && /^[a-z]:$/i.test(withoutDots) ? `${withoutDots}\\` : withoutDots;
+  }
+  const separator = windows ? /[\\/]+/ : /\/+/;
+  const prefix = windows ? (/^[\\/]{2}/.test(path) ? "\\\\" : /^[\\/]/.test(path) ? "\\" : "") : path.startsWith("/") ? "/" : "";
+  const parts = path.split(separator).filter((part) => part && part !== ".");
+  const identity = prefix + parts.join(windows ? "\\" : "/");
+  if (windows && /^[a-z]:$/i.test(identity)) return `${identity.toLowerCase()}\\`;
+  return windows ? identity.toLowerCase() : identity || "/";
 }
 
 export function projectHistoryKey(project: Pick<ProjectHistoryEntry, "path" | "environment">): string {

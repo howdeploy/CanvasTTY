@@ -10,6 +10,7 @@ import type {
 } from "../../../../shared/contracts";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { UiIcon } from "../../components/UiIcon";
+import starIcon from "../../assets/icons/lucide/star.svg";
 import { t } from "../../lib/i18n";
 import { PROVIDERS } from "../../lib/providers";
 import { directoryPathFromClipboard } from "../../lib/directoryPathFromClipboard";
@@ -72,6 +73,7 @@ export function AgentLaunchDialog({
   const [environmentKey, setEnvironmentKey] = useState<{ choice: SessionEnvironmentChoice; key: string } | null>(null);
   const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => setEnvironment(choice), []);
   const locale = settings.locale;
+  const starStyle = { "--ui-icon-source": `url("${starIcon}")` } as React.CSSProperties;
 
   useEffect(() => {
     if (!provider) { pendingFocus.current = null; return; }
@@ -230,7 +232,7 @@ export function AgentLaunchDialog({
               onClick={() => selectProject(project.path)}>{projectFolderName(project.path, platform)}</button>
             <button type="button" className="launch-projects__star" aria-pressed="true" data-project-key={projectHistoryKey(project)}
               aria-label={`${t(locale, "removeProjectFavorite")}: ${project.path}`} title={t(locale, "removeProjectFavorite")}
-              onClick={(event) => void setFavorite(project, false, event.currentTarget)}><UiIcon name="star" size={18} /></button>
+              onClick={(event) => void setFavorite(project, false, event.currentTarget)}><span className="ui-icon launch-projects__star-icon" aria-hidden="true" style={starStyle} /></button>
           </div>)}
         </div>}
         {recent.length > 0 && <div className="launch-projects__recent">
@@ -241,7 +243,7 @@ export function AgentLaunchDialog({
               <button type="button" className="launch-projects__select" title={project.path} onClick={() => selectProject(project.path)}>{project.path}</button>
               <button type="button" className="launch-projects__star" aria-pressed="false" data-project-key={projectHistoryKey(project)}
                 aria-label={`${t(locale, "addProjectFavorite")}: ${project.path}`} title={t(locale, "addProjectFavorite")}
-                onClick={(event) => void setFavorite(project, true, event.currentTarget)}><UiIcon name="star" size={18} /></button>
+                onClick={(event) => void setFavorite(project, true, event.currentTarget)}><span className="ui-icon launch-projects__star-icon" aria-hidden="true" style={starStyle} /></button>
             </div>)}
           </div>}
         </div>}

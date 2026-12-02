@@ -213,6 +213,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   homeAvatarWallpaper: null, mediaPath: null,
   mediaFit: "cover",
   lastDirectory: "/",
+  projectHistory: [],
   acknowledgedDangerousProfiles: [],
   homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
   homeLayout: structuredClone(DEFAULT_HOME_LAYOUT),
@@ -2432,6 +2433,7 @@ export function App(): React.JSX.Element {
         <AgentLaunchDialog
           provider={launchProvider}
           settings={settings}
+          projectsAvailable={!duoView.reply?.state.role || duoView.reply.state.role === "idle"}
           onClose={() => {
             setLaunchProvider(null);
             setLaunchPosition(null);

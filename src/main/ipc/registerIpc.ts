@@ -1,4 +1,6 @@
 import { readDuoResource } from '../../shared/readDuoResource';
+import { projectEnvironmentKey, projectHistoryKey } from '../../shared/projectHistory';
+import { projectHistoryEnvironment, recordProjectLaunch } from '../services/projectHistory';
 import { listSystemFonts } from "../services/systemFonts";
 import { AuthorThemeService } from "../services/AuthorThemeService";
 import { takeDuoInvitation } from "../services/DuoInvitation";
@@ -349,6 +351,15 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     },
     onChanged:reply=>{const window=getMainWindow();if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send(IPC.duoChanged,reply);},
     ...(process.env.CANVASTTY_DUO_LAB_OUTPUT&&process.env.CANVASTTY_DUO_LAB_PUBLIC_ONLY==='1'?{peerOptions:{localConnection:false,shareLocalAddress:false}}:{})});
+  terminals.configureProjectLaunch((path, environment) => {
+    const at = Date.now();
+    void settings.updateLatest((latest) => ({
+      projectHistory: recordProjectLaunch(latest.projectHistory, path, environment, at, process.platform)
+    })).then((updated) => {
+      const window = getMainWindow();
+      if (window && !window.isDestroyed()) window.webContents.send(IPC.settingsChanged, updated);
+    }).catch((error) => console.warn("CanvasTTY project history could not be saved.", error));
+  }, () => duo.state().role !== "guest");
   let authorThemes: AuthorThemeService | undefined;
   const authorThemeService = () => authorThemes ??= new AuthorThemeService(
     app.isPackaged ? join(process.resourcesPath, "appearance-presets") : join(app.getAppPath(), "assets"),
@@ -467,9 +478,28 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) throw new Error("Invalid history card position.");
     return agentChatHistory.resume(provider, id, position);
   });
+  ipcMain.handle(IPC.settingsProjectEnvironment, (event, environment: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    if (environment === null) return projectEnvironmentKey(null);
+    if (!environment || typeof environment !== "object" || Array.isArray(environment)) throw new Error("Invalid project environment.");
+    const choice = environment as import("../../shared/contracts").SessionEnvironmentChoice;
+    if (typeof choice.pluginId !== "string" || choice.pluginId.length > 200 || typeof choice.kind !== "string" || choice.kind.length > 128
+      || (choice.options !== undefined && (!choice.options || typeof choice.options !== "object" || Array.isArray(choice.options)
+        || Object.entries(choice.options).some(([key, value]) => key.length > 200 || (typeof value !== "boolean" && (typeof value !== "string" || value.length > 200)))
+        || Object.keys(choice.options).length > 64))) throw new Error("Invalid project environment.");
+    return projectEnvironmentKey(projectHistoryEnvironment(choice));
+  });
+  ipcMain.handle(IPC.settingsProjectFavorite, async (event, key: unknown, favorite: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    if (typeof key !== "string" || key.length > 10000 || typeof favorite !== "boolean") throw new Error("Invalid project favorite.");
+    const next = await settings.updateLatest((latest) => ({ projectHistory: latest.projectHistory.map((project) =>
+      projectHistoryKey(project) === key ? { ...project, favorite } : project) }));
+    getMainWindow()?.webContents.send(IPC.settingsChanged, next);
+  });
   ipcMain.handle(IPC.settingsUpdate, async (event, patch: Partial<AppSettings>) => {
     assertMainRenderer(event, getMainWindow);
-    const next = await settings.update(patch);
+    const { projectHistory: _projectHistory, ...safePatch } = patch;
+    const next = await settings.update(safePatch);
     agentChatHistory.settingsChanged();
     await applyBrowserSettings(next);
     return next;

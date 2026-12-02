@@ -1,4 +1,5 @@
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
+import { normalizeProjectHistory } from "./projectHistory.ts";
 import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shared/canvasDuo.ts";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -126,6 +127,7 @@ const SHORTCUT_MODIFIERS = new Set(["Ctrl", "Alt", "Shift", "Meta"]);
 export class SettingsStore {
   private readonly filePath: string;
   private readonly platform: CanvasNavigationPlatform;
+  private readonly projectPlatform: string;
   private value: AppSettings;
   private hasPersistedLegacyWheelCapture = false;
   private writeQueue = Promise.resolve();
@@ -136,6 +138,7 @@ export class SettingsStore {
   constructor(userDataPath: string, systemLocale: string, platform: string = process.platform, availability?: AgentCliAvailability) {
     this.filePath = join(userDataPath, "settings.json");
     this.platform = canvasNavigationPlatform(platform);
+    this.projectPlatform = platform;
     this.availableProviders = new Set(availability
       ? AGENT_PROVIDERS.filter((provider) => availability[provider])
       : AGENT_PROVIDERS);
@@ -275,7 +278,7 @@ export class SettingsStore {
       const normalized = normalizeSettings(migratedCandidate, {
         ...this.value,
         useScrollWheelToZoom: true
-      }, this.platform);
+      }, this.platform, this.projectPlatform);
       this.value = filterUnavailableProviders(normalized, this.availableProviders);
       const availabilityChanged = providerSelectionsChanged(normalized, this.value);
       if (!this.value.persistCanvasRegions) this.value.canvasRegions = [];
@@ -353,7 +356,7 @@ export class SettingsStore {
         ? { ...updatePatch, canvasWheelOverride: defaultCanvasWheelBinding(this.platform) }
         : updatePatch;
       const nextValue = filterUnavailableProviders(
-        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform),
+        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform),
         this.availableProviders
       );
 
@@ -502,6 +505,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     mediaPath: null,
     mediaFit: "cover",
     lastDirectory: homedir(),
+    projectHistory: [],
     acknowledgedDangerousProfiles: [],
     apiProfiles: [],
     homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
@@ -587,7 +591,8 @@ export function normalizeApiProfiles(
 export function normalizeSettings(
   candidate: unknown,
   fallback: AppSettings,
-  platform: CanvasNavigationPlatform = canvasNavigationPlatform(process.platform)
+  platform: CanvasNavigationPlatform = canvasNavigationPlatform(process.platform),
+  projectPlatform: string = process.platform
 ): AppSettings {
   if (!candidate || typeof candidate !== "object") {
     return fallback;
@@ -846,6 +851,7 @@ export function normalizeSettings(
     lastDirectory: typeof source.lastDirectory === "string" && source.lastDirectory.length > 0
       ? source.lastDirectory
       : fallback.lastDirectory,
+    projectHistory: normalizeProjectHistory(source.projectHistory ?? fallback.projectHistory, projectPlatform),
     acknowledgedDangerousProfiles: [...new Set(acknowledged)],
   apiProfiles: normalizeApiProfiles(source.apiProfiles, fallback.apiProfiles ?? []),
     homeGridSize,

@@ -589,6 +589,7 @@ export interface AppSettings {
   mediaPath: string | null;
   mediaFit: MediaFit;
   lastDirectory: string;
+  projectHistory: ProjectHistoryEntry[];
   acknowledgedDangerousProfiles: AgentProviderId[];
   apiProfiles: ApiProfile[];
   homeGridSize: HomeGridSize;
@@ -1058,6 +1059,13 @@ export interface PluginEnvironmentKeeps {
   isolated?: boolean;
   /** The environment itself confines the agent to the project (for example a container that mounts only it). */
   confines?: boolean;
+}
+
+export interface ProjectHistoryEntry {
+  path: string;
+  environment?: SessionEnvironmentChoice;
+  lastLaunchedAt: number;
+  favorite: boolean;
 }
 
 export interface SessionEnvironmentChoice {
@@ -1998,6 +2006,8 @@ export interface CanvasTTYApi {
   settings: {
     get(): Promise<AppSettings>;
     update(patch: Partial<AppSettings>): Promise<AppSettings>;
+    setProjectFavorite(key: string, favorite: boolean): Promise<void>;
+    projectEnvironmentKey(environment: SessionEnvironmentChoice | null): Promise<string>;
     onChanged(listener: (settings: AppSettings) => void): () => void;
   };
   authorThemes: {
@@ -2258,6 +2268,8 @@ export const IPC = {
   authorThemesApply: "author-themes:apply",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
+  settingsProjectFavorite: "settings:project-favorite",
+  settingsProjectEnvironment: "settings:project-environment",
   settingsChanged: "settings:changed",
   terminalBorderSkinsList: "terminal-border-skins:list",
   terminalBorderSkinsGet: "terminal-border-skins:get",

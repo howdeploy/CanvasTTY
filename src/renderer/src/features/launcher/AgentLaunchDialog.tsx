@@ -21,6 +21,7 @@ import {
   resolveDefaultLaunchProfile
 } from "../../../../shared/autoMode";
 import { PROFILE_LABELS, profileNoteKey } from "../../lib/launchProfiles";
+import { projectEnvironmentKey, projectFolderName, projectHistoryKey } from "../../../../shared/projectHistory";
 
 /** The mode the launcher starts in for this CLI: the person's default, else the next one the CLI has. */
 export function initialProfile(provider: ProviderId, settings: AppSettings, platform: string): LaunchProfileId {
@@ -31,6 +32,7 @@ interface AgentLaunchDialogProps {
   /** "terminal" opens it only while a plugin environment applies to terminals (folder and Where). */
   provider: ProviderId | null;
   settings: AppSettings;
+  projectsAvailable: boolean;
   onClose(): void;
   onAcknowledge(provider: AgentProviderId): Promise<void>;
   /** Persists `agentControlEnabled: true`; only ever called from the explicit button. */
@@ -48,6 +50,7 @@ interface AgentLaunchDialogProps {
 export function AgentLaunchDialog({
   provider,
   settings,
+  projectsAvailable,
   onClose,
   onAcknowledge,
   onEnableAgentControl,
@@ -60,9 +63,11 @@ export function AgentLaunchDialog({
   const [confirmDanger, setConfirmDanger] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recentOpen, setRecentOpen] = useState(false);
   const [launchOptions, setLaunchOptions] = useState<Record<string, PluginLaunchValues>>({});
   const changeLaunchOptions = useCallback((options: Record<string, PluginLaunchValues>) => setLaunchOptions(options), []);
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
+  const [environmentKey, setEnvironmentKey] = useState<{ choice: SessionEnvironmentChoice; key: string } | null>(null);
   const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => setEnvironment(choice), []);
   const locale = settings.locale;
 
@@ -72,8 +77,18 @@ export function AgentLaunchDialog({
     setRole("agent");
     setCwd(settings.lastDirectory);
     setConfirmDanger(false);
+    setRecentOpen(false);
     setError(null);
   }, [provider, settings.lastDirectory]);
+
+  useEffect(() => {
+    let active = true;
+    setEnvironmentKey(null);
+    if (environment) void window.canvasTTY.settings.projectEnvironmentKey(environment).then((key) => {
+      if (active) setEnvironmentKey({ choice: environment, key });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [environment]);
 
   useEffect(() => {
     if (!provider) return;
@@ -93,6 +108,15 @@ export function AgentLaunchDialog({
   // An orchestrator without the endpoint would be a plain session with a
   // misleading badge, so the launch waits for the explicit enable button.
   const endpointMissing = role === "orchestrator" && !settings.agentControlEnabled;
+  const projects = projectsAvailable ? settings.projectHistory.filter((project) =>
+    projectEnvironmentKey(project.environment) === (environment ? (environmentKey?.choice === environment ? environmentKey.key : null) : projectEnvironmentKey(null))) : [];
+  const favorites = projects.filter((project) => project.favorite);
+  const recent = projects.filter((project) => !project.favorite);
+  const selectProject = (path: string): void => { setCwd(path); setError(null); };
+  const setFavorite = async (key: string, favorite: boolean): Promise<void> => {
+    try { await window.canvasTTY.settings.setProjectFavorite(key, favorite); setError(null); }
+    catch { setError(t(locale, "projectFavoriteFailed")); }
+  };
 
   const enableEndpoint = async (): Promise<void> => {
     setBusy(true);
@@ -143,7 +167,9 @@ export function AgentLaunchDialog({
         environment ?? undefined);
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t(locale, "launchFailed"));
+      const message = reason instanceof Error ? reason.message : "";
+      setError(message.includes("Project folder does not exist:")
+        ? `${t(locale, "projectDirectoryUnavailable")} ${cwd}` : message || t(locale, "launchFailed"));
     } finally {
       setBusy(false);
     }
@@ -175,6 +201,28 @@ export function AgentLaunchDialog({
             </button>
           </div>
         </div>
+
+        {favorites.length > 0 && <div className="launch-projects__favorites" role="group" aria-label={t(locale, "favoriteProjects")}>
+          {favorites.map((project) => <div className="launch-projects__favorite" key={projectHistoryKey(project)}>
+            <button type="button" className="launch-projects__select" title={project.path} aria-label={project.path}
+              onClick={() => selectProject(project.path)}>{projectFolderName(project.path, platform)}</button>
+            <button type="button" className="launch-projects__star" aria-pressed="true"
+              aria-label={`${t(locale, "removeProjectFavorite")}: ${project.path}`} title={t(locale, "removeProjectFavorite")}
+              onClick={() => void setFavorite(projectHistoryKey(project), false)}>★</button>
+          </div>)}
+        </div>}
+        {recent.length > 0 && <div className="launch-projects__recent">
+          <button type="button" className="launch-projects__toggle" aria-expanded={recentOpen}
+            onClick={() => setRecentOpen((open) => !open)}>{t(locale, "recentProjects")} <UiIcon name="chevron" size={16} /></button>
+          {recentOpen && <div className="launch-projects__list">
+            {recent.map((project) => <div className="launch-projects__row" key={projectHistoryKey(project)}>
+              <button type="button" className="launch-projects__select" title={project.path} onClick={() => selectProject(project.path)}>{project.path}</button>
+              <button type="button" className="launch-projects__star" aria-pressed="false"
+                aria-label={`${t(locale, "addProjectFavorite")}: ${project.path}`} title={t(locale, "addProjectFavorite")}
+                onClick={() => void setFavorite(projectHistoryKey(project), true)}>☆</button>
+            </div>)}
+          </div>}
+        </div>}
 
         {!isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>
           <button className={role === "agent" ? "profile-button profile-button--active" : "profile-button"} type="button" aria-pressed={role === "agent"} onClick={() => setRole("agent")}>{t(locale, "roleAgent")}</button>

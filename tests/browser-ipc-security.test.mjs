@@ -5,6 +5,8 @@ import * as url from "node:url";
 import * as paths from "node:path";
 import * as crypto from "node:crypto";
 import * as resourceReader from "../src/shared/readDuoResource.ts";
+import * as projectHistory from "../src/shared/projectHistory.ts";
+import * as projectHistoryService from "../src/main/services/projectHistory.ts";
 import * as duoDocument from "../src/shared/duoDocument.ts";
 import * as duoFiles from "../src/main/services/DuoFileTransferService.ts";
 import { runInNewContext } from "node:vm";
@@ -44,6 +46,8 @@ async function ipcModules({ platform = process.platform, shell = {}, terminalFil
     "../services/DuoFileTransferService":duoFiles,
     "../../shared/duoDocument":duoDocument,
     "../../shared/readDuoResource":resourceReader,
+    "../../shared/projectHistory": projectHistory,
+    "../services/projectHistory": projectHistoryService,
     "node:path":paths,"node:crypto":crypto,
     electron: { shell, app: { getPath: () => tmpdir(), getVersion:()=>"1.8.7", once() {} } },
     "../services/workspacePresetLayout": workspacePresetLayout,
@@ -116,6 +120,8 @@ test("channels that change settings, plugins, secrets or terminals accept only t
     "workspacePresetsRestore",
     "workspacePresetsRemove",
     "settingsUpdate",
+    "settingsProjectFavorite",
+    "settingsProjectEnvironment",
     "authorThemesApply",
     "mediaRead",
     "pluginsPreviewInstall",
@@ -208,7 +214,7 @@ test("registered privileged handlers refuse foreign frames before side effects",
   registerIpc(ipc, {
     getMainWindow: () => window,
     browser: { navigate: record("navigate") },
-    terminals: { input: record("input") }
+    terminals: { input: record("input"), configureProjectLaunch() {} }
   });
   registerMaterialIpc(ipc, {
     getMainWindow: () => window, materials: { addPaths: record("addPaths") }
@@ -257,7 +263,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
     const { window, event } = rendererIdentity();
     const handlers = new Map();
     registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
-      getMainWindow: () => window, terminals: { getMetadata: () => ({ cwd: "/work" }) },
+      getMainWindow: () => window, terminals: { getMetadata: () => ({ cwd: "/work" }), configureProjectLaunch() {} },
       mascots: { errorLog: async () => path }
     });
     for (const channel of [contracts.IPC.terminalOpenFile, contracts.IPC.mascotsOpenLog]) {

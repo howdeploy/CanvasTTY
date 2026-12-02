@@ -122,6 +122,7 @@ const MIN_TERMINAL_SIZE = { width: 420, height: 260 };
 const MAX_TERMINAL_SIZE = { width: 1_600, height: 1_100 };
 
 interface ManagedSession {
+  projectLaunch?: { path: string; environment?: SessionEnvironmentChoice };
   metadata: SessionMetadata;
   process: IPty | null;
   cols: number;
@@ -287,6 +288,8 @@ export class TerminalManager {
   private readonly agentBrowser?: AgentBrowserLaunchCoordinator;
   private readonly agentRuntime?: AgentRuntimeLaunchCoordinator;
   private readonly spawnPty: typeof pty.spawn;
+  private onProjectLaunch: ((path: string, environment?: SessionEnvironmentChoice) => void) | null = null;
+  private personProjectLaunchAllowed: () => boolean = () => true;
   private readonly platform: NodeJS.Platform;
   // Renderer-reported card visibility, keyed by session and holding the
   // outputOffset at the moment it was hidden: the last offset the card saw.
@@ -366,6 +369,11 @@ export class TerminalManager {
     this.spawnPty = spawnPty;
     this.platform = platform;
     this.lifecycleHooksEnabled = lifecycleHooksEnabled;
+  }
+
+  configureProjectLaunch(listener: (path: string, environment?: SessionEnvironmentChoice) => void, allowed: () => boolean = () => true): void {
+    this.onProjectLaunch = listener;
+    this.personProjectLaunchAllowed = allowed;
   }
 
   /** The operating-system isolation layer around delegated and non-manual agents (isolation/AgentIsolation.ts). */
@@ -854,6 +862,8 @@ export class TerminalManager {
     if (configured) metadata.configuredMode = configured;
 
     const session: ManagedSession = {
+      ...(origin === "person" && request.provider !== "terminal" && !request.resumeThreadId
+        ? { projectLaunch: { path: request.cwd, ...(environmentChoice ? { environment: environmentChoice } : {}) } } : {}),
       metadata,
       process: launched.process,
       cols: INITIAL_TERMINAL_COLS,
@@ -910,6 +920,7 @@ export class TerminalManager {
     const session = this.sessions.get(id);
     if (!session) throw new Error("Terminal session does not exist.");
     if (session.metadata.exitCode === null) throw new Error("Terminal session is still running.");
+    delete session.projectLaunch;
     const environment = session.extras.environment;
     if (environment && !this.environmentUsable(environment)) {
       // Never run a placed session locally instead of where it belongs.
@@ -2650,6 +2661,12 @@ export class TerminalManager {
   }
 
   private bindProcess(id: string, session: ManagedSession, process: IPty): void {
+    const project = session.projectLaunch;
+    delete session.projectLaunch;
+    if (project) {
+      try { if (this.personProjectLaunchAllowed()) this.onProjectLaunch?.(project.path, project.environment); }
+      catch (error) { console.warn("CanvasTTY project history could not be recorded.", error); }
+    }
     session.outputPausedProcess = undefined;
     session.launchOutputOffset = session.outputOffset;
     session.openCodeStartup = waitsForOpenCodeStartup(session.metadata.provider) ? new OpenCodeStartupReadiness() : undefined;

@@ -449,6 +449,7 @@ export function App(): React.JSX.Element {
   /** Monotonic per-card read sequence, so a slow earlier read cannot overwrite a newer one. */
   const fileReadSequence = useRef<Record<string, number>>({});
   const fileRootRequests = useRef<Record<string, symbol>>({});
+  const fileFolderPickers = useRef<Record<string, symbol>>({});
   const fileRuntimeSpecs = useRef(new Map<string,string>());
   const fileRuntimeWorkspace = useRef('');
   const [launchProvider, setLaunchProvider] = useState<ProviderId | null>(null);
@@ -1365,19 +1366,23 @@ export function App(): React.JSX.Element {
       return;
     }
     const request = Symbol();
-    fileRootRequests.current[id] = request;
+    // A pending picker leaves the current registration, list and preview owned by the card.
+    fileFolderPickers.current[id] = request;
+    const ownsPicker = (): boolean => fileFolderPickers.current[id] === request
+      && settingsRef.current.fileCards.some(card => card.id === id);
     void (async () => {
       try {
         const descriptor = await window.canvasTTY.files.openFolder();
         if (!descriptor) return;
         // A superseded or closed card no longer owns this newly registered root.
-        if (fileRootRequests.current[id] !== request
-          || !settingsRef.current.fileCards.some((card) => card.id === id)) {
+        if (!ownsPicker()) {
           void window.canvasTTY.files.closeRoot(descriptor.rootId).catch(() => undefined);
           return;
         }
+        fileRootRequests.current[id] = request;
         releaseFileCardRoot(id);
         fileReadSequence.current[id] = (fileReadSequence.current[id] ?? 0) + 1;
+        fileSearchSequence.current[id] = (fileSearchSequence.current[id] ?? 0) + 1;
         updateFileCard(id, {
           root: { rootType: "folder" },
           label: descriptor.label,
@@ -1387,14 +1392,15 @@ export function App(): React.JSX.Element {
         });
         await loadFileRoot(id, descriptor, request);
       } catch (error) {
-        if (fileRootRequests.current[id] !== request
-          || !settingsRef.current.fileCards.some((card) => card.id === id)) return;
-        updateFileCardRuntime(id, () => ({ loading: false, error: fileErrorMessage(error) }));
+        if (ownsPicker()) updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) }));
+      } finally {
+        if (fileFolderPickers.current[id] === request) delete fileFolderPickers.current[id];
       }
     })();
   }, [loadFileRoot, releaseFileCardRoot, updateFileCard, updateFileCardRuntime]);
 
-  const navigateFileFolder = useCallback((id: string, path: string): void => {
+  const navigateFileFolder = useCallback((id: string, path: string, initialFolder = false): void => {
+    if (!initialFolder) delete fileFolderPickers.current[id];
     const request = Symbol();
     fileRootRequests.current[id] = request;
     updateFileCardRuntime(id, () => ({ loading: true, error: null }));
@@ -1506,6 +1512,7 @@ export function App(): React.JSX.Element {
    */
   const restoreFileCard = useCallback(async (card: FileCard): Promise<void> => {
     const request = Symbol();
+    delete fileFolderPickers.current[card.id];
     fileRootRequests.current[card.id] = request;
     const reference = fileCardToRootReference(card);
     if (!reference) {
@@ -1605,7 +1612,7 @@ export function App(): React.JSX.Element {
     if(fileRuntimeWorkspace.current!==workspace){fileRuntimeWorkspace.current=workspace;fileRuntimeSpecs.current.clear();}
     const ids=new Set(settings.fileCards.map(card=>card.id));
     for(const id of fileRuntimeSpecs.current.keys())if(!ids.has(id)){
-      fileRuntimeSpecs.current.delete(id);delete fileRootRequests.current[id];releaseFileCardRoot(id);
+      fileRuntimeSpecs.current.delete(id);delete fileRootRequests.current[id];delete fileFolderPickers.current[id];releaseFileCardRoot(id);
       setFileCardRuntime(current=>{const next={...current};delete next[id];return next;});
     }
     for(const card of settings.fileCards){
@@ -1624,6 +1631,7 @@ export function App(): React.JSX.Element {
     delete fileSearchSequence.current[id];
     delete fileReadSequence.current[id];
     delete fileRootRequests.current[id];
+    delete fileFolderPickers.current[id];
     setFileCardRuntime((current) => {
       if (!(id in current)) return current;
       const next = { ...current };
@@ -1669,7 +1677,7 @@ export function App(): React.JSX.Element {
     } else {
       void window.canvasTTY.files.locations().then(locations => {
         const home = locations.find(place => place.kind === "home") ?? locations[0];
-        if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path);
+        if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path, true);
       }).catch(error => updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) })));
     }
     setActiveSessionId(null);

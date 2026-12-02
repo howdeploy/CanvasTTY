@@ -161,3 +161,17 @@ test('partial preset restore includes open Claude cards when deciding whether to
   await manager.restoreWorkspaceSessions([saved[1]], 'continue');
   assert.equal(calls.at(-1).args.includes('--continue'), true);
 });
+
+test('legacy small Files cards keep their saved dimensions through load, save and preset capture', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'canvas-legacy-files-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = new SettingsStore(dir, 'en');
+  const card = { id: 'legacy-files', root: { rootType: 'folder' }, position: { x: 7, y: 9 }, size: { width: 240, height: 140 } };
+  const path = join(dir, 'settings.json');
+  await writeFile(path, JSON.stringify({ ...store.get(), fileCards: [card] }));
+  await store.load();
+  assert.deepEqual(store.get().fileCards[0].size, card.size);
+  assert.deepEqual(capturePresetLayout(store.get(), []).fileCards[0].size, card.size);
+  await store.update({ locale: 'ru' });
+  assert.deepEqual(JSON.parse(await readFile(path, 'utf8')).fileCards[0].size, card.size);
+});

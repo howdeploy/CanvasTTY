@@ -1417,6 +1417,9 @@ export interface FileCard extends SessionBounds {
   expandedFolders: string[];
 }
 
+export const FILE_CARD_MIN_SIZE: Size = { width: 480, height: 360 };
+export const FILE_CARD_MAX_SIZE: Size = { width: 1_600, height: 1_200 };
+
 export interface BrowserViewportClipBounds extends Size {
   x: number;
   y: number;

@@ -62,6 +62,7 @@ import {
   keyboardPresetShortcuts,
   shortcutsShareContext,
   DEFAULT_UI_SCALE,
+  FILE_CARD_MAX_SIZE,
   HOME_GRID_MAX_COLUMNS,
   HOME_GRID_MAX_ROWS,
   PROVIDER_SECRET_IDS,
@@ -1270,8 +1271,9 @@ export function normalizeFileCards(
       expandedFolders,
       position: { x: source.position.x, y: source.position.y },
       size: {
-        width: clamp(source.size.width, 240, 1_600),
-        height: clamp(source.size.height, 140, 1_100)
+        // Older settings and presets can store cards smaller than the current resize handles allow.
+        width: clamp(source.size.width, 240, FILE_CARD_MAX_SIZE.width),
+        height: clamp(source.size.height, 140, FILE_CARD_MAX_SIZE.height)
       }
     });
     ids.add(source.id);

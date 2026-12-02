@@ -7,6 +7,7 @@ import type {
   Point,
   SessionBounds
 } from "../../../../shared/contracts";
+import { FILE_CARD_MIN_SIZE, FILE_CARD_MAX_SIZE } from "../../../../shared/contracts";
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
@@ -291,7 +292,7 @@ export function FileBrowserCard({
   };
 
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if ((event.target as HTMLElement).closest("button, input, [data-file-action]")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, [data-file-action]")) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     dragState.current = {
       pointerId: event.pointerId,
@@ -301,10 +302,14 @@ export function FileBrowserCard({
     };
   };
 
-  const drag = (event: React.PointerEvent<HTMLElement>): void => {
+  const drag = (event: React.PointerEvent<HTMLElement>, final = false): void => {
     const state = dragState.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (event.buttons === 0) return;
+    if (event.buttons === 0 && !final) return;
+    if (event.clientX === state.startClient.x && event.clientY === state.startClient.y) {
+      applyBounds(state.startBounds);
+      return;
+    }
     const rawPosition = {
       x: state.startBounds.position.x + (event.clientX - state.startClient.x) / zoom,
       y: state.startBounds.position.y + (event.clientY - state.startClient.y) / zoom
@@ -317,14 +322,31 @@ export function FileBrowserCard({
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if (dragState.current?.pointerId !== event.pointerId) return;
+    if (event.type === "pointercancel") {
+      cancelDrag(event);
+      return;
+    }
+    drag(event, true);
     dragState.current = null;
     onChangeBounds(liveBounds.current);
   };
 
-  const cancelDrag = (): void => { dragState.current = null; };
-  const cancelResize = (): void => { resizeState.current = null; };
+  const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
+    const state = dragState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
+    dragState.current = null;
+    applyBounds(state.startBounds);
+  };
+
+  const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
+    const state = resizeState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
+    resizeState.current = null;
+    applyBounds(state.startBounds);
+  };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -337,10 +359,14 @@ export function FileBrowserCard({
     };
   };
 
-  const resize = (event: React.PointerEvent<HTMLDivElement>): void => {
+  const resize = (event: React.PointerEvent<HTMLDivElement>, final = false): void => {
     const state = resizeState.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (event.buttons === 0) return;
+    if (event.buttons === 0 && !final) return;
+    if (event.clientX === state.startClient.x && event.clientY === state.startClient.y) {
+      applyBounds(state.startBounds);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const deltaX = (event.clientX - state.startClient.x) / zoom;
@@ -360,13 +386,20 @@ export function FileBrowserCard({
       }
     };
     const constrained = constrainFileBrowserResize(raw, state.direction);
-    applyBounds(snapEnabled ? snapResize(constrained, state.direction, state.snapTargets) : constrained);
+    applyBounds(snapEnabled ? snapResize(constrained, state.direction, state.snapTargets, {
+      min: FILE_CARD_MIN_SIZE, max: FILE_CARD_MAX_SIZE
+    }) : constrained);
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (resizeState.current?.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.type === "pointercancel") {
+      cancelResize(event);
+      return;
+    }
+    resize(event, true);
     resizeState.current = null;
     onChangeBounds(liveBounds.current);
   };
@@ -837,8 +870,8 @@ function basename(relativePath: string): string {
 function constrainFileBrowserResize(bounds: SessionBounds, direction: ResizeDirection): SessionBounds {
   const right = bounds.position.x + bounds.size.width;
   const bottom = bounds.position.y + bounds.size.height;
-  const width = clamp(bounds.size.width, 480, 1_600);
-  const height = clamp(bounds.size.height, 360, 1_200);
+  const width = clamp(bounds.size.width, FILE_CARD_MIN_SIZE.width, FILE_CARD_MAX_SIZE.width);
+  const height = clamp(bounds.size.height, FILE_CARD_MIN_SIZE.height, FILE_CARD_MAX_SIZE.height);
   return {
     position: {
       x: direction.includes("w") ? right - width : bounds.position.x,

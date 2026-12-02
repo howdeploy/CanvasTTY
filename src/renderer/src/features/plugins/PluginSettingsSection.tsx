@@ -168,6 +168,7 @@ export function PluginSettingsSection({
     paginationAnchor.current = scroller && target
       ? { top: target.getBoundingClientRect().top, scroller, target }
       : null;
+    setSelectedShowcase(null);
     setShowcasePage(page);
   };
   const installedPageCount = pageCount(plugins.length, INSTALLED_PAGE_SIZE);
@@ -187,7 +188,8 @@ export function PluginSettingsSection({
   // so a pending flow is read from the host status, not from the locally kept code.
   const githubFlowPending = !githubAuthorized && githubStatus?.deviceFlowState === "pending";
   const [showcasePreviews, setShowcasePreviews] = useState<Record<string, PluginInstallPreview>>({});
-  const [showcaseManifests, setShowcaseManifests] = useState<Record<string, PluginManifest>>({});
+  const [showcaseManifests, setShowcaseManifests] = useState<Record<string, PluginManifest | null>>({});
+  const [manifestRetry, setManifestRetry] = useState(0);
   const [selectedShowcase, setSelectedShowcase] = useState<string | null>(null);
   const [showcaseModules, setShowcaseModules] = useState<Record<string, string[]>>({});
   const [showcaseIcons, setShowcaseIcons] = useState<Record<string, string | null>>({});
@@ -248,7 +250,7 @@ export function PluginSettingsSection({
     try {
       const next = await onPreviewPlugin(sourceUrl.trim());
       setPreview(next);
-      setSelectedModules(next.manifest.modules?.filter((module) => module.defaultSelected).map((module) => module.id) ?? []);
+      setSelectedModules(defaultModules(next.manifest));
     } catch (reason) {
       setError(errorMessage(reason, t(locale, "pluginInstallFailed")));
     } finally {
@@ -312,59 +314,49 @@ export function PluginSettingsSection({
     }
   };
 
-  // Loads manifests (descriptions etc.) and icons only for the showcase/search page currently on
-  // screen, and only for entries that page has not already resolved. Previously the full result set
-  // was fetched right after search/showcase returned, which meant paging through results the user
-  // never scrolled to still cost a manifest and an icon request per entry.
+  const catalogResults = searchResults ?? showcase;
   useEffect(() => {
-    const results = searchResults ?? showcase;
-    if (!results || results.length === 0) return;
-    const pendingManifestUrls = unresolvedPageUrls(
-      results, showcasePage, SHOWCASE_PAGE_SIZE, new Set(Object.keys(showcaseManifests))
-    );
-    const pendingIconUrls = unresolvedPageUrls(
-      results, showcasePage, SHOWCASE_PAGE_SIZE, new Set(Object.keys(showcaseIcons))
-    );
-    if (pendingManifestUrls.length === 0 && pendingIconUrls.length === 0) return;
+    if (!catalogResults?.length) return;
+    const page = paginate(catalogResults, showcasePage, SHOWCASE_PAGE_SIZE);
+    const pending = page.filter((entry) => showcaseManifests[entry.fullName] === undefined);
+    if (!pending.length) return;
     let cancelled = false;
-    Promise.all([
-      pendingManifestUrls.length > 0
-        ? onPreviewManifests(pendingManifestUrls).catch(() => ({} as Record<string, PluginManifest>))
-        : Promise.resolve({} as Record<string, PluginManifest>),
-      pendingIconUrls.length > 0
-        ? onFetchPluginIcons(pendingIconUrls).catch(() => ({} as Record<string, string | null>))
-        : Promise.resolve({} as Record<string, string | null>)
-    ]).then(([manifests, icons]) => {
-      if (cancelled) return;
-      if (pendingManifestUrls.length > 0) {
-        setShowcaseManifests((current) => {
-          const next = { ...current };
-          for (const result of results) {
-            const manifest = manifests[result.url];
-            if (manifest) next[result.fullName] = manifest;
-          }
-          return next;
-        });
-      }
-      if (pendingIconUrls.length > 0) {
-        setShowcaseIcons((current) => {
-          const next = { ...current };
-          for (const result of results) {
-            const icon = icons[result.url];
-            if (icon !== undefined) next[result.fullName] = icon;
-          }
-          return next;
-        });
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
-    // showcaseManifests/showcaseIcons are read (as the "already resolved" set), not depended on: including them
-    // would refire this effect on every write it makes; each write only ever shrinks pendingManifestUrls/
-    // pendingIconUrls for the same page towards [], so the omission cannot leave a page permanently unfetched.
+    onPreviewManifests(pending.map((entry) => entry.url))
+      .catch((): Record<string, PluginManifest> => ({}))
+      .then((manifests) => {
+        if (cancelled) return;
+        const resolved = Object.fromEntries(pending.map((entry) => [entry.fullName, manifests[entry.url] ?? null]));
+        setShowcaseManifests((current) => ({ ...current, ...resolved }));
+      });
+    return () => { cancelled = true; };
+    // A settled request fills the cache. Only a page change, catalog reload or explicit retry needs another request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchResults, showcase, showcasePage, onPreviewManifests, onFetchPluginIcons]);
+  }, [catalogResults, showcasePage, onPreviewManifests, manifestRetry]);
+
+  useEffect(() => {
+    if (!catalogResults?.length) return;
+    const urls = unresolvedPageUrls(catalogResults, showcasePage, SHOWCASE_PAGE_SIZE, new Set(Object.keys(showcaseIcons)));
+    if (!urls.length) return;
+    let cancelled = false;
+    onFetchPluginIcons(urls).then((icons) => {
+      if (cancelled) return;
+      const resolved = Object.fromEntries(catalogResults
+        .filter((entry) => icons[entry.url] !== undefined)
+        .map((entry) => [entry.fullName, icons[entry.url]]));
+      setShowcaseIcons((current) => ({ ...current, ...resolved }));
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogResults, showcasePage, onFetchPluginIcons]);
+
+  const retryShowcaseManifest = (fullName: string): void => {
+    setShowcaseManifests((current) => {
+      const next = { ...current };
+      delete next[fullName];
+      return next;
+    });
+    setManifestRetry((attempt) => attempt + 1);
+  };
 
   const copyGithubCode = (code: string): void => {
     window.canvasTTY.clipboard.writeText(code);
@@ -447,17 +439,9 @@ export function PluginSettingsSection({
     }
   };
 
-  const selectShowcaseTile = (fullName: string): void => {
-    if (busy) return;
-    setSelectedShowcase(fullName);
-    const manifest = showcaseManifests[fullName];
-    if (manifest && showcaseModules[fullName] === undefined) {
-      setShowcaseModules((current) => ({
-        ...current,
-        [fullName]: manifest.modules?.filter((module) => module.defaultSelected).map((module) => module.id) ?? []
-      }));
-    }
-  };
+  const selectedCatalogModules = (fullName: string): string[] => (
+    showcaseModules[fullName] ?? defaultModules(showcaseManifests[fullName])
+  );
 
   const installShowcaseTile = async (fullName: string): Promise<void> => {
     if (busy) return;
@@ -466,13 +450,13 @@ export function PluginSettingsSection({
     try {
       let preview = showcasePreviews[fullName];
       if (!preview) {
-        const result = showcase?.find((item) => item.fullName === fullName);
+        const result = catalogResults?.find((item) => item.fullName === fullName);
         if (!result) throw new Error("Plugin showcase entry disappeared.");
         // Full preview (with install token) is only fetched at install time.
         preview = await onPreviewPlugin(result.url);
         setShowcasePreviews((current) => ({ ...current, [fullName]: preview }));
       }
-      await onInstallPlugin(preview.token, showcaseModules[fullName] ?? []);
+      await onInstallPlugin(preview.token, selectedCatalogModules(fullName));
       setShowcaseManifests((current) => {
         const next = { ...current };
         delete next[fullName];
@@ -480,6 +464,7 @@ export function PluginSettingsSection({
       });
       setSelectedShowcase((current) => (current === fullName ? null : current));
       setShowcase((current) => current?.filter((result) => result.fullName !== fullName) ?? null);
+      setSearchResults((current) => current?.filter((result) => result.fullName !== fullName) ?? null);
     } catch (reason) {
       setError(errorMessage(reason, t(locale, "pluginInstallFailed")));
     } finally {
@@ -578,7 +563,7 @@ export function PluginSettingsSection({
           className="plugin-showcase-tile__head"
           type="button"
           disabled={busy}
-          onClick={() => selectShowcaseTile(key)}
+          onClick={() => setSelectedShowcase(key)}
         >
           <PluginShowcaseIcon
             fullName={result.fullName}
@@ -598,9 +583,9 @@ export function PluginSettingsSection({
     if (!selectedShowcase) {
       return <p className="plugin-settings__empty plugin-showcase-detail__empty">{t(locale, "showcaseEmpty")}</p>;
     }
-    const result = showcase?.find((item) => item.fullName === selectedShowcase);
+    const result = catalogResults?.find((item) => item.fullName === selectedShowcase);
     const manifest = showcaseManifests[selectedShowcase];
-    const modules = showcaseModules[selectedShowcase] ?? [];
+    const modules = selectedCatalogModules(selectedShowcase);
     if (!result) return <p className="plugin-settings__empty">{t(locale, "noSearchResults")}</p>;
     return (
       <article className="plugin-showcase-detail">
@@ -659,6 +644,11 @@ export function PluginSettingsSection({
                 >{t(locale, "install")}</button>
               </div>
             </>
+          ) : manifest === null ? (
+            <div className="plugin-settings__empty" role="status">
+              <p>{t(locale, "pluginManifestUnavailable")}</p>
+              <button type="button" onClick={() => retryShowcaseManifest(selectedShowcase)}>{t(locale, "reload")}</button>
+            </div>
           ) : (
             <p className="plugin-settings__empty">{t(locale, "searching")}</p>
           )}
@@ -977,6 +967,7 @@ export function PluginSettingsSection({
             aria-label={t(locale, "searchPlugins")}
             onChange={(event) => {
               setSearchQuery(event.target.value);
+              setSelectedShowcase(null);
               setSearchResults(null);
               setError(null);
             }}
@@ -988,14 +979,14 @@ export function PluginSettingsSection({
             {searching ? t(locale, "searching") : t(locale, "search")}
           </button>
         </div>
-        {(showcase !== null || searchResults !== null) && (
+        {catalogResults && (
           <div className="plugin-showcase-layout">
-            {(searchResults ?? showcase)!.length === 0 ? (
+            {catalogResults.length === 0 ? (
               <p className="plugin-settings__empty">{t(locale, "noSearchResults")}</p>
             ) : (
               <>
                 <div className="plugin-showcase-list">
-                  {paginate(searchResults ?? showcase ?? [], showcasePage, SHOWCASE_PAGE_SIZE).map((result) => renderShowcaseTile(result))}
+                  {paginate(catalogResults, showcasePage, SHOWCASE_PAGE_SIZE).map((result) => renderShowcaseTile(result))}
                 </div>
                 <div className="plugin-showcase-panel">
                   {renderShowcaseDetail()}
@@ -1042,6 +1033,10 @@ function PluginIcon({ pluginId, icon, name, remoteIcon }: { pluginId: string; ic
       onError={() => setFailed(true)}
     />
   );
+}
+
+function defaultModules(manifest: PluginManifest | null | undefined): string[] {
+  return manifest?.modules?.filter((module) => module.defaultSelected).map((module) => module.id) ?? [];
 }
 
 function showcaseName(fullName: string): string {

@@ -483,11 +483,22 @@ export class TerminalManager {
     return [...this.sessions.values()].map(session => persistedTerminalSession(session.metadata, session.threadId, session.extras));
   }
 
-  async restoreWorkspaceSessions(records: PersistedTerminalSession[], mode: "reopen" | "continue") {
+  async restoreWorkspaceSessions(records: PersistedTerminalSession[], mode: "reopen" | "continue", publishLayout?: () => Promise<void>) {
     const existing = new Set(this.sessions.keys());
     // Do not resume environments, spawn duplicate processes or change a live card.
     const missing = records.filter(record => !existing.has(record.id));
-    await this.restoreSessionRecords(missing.map(record => ({ ...record, restore: true })), mode);
+    const opened = new Map<string, ManagedSession>();
+    try {
+      await this.restoreSessionRecords(missing.map(record => ({ ...record, restore: true })), mode, opened);
+      await publishLayout?.();
+    } catch (error) {
+      // Only dispose cards created by this attempt, even if a card has since been replaced.
+      for (const [id, session] of opened) {
+        if (this.sessions.get(id) === session) this.dispose(id);
+      }
+      if (opened.size) await this.persistSessions().catch(() => undefined);
+      throw error;
+    }
     return records.map(record => {
       const session = this.sessions.get(record.id);
       return { id: record.id, title: record.title,
@@ -508,7 +519,7 @@ export class TerminalManager {
     await this.restoreSessionRecords(persisted, this.sessionRestoreMode);
   }
 
-  private async restoreSessionRecords(persisted: PersistedTerminalSession[], mode: SessionRestoreMode): Promise<void> {
+  private async restoreSessionRecords(persisted: PersistedTerminalSession[], mode: SessionRestoreMode, opened?: Map<string, ManagedSession>): Promise<void> {
     // Environments resume first, only for cards that come back at all; a card whose environment stopped comes
     // back stopped with the plugin's reason and never runs locally instead. A card that does not come back (not
     // restored, or a subagent whose parent is gone) leaves the saved state now: its environment is released.
@@ -529,11 +540,12 @@ export class TerminalManager {
     // Then parents come first; a subagent whose owning session is gone restores
     // as nothing, since its parent's runtime state no longer exists.
     const steps = planSessionRestore(persisted, mode, {
+      liveCards: [...this.sessions.values()].map(session => session.metadata),
       isLiveSession: (id) => this.sessions.has(id),
       environmentAvailable: (environment, record) => resumed.get(record.id)?.ok ?? this.environmentUsable(environment),
       launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
     });
-    for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id));
+    for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id), opened);
     await this.persistSessions();
   }
 
@@ -1708,7 +1720,7 @@ export class TerminalManager {
     }
   }
 
-  private restorePersistedSession(step: RestoreStep, resumed?: { ok: true } | { ok: false; reason: string }): void {
+  private restorePersistedSession(step: RestoreStep, resumed?: { ok: true } | { ok: false; reason: string }, opened?: Map<string, ManagedSession>): void {
     let descriptor = step.record;
     if (this.sessions.has(descriptor.id)) return;
     // A saved subagent never comes back with more than its orchestrator may give (whatever its record says).
@@ -1880,6 +1892,7 @@ export class TerminalManager {
       launchWaiters: new Set()
     };
     this.sessions.set(descriptor.id, session);
+    opened?.set(descriptor.id, session);
     this.adoptIsolationStart(descriptor.id, session);
     if (process) this.bindProcess(descriptor.id, session, process);
     if (contributed) this.launchContributed(descriptor.id, session, resume, "restore", undefined, true);

@@ -3,7 +3,7 @@ import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shar
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isWallpaperId } from "../../shared/wallpaper.ts";
 import { isHomeMediaPath } from "./homeMedia.ts";
 import { normalizeBackgroundOverrides, normalizeBackgroundPresets } from "../../shared/terminalBackgroundAppearance.ts";
@@ -124,6 +124,8 @@ const CANVAS_OVERLAY_PLACEMENTS = new Set<CanvasOverlayPlacement>([
 ]);
 const MINIMAP_INTERACTION_MODES = new Set<MinimapInteractionMode>(["click", "drag"]);
 const SHORTCUT_MODIFIERS = new Set(["Ctrl", "Alt", "Shift", "Meta"]);
+
+type CommitSettings = (publish: () => Promise<void>) => Promise<void>;
 
 export class SettingsStore {
   private readonly filePath: string;
@@ -341,12 +343,12 @@ export class SettingsStore {
     return this.enqueueUpdate(() => updatePatch);
   }
 
-  /** Derive a patch from the state at the head of the persistence queue. */
-  async updateLatest(derive: (latest: AppSettings) => Partial<AppSettings>): Promise<AppSettings> {
-    return this.enqueueUpdate(() => derive(this.get()));
+  /** Derive from the head of the write queue. A companion transaction can publish the staged file on success. */
+  async updateLatest(derive: (latest: AppSettings) => Partial<AppSettings>, commitWith?: CommitSettings): Promise<AppSettings> {
+    return this.enqueueUpdate(() => derive(this.get()), commitWith);
   }
 
-  private async enqueueUpdate(derive: () => Partial<AppSettings>): Promise<AppSettings> {
+  private async enqueueUpdate(derive: () => Partial<AppSettings>, commitWith?: CommitSettings): Promise<AppSettings> {
     const write = this.writeQueue.catch(() => undefined).then(async () => {
       const updatePatch = derive();
       const nextHasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture
@@ -361,7 +363,7 @@ export class SettingsStore {
         this.availableProviders
       );
 
-      await this.persist(nextValue, nextHasPersistedLegacyWheelCapture);
+      await this.persist(nextValue, nextHasPersistedLegacyWheelCapture, commitWith);
       this.value = nextValue;
       this.hasPersistedLegacyWheelCapture = nextHasPersistedLegacyWheelCapture;
     });
@@ -382,7 +384,8 @@ export class SettingsStore {
 
   private persist(
     value: AppSettings = this.value,
-    hasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture
+    hasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture,
+    commitWith?: CommitSettings
   ): Promise<void> {
     if (this.persistenceError) return Promise.reject(this.persistenceError);
     const persistedValue: Partial<AppSettings> & {
@@ -402,8 +405,15 @@ export class SettingsStore {
 
     return (async () => {
       await mkdir(dirname(this.filePath), { recursive: true });
-      await writeFile(temporaryPath, snapshot, "utf8");
-      await rename(temporaryPath, this.filePath);
+      try {
+        await writeFile(temporaryPath, snapshot, "utf8");
+        const publish = () => rename(temporaryPath, this.filePath);
+        if (commitWith) await commitWith(publish);
+        else await publish();
+      } catch (error) {
+        await rm(temporaryPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     })();
   }
 }

@@ -13,6 +13,7 @@ import { basename, dirname, join } from 'node:path';
 import type { MaterialService } from '../services/materials/MaterialService';
 import { CanvasDuoService } from "../services/CanvasDuoService";
 import type { DuoCommand } from "../../shared/canvasDuo";
+import type { WorkspacePresetRestoreResult } from "../../shared/workspacePresets";
 import { WorkspacePresetStore } from "../services/WorkspacePresetStore";
 import { registerLinuxDesktopWindowIpc } from "./linuxDesktopWindowIpc";
 import { realpath } from "node:fs/promises";
@@ -428,23 +429,30 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     if (mode !== "reopen" && mode !== "continue") throw new Error("Invalid workspace restore mode.");
     const next = presetRestoreQueue.catch(() => undefined).then(async () => {
       const preset = await workspacePresets.get(id);
-      const cards = await terminals.restoreWorkspaceSessions(preset.sessions, mode);
       let added = 0;
+      let cards: WorkspacePresetRestoreResult["cards"] = [];
       const nextSettings = await settings.updateLatest(latest => {
         const merged = mergePresetLayout(latest, preset.layout);
         added = merged.added;
         return merged.patch;
+      }, async publishLayout => {
+        cards = await terminals.restoreWorkspaceSessions(preset.sessions, mode, publishLayout);
       });
-      agentChatHistory.settingsChanged();
-      getMainWindow()?.webContents.send(IPC.settingsChanged, nextSettings);
-      await applyBrowserSettings(nextSettings);
-      const urls = new Set(browser.getState().tabs.map(tab => tab.url));
       let browserTabsOpened = 0;
       const failures: string[] = [];
-      for (const url of preset.layout.browserUrls) {
-        if (urls.has(url)) continue;
-        try { await browser.newTab(url); urls.add(url); browserTabsOpened++; }
-        catch (error) { failures.push(`${url}: ${error instanceof Error ? error.message : "Could not open tab"}`); }
+      // The layout and sessions are already committed. Report subsequent UI failures in the result.
+      try {
+        agentChatHistory.settingsChanged();
+        getMainWindow()?.webContents.send(IPC.settingsChanged, nextSettings);
+        await applyBrowserSettings(nextSettings);
+        const urls = new Set(browser.getState().tabs.map(tab => tab.url));
+        for (const url of preset.layout.browserUrls) {
+          if (urls.has(url)) continue;
+          try { await browser.newTab(url); urls.add(url); browserTabsOpened++; }
+          catch (error) { failures.push(`${url}: ${error instanceof Error ? error.message : "Could not open tab"}`); }
+        }
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Could not refresh the workspace.");
       }
       return { name: preset.name, cards, surfaces: { added, browserTabsOpened, failures } };
     });

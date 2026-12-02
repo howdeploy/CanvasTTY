@@ -135,3 +135,29 @@ test('preset layout merge uses the saved edits and new Files cards at the head o
   assert.deepEqual(restored.get().stickyNotes.map(n => n.text), ['Concurrent edit', 'From preset']);
   assert.deepEqual(restored.get().fileCards.map(card => card.id), ['new-files']);
 });
+
+test('partial preset restore includes open Claude cards when deciding whether to continue by folder', async t => {
+  const calls = [];
+  const manager = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true, fakeSpawner(calls));
+  t.after(() => manager.shutdown());
+  const create = () => manager.create({ provider: 'claude', profile: 'normal', cwd: process.cwd(), position: recipe.position });
+  const peer = create(), missing = create();
+  const saved = manager.captureWorkspaceSessions();
+  assert.ok(saved.every(record => !record.threadId));
+  manager.dispose(missing.id);
+  const before = calls.length;
+  const result = await manager.restoreWorkspaceSessions(saved, 'continue');
+  assert.deepEqual(result.map(card => card.state), ['existing', 'opened']);
+  assert.equal(calls.length, before + 1);
+  assert.equal(calls.at(-1).args.includes('--continue'), false);
+  assert.equal(manager.getMetadata(missing.id).restoreNote, 'fresh-shared-folder');
+
+  // A local card outside the preset can own the latest conversation as well.
+  manager.dispose(missing.id);
+  await manager.restoreWorkspaceSessions([saved[1]], 'continue');
+  assert.equal(calls.at(-1).args.includes('--continue'), false);
+  manager.dispose(peer.id);
+  manager.dispose(missing.id);
+  await manager.restoreWorkspaceSessions([saved[1]], 'continue');
+  assert.equal(calls.at(-1).args.includes('--continue'), true);
+});

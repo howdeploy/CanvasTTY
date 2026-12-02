@@ -11,6 +11,9 @@ import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
 import test from "node:test";
 import * as workspacePresetLayout from "../src/main/services/workspacePresetLayout.ts";
+import { SettingsStore } from "../src/main/services/SettingsStore.ts";
+import { TerminalManager } from "../src/main/services/TerminalManager.ts";
+import { availableRegistry, fakeSpawner } from "./helpers/terminal.mjs";
 import { WorkspacePresetStore } from "../src/main/services/WorkspacePresetStore.ts";
 import { CanvasDuoService } from "../src/main/services/CanvasDuoService.ts";
 import { tmpdir } from "node:os";
@@ -29,7 +32,7 @@ function handlerSource(source, channel) {
 
 // Load the actual registration modules, as in the existing VM main-service tests.
 // Unused service imports and Electron APIs are doubles; sender checks and callbacks are not replaced.
-async function ipcModules({ platform = process.platform, shell = {}, terminalFileEditor = {} } = {}) {
+async function ipcModules({ platform = process.platform, shell = {}, terminalFileEditor = {}, userData = tmpdir() } = {}) {
   const unusedImports = [
     "../../shared/canvasNavigation", "../windowState", "../services/SkinRegistry",
     "../services/PixelSkinPackRegistry", "../services/AuthorThemeService", "../services/providerCliRegistry", "../services/LimitsService",
@@ -45,7 +48,7 @@ async function ipcModules({ platform = process.platform, shell = {}, terminalFil
     "../../shared/duoDocument":duoDocument,
     "../../shared/readDuoResource":resourceReader,
     "node:path":paths,"node:crypto":crypto,
-    electron: { shell, app: { getPath: () => tmpdir(), getVersion:()=>"1.8.7", once() {} } },
+    electron: { shell, app: { getPath: () => userData, getVersion:()=>"1.8.7", once() {} } },
     "../services/workspacePresetLayout": workspacePresetLayout,
     "../services/WorkspacePresetStore": { WorkspacePresetStore },
     "../services/CanvasDuoService": { CanvasDuoService }, "node:fs/promises": fileSystem, "node:url": url,
@@ -271,3 +274,75 @@ for (const platform of ["linux", "win32", "darwin"]) {
     }
   });
 }
+
+test("preset restore checks capacity, rolls back failed commits and can be retried", async (t) => {
+  const dir = await fileSystem.mkdtemp(paths.join(tmpdir(), "canvas-preset-ipc-"));
+  const spawned = [], killed = [];
+  const spawn = fakeSpawner(spawned);
+  const terminals = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true, (...args) => {
+    const pty = spawn(...args);
+    pty.kill = () => killed.push(pty.pid);
+    return pty;
+  });
+  t.after(async () => { await terminals.shutdown(); await fileSystem.rm(dir, { recursive: true, force: true }); });
+  const settings = new SettingsStore(dir, "en");
+  const { registerIpc } = await ipcModules({ userData: dir });
+  const { window, event } = rendererIdentity();
+  window.webContents.send = () => {};
+  const handlers = new Map();
+  let refreshFailure = false;
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, settings, terminals,
+    browser: { getState: () => ({ tabs: [] }) },
+    agentChatHistory: { settingsChanged() {} },
+    applyBrowserSettings: async () => { if (refreshFailure) throw new Error("refresh failed"); }
+  });
+  const note = id => ({ id, text: id, position: { x: 0, y: 0 }, size: { width: 300, height: 220 } });
+  const terminal = terminals.create({ provider: "terminal", profile: "normal", cwd: dir, position: { x: 0, y: 0 } });
+  await settings.update({ stickyNotes: [note("saved")] });
+  await handlers.get(contracts.IPC.workspacePresetsSave)(event, "fixture");
+  const [preset] = await handlers.get(contracts.IPC.workspacePresetsList)(event);
+  terminals.dispose(terminal.id);
+  const full = Array.from({ length: 128 }, (_, i) => note("current-" + i));
+  await settings.update({ stickyNotes: full });
+  const restore = () => handlers.get(contracts.IPC.workspacePresetsRestore)(event, preset.id, "continue");
+  const before = spawned.length;
+  await assert.rejects(restore(), /card limit/);
+  assert.equal(spawned.length, before);
+  assert.equal(terminals.list().length, 0);
+  assert.deepEqual(settings.get().stickyNotes, full);
+  const beforeNotes = full.slice(1);
+  await settings.update({ stickyNotes: beforeNotes, persistStickyNotes: true });
+  const persisted = paths.join(dir, "settings.json");
+  const baseline = await fileSystem.readFile(persisted, "utf8");
+  const live = terminals.create({ provider: "terminal", profile: "normal", cwd: dir, position: { x: 8, y: 8 } });
+  let fault;
+  terminals.configureSessionPersistence({
+    async replace(sessions) {
+      if (!sessions.some(s => s.id === terminal.id)) return;
+      if (fault === "session") throw new Error("session write failed");
+      if (fault === "layout") await fileSystem.rm(persisted + ".tmp");
+    },
+    async flush() {}
+  }, "continue");
+  for (fault of ["session", "layout"]) {
+    const previousKills = killed.length;
+    await assert.rejects(restore(), fault === "session" ? /session write failed/ : /ENOENT/);
+    assert.deepEqual(terminals.list().map(card => card.id), [live.id]);
+    assert.deepEqual(killed.slice(previousKills), [spawned.at(-1).process.pid]);
+    assert.deepEqual(settings.get().stickyNotes, beforeNotes);
+    assert.equal(await fileSystem.readFile(persisted, "utf8"), baseline);
+    await assert.rejects(fileSystem.stat(persisted + ".tmp"), { code: "ENOENT" });
+  }
+  fault = null;
+  const beforeRetry = spawned.length;
+  refreshFailure = true;
+  const result = await restore();
+  assert.equal(result.cards[0].state, "opened");
+  assert.equal(result.cards[0].id, terminal.id);
+  assert.equal(result.surfaces.added, 1);
+  assert.deepEqual([...result.surfaces.failures], ["refresh failed"]);
+  refreshFailure = false;
+  assert.equal((await restore()).cards[0].state, "existing");
+  assert.equal(spawned.length, beforeRetry + 1);
+});

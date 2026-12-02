@@ -4,7 +4,7 @@ import test from "node:test";
 import { browserServiceHarness } from "./fixtures/browser-service-harness.mjs";
 
 test("download wait follows the newest pending file on the selected tab", async (t) => {
-  const { BrowserService, FakeWindow, root, browserSession, onCleanup } = await browserServiceHarness(t);
+  const { BrowserService, FakeWindow, root, browserSession, onCleanup } = await browserServiceHarness(t, { platform: process.platform });
   const owner = new FakeWindow();
   // Identical timestamps ensure identity, rather than timestamp ordering, decides concurrent downloads.
   const browser = new BrowserService(() => owner, { userDataPath: root, downloadRoot: root, now: () => 1000 });

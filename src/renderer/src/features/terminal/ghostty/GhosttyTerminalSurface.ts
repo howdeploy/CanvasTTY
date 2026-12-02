@@ -617,33 +617,39 @@ export class GhosttyTerminalSurface {
       };
     }
 
-    const lineText = this.engine.getViewportLineText(row);
-    if (!lineText) return null;
+    const line = this.engine.getLinkLineAtViewport(col, row);
+    if (!line) return null;
+    const index = line.offsets[col];
+    const columnsFor = (start: number, end: number) => ({
+      startCol: line.offsets.findIndex((offset) => offset >= start && offset <= end),
+      endCol: line.offsets.reduce((last, offset, i) => offset >= start && offset <= end ? i : last, -1),
+    });
 
     // 2. Plain HTTP/HTTPS URL
     URL_REGEX.lastIndex = 0;
     let m: RegExpExecArray | null;
-    while ((m = URL_REGEX.exec(lineText)) !== null) {
+    while ((m = URL_REGEX.exec(line.text)) !== null) {
       const start = m.index;
       let raw = m[0];
       while (/[.,;:!?]$/.test(raw)) raw = raw.slice(0, -1);
       const end = start + raw.length - 1;
-      if (col >= start && col <= end) {
-        return { row, startCol: start, endCol: end, kind: "url", target: raw };
+      if (index >= start && index <= end) {
+        return { row, ...columnsFor(start, end), kind: "url", target: raw };
       }
     }
 
     // 3. File path link (verified via canOpenFile with small cache)
     FILE_LINK_REGEX.lastIndex = 0;
-    while ((m = FILE_LINK_REGEX.exec(lineText)) !== null) {
+    while ((m = FILE_LINK_REGEX.exec(line.text)) !== null) {
       const candidate = m[1];
       const offsetInMatch = m[0].indexOf(candidate);
       const start = m.index + offsetInMatch;
       const end = start + candidate.length - 1;
-      if (col >= start && col <= end) {
+      if (index >= start && index <= end) {
+        const hit: LinkHit = { row, ...columnsFor(start, end), kind: "file", target: candidate };
         const cached = this.fileCheckCache.get(candidate);
         if (cached === true) {
-          return { row, startCol: start, endCol: end, kind: "file", target: candidate };
+          return hit;
         }
         if (cached === undefined) {
           this.fileCheckCache.set(candidate, false);
@@ -652,7 +658,7 @@ export class GhosttyTerminalSurface {
             if (this.disposed) return;
             this.fileCheckCache.set(candidate, ok);
             if (ok) {
-              this.hoverLink = { row, startCol: start, endCol: end, kind: "file", target: candidate };
+              this.hoverLink = hit;
               this.root.classList.add("ghostty-terminal--link-hover");
               this.scheduleRender(false);
             }
@@ -722,6 +728,16 @@ export class GhosttyTerminalSurface {
     // and blurring our hidden IME textarea immediately after pointerdown.
     event.preventDefault();
     this.focus();
+    if (!this.selecting || !this.engine || event.button !== 0 || event.detail < 2) return;
+    this.selecting = false;
+    const { col, row } = this.clientToSurfacePx(event.clientX, event.clientY);
+    const selected = event.detail === 2
+      ? this.engine.selectWordAtViewport(col, row)
+      : this.engine.selectLineAtViewport(col, row);
+    if (selected) {
+      this.scheduleRender(true);
+      this.maybeCopyOnSelect();
+    }
   };
 
   private readonly onTextareaCopy = (event: ClipboardEvent): void => {
@@ -890,26 +906,10 @@ export class GhosttyTerminalSurface {
 
     if (event.button !== 0) return;
 
-    // Double-click = select word, triple-click = select line
-    if (event.detail === 2) {
-      event.preventDefault();
-      if (this.engine.selectWordAtViewport(pos.col, pos.row)) {
-        this.scheduleRender(true);
-        this.maybeCopyOnSelect();
-      }
-      return;
-    }
-    if (event.detail >= 3) {
-      event.preventDefault();
-      if (this.engine.selectLineAtViewport(pos.col, pos.row)) {
-        this.scheduleRender(true);
-        this.maybeCopyOnSelect();
-      }
-      return;
-    }
-
-    // Begin drag selection (anchor in screen coordinates so auto-scroll never detaches start from text)
-    event.preventDefault();
+    // Cancel mousedown below instead: Chromium suppresses that event (and its click count)
+    // if the preceding mouse pointerdown is canceled.
+    if (event.pointerType !== "mouse") event.preventDefault();
+    // Anchor in screen coordinates so auto-scroll never detaches the start from the text.
     const sb = this.engine.getScrollbar();
     this.selecting = true;
     this.selMoved = false;

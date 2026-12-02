@@ -43,6 +43,33 @@ test("identities use full paths and environment options, with platform-aware loc
   assert.equal(posix.length, 2);
 });
 
+test("environment projects merge trailing separators while preserving favorites and distinct environments", () => {
+  const a = { pluginId: "example.env", kind: "host", options: { host: "one" } };
+  const b = { pluginId: "example.env", kind: "host", options: { host: "two" } };
+  for (const [platform, path, separator] of [["linux", "/same/name", "/"], ["win32", "C:\\same\\name", "\\"]]) {
+    let history = recordProjectLaunch([], path, a, 1, platform);
+    history[0].favorite = true;
+    history = recordProjectLaunch(history, path + separator, a, 3, platform);
+    history = recordProjectLaunch(history, path + separator, b, 2, platform);
+    assert.equal(history.length, 2);
+    assert.equal(history[0].path, path);
+    assert.equal(history[0].favorite, true);
+    assert.equal(history[0].lastLaunchedAt, 3);
+    const duplicates = normalizeProjectHistory([
+      { ...history[0], path: path + separator, lastLaunchedAt: 4, favorite: false },
+      { ...history[0], lastLaunchedAt: 3, favorite: true },
+      history[1]
+    ], platform);
+    assert.equal(duplicates.length, 2);
+    assert.equal(duplicates[0].favorite, true);
+    assert.equal(duplicates[0].lastLaunchedAt, 4);
+  }
+  const root = recordProjectLaunch([], "/", a, 1, "linux");
+  assert.equal(root[0].path, "/");
+  const posix = recordProjectLaunch([], "/same/name\\", a, 1, "linux");
+  assert.equal(posix[0].path, "/same/name\\");
+});
+
 test("invalid saved entries are discarded without dropping temporarily missing folders", () => {
   const history = normalizeProjectHistory([
     { path: "/missing/project", lastLaunchedAt: 1, favorite: true },

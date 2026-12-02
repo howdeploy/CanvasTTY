@@ -27,7 +27,9 @@ export function normalizeProjectHistory(value: unknown, platform: string): Proje
     if (!paths.isAbsolute(path)) continue;
     const normalized = paths.normalize(path);
     const localPath = normalized.length > paths.parse(normalized).root.length ? normalized.replace(platform === "win32" || platform === "windows" ? /[\\/]+$/ : /\/+$/, "") : normalized;
-    const entry: ProjectHistoryEntry = { path: choice ? path : localPath, ...(choice ? { environment: choice } : {}), lastLaunchedAt, favorite };
+    const environmentPath = path.length > paths.parse(path).root.length
+      ? path.replace(platform === "win32" || platform === "windows" ? /[\\/]+$/ : /\/+$/, "") : path;
+    const entry: ProjectHistoryEntry = { path: choice ? environmentPath : localPath, ...(choice ? { environment: choice } : {}), lastLaunchedAt, favorite };
     const identityPath = !choice && (platform === "win32" || platform === "windows") ? entry.path.toLowerCase() : entry.path;
     const key = JSON.stringify([identityPath, projectEnvironmentKey(choice)]);
     const old = entries.get(key);

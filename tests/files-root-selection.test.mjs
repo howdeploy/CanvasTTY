@@ -23,15 +23,15 @@ function selection(t) {
   } } };
   t.after(() => { globalThis.window = previousWindow; });
   // Execute the production App callbacks with deferred IPC and an observable card/root boundary.
-  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileSearchSequence", "fileRootRequests", "updateFileCard", "loadFileRoot", "updateFileCardRuntime", "fileErrorMessage", `${code}; return { chooseFileFolder, navigateFileFolder };`)(
-    { get: () => ({reply:null}) }, (callback) => callback, settingsRef, () => {}, { current: {} }, { current: {} }, { current: {} },
+  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileSearchSequence", "fileRootRequests", "fileFolderPickers", "updateFileCard", "loadFileRoot", "updateFileCardRuntime", "fileErrorMessage", `${code}; return { chooseFileFolder, navigateFileFolder };`)(
+    { get: () => ({reply:null}) }, (callback) => callback, settingsRef, () => {}, { current: {} }, { current: {} }, { current: {} }, { current: {} },
     (_id, patch) => updates.push(patch), async (_id, root) => { loaded.push(root.rootId); },
     (_id, update) => runtime.push(update({})), (error) => error.message
   );
   return { ...callbacks, registerFileSession: callbacks.navigateFileFolder, pending, closed, loaded, updates, runtime, settingsRef };
 }
 
-for (const [first, second] of [["session", "session"], ["session", "folder"], ["folder", "session"]]) {
+for (const [first, second] of [["session", "session"], ["session", "folder"], ["folder", "session"], ["folder", "folder"]]) {
   test(`latest root selection owns the card when ${first} then ${second} replies arrive backwards`, async (t) => {
     const view = selection(t);
     const choose = (kind, id) => kind === "session" ? view.registerFileSession("card", id) : view.chooseFileFolder("card");
@@ -122,9 +122,9 @@ function rootLoading(t) {
   };
   globalThis.window = { canvasTTY: { files } };
   t.after(() => { globalThis.window = previousWindow; });
-  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileSearchSequence", "fileRootRequests", "updateFileCard", "updateFileCardRuntime", "fileErrorMessage", "fileCardToRootReference", "isFileRootUsable", "EMPTY_FILE_CARD_RUNTIME", `${rootCode}; return { chooseFileFolder, navigateFileFolder, restoreFileCard };`)(
+  const callbacks = new Function("duoWorkspace", "useCallback", "settingsRef", "releaseFileCardRoot", "fileReadSequence", "fileSearchSequence", "fileRootRequests", "fileFolderPickers", "updateFileCard", "updateFileCardRuntime", "fileErrorMessage", "fileCardToRootReference", "isFileRootUsable", "EMPTY_FILE_CARD_RUNTIME", `${rootCode}; return { chooseFileFolder, navigateFileFolder, restoreFileCard };`)(
     { get: () => ({reply:null}) }, (callback) => callback, settingsRef, (id) => { if (states[id]?.root) void files.closeRoot(states[id].root.rootId); },
-    { current: {} }, { current: {} }, fileRootRequests,
+    { current: {} }, { current: {} }, fileRootRequests, { current: {} },
     (id, patch) => { settingsRef.current.fileCards = settingsRef.current.fileCards.map((card) => card.id === id ? { ...card, ...patch } : card); },
     (id, update) => { states[id] = { ...states[id], ...update(states[id] ?? {}) }; },
     (error) => error.message, (card) => card.root, (root) => root?.available === true, {}
@@ -214,4 +214,33 @@ test("a current startup restore still loads its saved root", async (t) => {
   assert.deepEqual(view.states.card.entries, ["saved entry"]);
   assert.equal(view.states.card.loading, false);
   assert.deepEqual(view.closed, []);
+});
+
+for (const timing of ["before listing", "after listing"]) {
+  test(`canceling a folder picker ${timing} preserves the original Files root and list`, async t => {
+    const view = rootLoading(t);
+    view.navigateFileFolder("card", "/current");
+    view.registrations[0].resolve(descriptor("current")); await tick();
+    view.chooseFileFolder("card");
+    if (timing === "before listing") { view.registrations[1].resolve(null); await tick(); }
+    view.listings[0].resolve(["real.txt"]); await tick();
+    if (timing === "after listing") { view.registrations[1].resolve(null); await tick(); }
+    assert.equal(view.states.card.root.rootId, "current");
+    assert.equal(view.states.card.loading, false);
+    assert.deepEqual(view.states.card.entries, ["real.txt"]);
+    assert.deepEqual(view.closed, []);
+  });
+}
+
+test("a folder picker still owns its selection while a new Files card opens the default folder", async t => {
+  const view = rootLoading(t);
+  view.chooseFileFolder("card");
+  view.navigateFileFolder("card", "/home", true);
+  view.registrations[1].resolve(descriptor("home")); await tick();
+  view.listings[0].resolve(["old.txt"]); await tick();
+  view.registrations[0].resolve(descriptor("picked")); await tick();
+  view.listings[1].resolve(["picked.txt"]); await tick();
+  assert.equal(view.states.card.root.rootId, "picked");
+  assert.deepEqual(view.states.card.entries, ["picked.txt"]);
+  assert.deepEqual(view.closed, ["home"]);
 });

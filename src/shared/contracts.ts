@@ -6,7 +6,7 @@ export type { CanvasLauncherItemId, ProviderId };
 import type { UsageHistory } from "./usageHistory.ts";
 export type AgentProviderId = Exclude<ProviderId, "terminal">;
 export type AgentCliAvailability = Record<AgentProviderId, boolean>;
-export type LimitProviderId = Extract<AgentProviderId, "codex" | "claude" | "qwen" | "kimi" | "opencode" | "grok">;
+export type LimitProviderId = Extract<AgentProviderId, "codex" | "claude" | "qwen" | "kimi" | "opencode" | "grok" | "antigravity">;
 /** Provider-specific launch modes and their availability are defined in autoMode.ts. */
 export type LaunchProfileId = import("./autoMode.ts").LaunchProfile;
 export type DefaultLaunchProfile = import("./autoMode.ts").DefaultLaunchProfile;
@@ -38,7 +38,7 @@ export const BUNDLED_CANVAS_BACKGROUND_IDS = ["sakura", "matrix", "forest-cabin"
 export type WallpaperId = `wallpaper:${string}`;
 export type ClockFont = "mono" | "sans" | "serif" | "pixel";
 export interface WallpaperRecipe { fit: "contain" | "cover"; x: number; y: number; width: number; height: number; pixelated: boolean; clockFont: ClockFont; dim: number }
-export interface WallpaperSummary { id: WallpaperId; name: string; media: SkinMediaInfo; recipe: WallpaperRecipe }
+export interface WallpaperSummary { id: WallpaperId; name: string; media: SkinMediaInfo; recipe: WallpaperRecipe; bundledSha256?: string }
 export interface WallpaperInstallRequest { name: string; bytes: Uint8Array; recipe: WallpaperRecipe; width: number; height: number }
 export type CanvasBackgroundId = "none" | typeof BUNDLED_CANVAS_BACKGROUND_IDS[number] | PixelTerminalBorderSkinId | WallpaperId;
 export type PixelSkinPreferredDetail = "minimal" | "detailed";
@@ -93,7 +93,7 @@ export type RadialLauncherItemId = ProviderId | RadialLauncherActionId;
 export const AGENT_PROVIDERS: readonly AgentProviderId[] = CANVAS_LAUNCHER_ITEMS
   .filter((item): item is AgentProviderId => item !== "terminal");
 /** The providers whose usage limits CanvasTTY reads, in display order. */
-export const LIMIT_PROVIDERS: readonly LimitProviderId[] = ["codex", "claude", "qwen", "kimi", "opencode", "grok"];
+export const LIMIT_PROVIDERS: readonly LimitProviderId[] = ["codex", "claude", "qwen", "kimi", "opencode", "grok", "antigravity"];
 // Keeps the safe provider subset proposed by @TroopJostle in PR #23 while
 // region, note, Browser, and Settings remain fixed top-level menu actions.
 export const DEFAULT_CANVAS_LAUNCHER_ITEMS: readonly CanvasLauncherItemId[] = [
@@ -499,6 +499,8 @@ export interface AuthorThemeSummary {
 }
 
 export type AuthorThemeWallpaperSlot = "canvas" | "avatar" | "clock";
+export type SystemWindowPosition = "center" | "left" | "right";
+export type TerminalPadding = "none" | "comfortable" | "spacious" | "custom";
 
 export interface AppSettings {
   appearanceFont?: "default" | "mono" | "serif";
@@ -525,6 +527,10 @@ export interface AppSettings {
   kimiAcpEnabled: boolean;
   /** Base protection: deny-only hard rules for agents' tool calls (writes outside the folder, sudo, …). */
   baseProtectionEnabled: boolean;
+  confirmCloseWindow: boolean;
+  systemWindowPosition: SystemWindowPosition;
+  terminalPadding: TerminalPadding;
+  terminalPaddingPx: number;
   uiScale: number;
   uiFont: string;
   monoFont: string;
@@ -591,6 +597,7 @@ export interface AppSettings {
   mediaPath: string | null;
   mediaFit: MediaFit;
   lastDirectory: string;
+  projectHistory: ProjectHistoryEntry[];
   acknowledgedDangerousProfiles: AgentProviderId[];
   apiProfiles: ApiProfile[];
   homeGridSize: HomeGridSize;
@@ -1064,6 +1071,13 @@ export interface PluginEnvironmentKeeps {
   confines?: boolean;
 }
 
+export interface ProjectHistoryEntry {
+  path: string;
+  environment?: SessionEnvironmentChoice;
+  lastLaunchedAt: number;
+  favorite: boolean;
+}
+
 export interface SessionEnvironmentChoice {
   pluginId: string;
   kind: string;
@@ -1416,6 +1430,9 @@ export interface FileCard extends SessionBounds {
   /** Relative paths of expanded tree folders. */
   expandedFolders: string[];
 }
+
+export const FILE_CARD_MIN_SIZE: Size = { width: 480, height: 360 };
+export const FILE_CARD_MAX_SIZE: Size = { width: 1_600, height: 1_200 };
 
 export interface BrowserViewportClipBounds extends Size {
   x: number;
@@ -1867,7 +1884,8 @@ export type LimitSource =
   | "qwen-cli"
   | "kimi-usage-api"
   | "opencode-go-usage-api"
-  | "grok-billing-api";
+  | "grok-billing-api"
+  | "antigravity-cli";
 export type LimitUnavailableReason =
   | "cli-not-found"
   | "not-authenticated"
@@ -1882,6 +1900,7 @@ export type LimitUnavailableReason =
 export interface LimitWindow {
   id: string;
   bucketId: string;
+  bucketLabel?: string | null;
   slot: "primary" | "secondary";
   isDefaultBucket: boolean;
   label: string | null;
@@ -2002,6 +2021,8 @@ export interface CanvasTTYApi {
   settings: {
     get(): Promise<AppSettings>;
     update(patch: Partial<AppSettings>): Promise<AppSettings>;
+    setProjectFavorite(key: string, favorite: boolean): Promise<void>;
+    projectEnvironmentKey(environment: SessionEnvironmentChoice | null): Promise<string>;
     onChanged(listener: (settings: AppSettings) => void): () => void;
   };
   authorThemes: {
@@ -2260,8 +2281,11 @@ export const IPC = {
   authorThemesList: "author-themes:list",
   authorThemesPreview: "author-themes:preview",
   authorThemesApply: "author-themes:apply",
+  authorThemesReadWallpaper: "author-themes:read-wallpaper",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
+  settingsProjectFavorite: "settings:project-favorite",
+  settingsProjectEnvironment: "settings:project-environment",
   settingsChanged: "settings:changed",
   terminalBorderSkinsList: "terminal-border-skins:list",
   terminalBorderSkinsGet: "terminal-border-skins:get",

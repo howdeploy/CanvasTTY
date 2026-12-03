@@ -122,6 +122,7 @@ const MIN_TERMINAL_SIZE = { width: 420, height: 260 };
 const MAX_TERMINAL_SIZE = { width: 1_600, height: 1_100 };
 
 interface ManagedSession {
+  projectLaunch?: { path: string; environment?: SessionEnvironmentChoice };
   metadata: SessionMetadata;
   process: IPty | null;
   cols: number;
@@ -287,6 +288,8 @@ export class TerminalManager {
   private readonly agentBrowser?: AgentBrowserLaunchCoordinator;
   private readonly agentRuntime?: AgentRuntimeLaunchCoordinator;
   private readonly spawnPty: typeof pty.spawn;
+  private onProjectLaunch: ((path: string, environment?: SessionEnvironmentChoice) => void) | null = null;
+  private personProjectLaunchAllowed: () => boolean = () => true;
   private readonly platform: NodeJS.Platform;
   // Renderer-reported card visibility, keyed by session and holding the
   // outputOffset at the moment it was hidden: the last offset the card saw.
@@ -366,6 +369,11 @@ export class TerminalManager {
     this.spawnPty = spawnPty;
     this.platform = platform;
     this.lifecycleHooksEnabled = lifecycleHooksEnabled;
+  }
+
+  configureProjectLaunch(listener: (path: string, environment?: SessionEnvironmentChoice) => void, allowed: () => boolean = () => true): void {
+    this.onProjectLaunch = listener;
+    this.personProjectLaunchAllowed = allowed;
   }
 
   /** The operating-system isolation layer around delegated and non-manual agents (isolation/AgentIsolation.ts). */
@@ -483,11 +491,22 @@ export class TerminalManager {
     return [...this.sessions.values()].map(session => persistedTerminalSession(session.metadata, session.threadId, session.extras));
   }
 
-  async restoreWorkspaceSessions(records: PersistedTerminalSession[], mode: "reopen" | "continue") {
+  async restoreWorkspaceSessions(records: PersistedTerminalSession[], mode: "reopen" | "continue", publishLayout?: () => Promise<void>) {
     const existing = new Set(this.sessions.keys());
     // Do not resume environments, spawn duplicate processes or change a live card.
     const missing = records.filter(record => !existing.has(record.id));
-    await this.restoreSessionRecords(missing.map(record => ({ ...record, restore: true })), mode);
+    const opened = new Map<string, ManagedSession>();
+    try {
+      await this.restoreSessionRecords(missing.map(record => ({ ...record, restore: true })), mode, opened);
+      await publishLayout?.();
+    } catch (error) {
+      // Only dispose cards created by this attempt, even if a card has since been replaced.
+      for (const [id, session] of opened) {
+        if (this.sessions.get(id) === session) this.dispose(id);
+      }
+      if (opened.size) await this.persistSessions().catch(() => undefined);
+      throw error;
+    }
     return records.map(record => {
       const session = this.sessions.get(record.id);
       return { id: record.id, title: record.title,
@@ -508,7 +527,7 @@ export class TerminalManager {
     await this.restoreSessionRecords(persisted, this.sessionRestoreMode);
   }
 
-  private async restoreSessionRecords(persisted: PersistedTerminalSession[], mode: SessionRestoreMode): Promise<void> {
+  private async restoreSessionRecords(persisted: PersistedTerminalSession[], mode: SessionRestoreMode, opened?: Map<string, ManagedSession>): Promise<void> {
     // Environments resume first, only for cards that come back at all; a card whose environment stopped comes
     // back stopped with the plugin's reason and never runs locally instead. A card that does not come back (not
     // restored, or a subagent whose parent is gone) leaves the saved state now: its environment is released.
@@ -529,11 +548,12 @@ export class TerminalManager {
     // Then parents come first; a subagent whose owning session is gone restores
     // as nothing, since its parent's runtime state no longer exists.
     const steps = planSessionRestore(persisted, mode, {
+      liveCards: [...this.sessions.values()].map(session => session.metadata),
       isLiveSession: (id) => this.sessions.has(id),
       environmentAvailable: (environment, record) => resumed.get(record.id)?.ok ?? this.environmentUsable(environment),
       launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
     });
-    for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id));
+    for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id), opened);
     await this.persistSessions();
   }
 
@@ -854,6 +874,8 @@ export class TerminalManager {
     if (configured) metadata.configuredMode = configured;
 
     const session: ManagedSession = {
+      ...(origin === "person" && request.provider !== "terminal" && !request.resumeThreadId
+        ? { projectLaunch: { path: request.cwd, ...(environmentChoice ? { environment: environmentChoice } : {}) } } : {}),
       metadata,
       process: launched.process,
       cols: INITIAL_TERMINAL_COLS,
@@ -910,6 +932,7 @@ export class TerminalManager {
     const session = this.sessions.get(id);
     if (!session) throw new Error("Terminal session does not exist.");
     if (session.metadata.exitCode === null) throw new Error("Terminal session is still running.");
+    delete session.projectLaunch;
     const environment = session.extras.environment;
     if (environment && !this.environmentUsable(environment)) {
       // Never run a placed session locally instead of where it belongs.
@@ -1507,7 +1530,14 @@ export class TerminalManager {
       this.schedulePersistence();
     }
 
-    const nextStatus = signal.state;
+    // In auto/danger profiles, PermissionRequest fires before the agent's own auto-mode classifier/bypass
+    // decides; only an actual interactive prompt (Notification permission_prompt) should mark needs_approval.
+    const nextStatus = signal.state === "needs_approval"
+      && source === "hook"
+      && signal.event === "PermissionRequest"
+      && (session.metadata.profile === "auto" || session.metadata.profile === "danger")
+      ? "working"
+      : signal.state;
     if (nextStatus === "needs_approval") {
       // A request hook names one request; a title or an echo Notification only says the card waits.
       const requestHook = source === "hook" && (signal.event !== "Notification" || session.metadata.provider === "grok");
@@ -1708,7 +1738,7 @@ export class TerminalManager {
     }
   }
 
-  private restorePersistedSession(step: RestoreStep, resumed?: { ok: true } | { ok: false; reason: string }): void {
+  private restorePersistedSession(step: RestoreStep, resumed?: { ok: true } | { ok: false; reason: string }, opened?: Map<string, ManagedSession>): void {
     let descriptor = step.record;
     if (this.sessions.has(descriptor.id)) return;
     // A saved subagent never comes back with more than its orchestrator may give (whatever its record says).
@@ -1880,6 +1910,7 @@ export class TerminalManager {
       launchWaiters: new Set()
     };
     this.sessions.set(descriptor.id, session);
+    opened?.set(descriptor.id, session);
     this.adoptIsolationStart(descriptor.id, session);
     if (process) this.bindProcess(descriptor.id, session, process);
     if (contributed) this.launchContributed(descriptor.id, session, resume, "restore", undefined, true);
@@ -2650,6 +2681,12 @@ export class TerminalManager {
   }
 
   private bindProcess(id: string, session: ManagedSession, process: IPty): void {
+    const project = session.projectLaunch;
+    delete session.projectLaunch;
+    if (project) {
+      try { if (this.personProjectLaunchAllowed()) this.onProjectLaunch?.(project.path, project.environment); }
+      catch (error) { console.warn("CanvasTTY project history could not be recorded.", error); }
+    }
     session.outputPausedProcess = undefined;
     session.launchOutputOffset = session.outputOffset;
     session.openCodeStartup = waitsForOpenCodeStartup(session.metadata.provider) ? new OpenCodeStartupReadiness() : undefined;

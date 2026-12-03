@@ -316,7 +316,12 @@ function providerCandidates(commands: readonly string[], directories: string[], 
   const extensions = platform === "win32"
     ? [...WINDOWS_NATIVE_EXTENSIONS, ...WINDOWS_BATCH_EXTENSIONS]
     : [""];
-  const candidate = (directory: string, command: string): string[] => extensions.map((extension) => path.join(directory, `${command}${extension}`));
+  const candidate = (directory: string, command: string): string[] => {
+    if (platform === "win32" && launcherKind(command, platform) !== null) {
+      return [path.join(directory, command)];
+    }
+    return extensions.map((extension) => path.join(directory, `${command}${extension}`));
+  };
   return commandFirst ? commands.flatMap((command) => directories.flatMap((directory) => candidate(directory, command)))
     : directories.flatMap((directory) => commands.flatMap((command) => candidate(directory, command)));
 }

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { CanvasTTYApi, ProviderId, SessionSnapshot, TerminalDataEvent } from "../../../../shared/contracts";
 import type { DuoCard, DuoCommand, DuoReply } from "../../../../shared/canvasDuo";
-import { mergeDuoSnapshot } from '../../../../shared/canvasDuo.ts';
+import { duoInputChunk, mergeDuoSnapshot } from '../../../../shared/canvasDuo.ts';
 
 type View = { reply: DuoReply | null; error: string; connected: boolean };
 let view: View = { reply: null, error: "", connected: false };
@@ -68,7 +68,7 @@ export function duoTerminalTransport(local: CanvasTTYApi["terminal"]): CanvasTTY
       requireConnection();
       if (!guest() || view.reply?.state.workspaceId !== pending.workspaceId || !card(id).control) throw new Error("Duo: input permission changed. Pending input discarded.");
       lastInputAt = performance.now();
-      const text = pending.text.slice(0, 4096);
+      const text = duoInputChunk(pending.text);
       pending.text = pending.text.slice(text.length);
       await duoWorkspace.command({ action: "input", cardId: id, text });
       if (pending.text) { setTimeout(() => void flushInput(id), 8); return; }

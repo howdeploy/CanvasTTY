@@ -482,10 +482,31 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
     .filter(Boolean)
     .join(", ");
 
+  const multiBuckets = row.buckets && row.buckets.length > 1 ? row.buckets : null;
+
   return (
-    <article className={`limit-row limit-row--${row.state}`} aria-label={accessibleLabel} title={accessibleLabel}>
+    <article className={`limit-row limit-row--${row.state}${multiBuckets ? " limit-row--multi" : ""}`} aria-label={accessibleLabel} title={accessibleLabel}>
       <ProviderIcon provider={row.provider} size="medium" />
-      {row.window ? (
+      {multiBuckets ? (
+        <span className="limit-row__buckets">
+          {multiBuckets.map((bucket) => (
+            <span className="limit-row__bucket" key={bucket.id}>
+              <span className="limit-row__bucket-head">
+                <span className="limit-row__bucket-name">{bucket.label}</span>
+                <span className="limit-row__bucket-stats">
+                  <strong className="limit-row__bucket-value">{formatPercent(bucket.window.usedPercent, locale)}</strong>
+                  {bucket.window.resetsAt !== null && (
+                    <span className="limit-row__bucket-countdown">{formatResetCountdown(bucket.window.resetsAt, now, locale)}</span>
+                  )}
+                </span>
+              </span>
+              <span className="limit-row__track" aria-hidden="true">
+                <i className="limit-row__fill" style={{ width: `${bucket.window.usedPercent}%` }} />
+              </span>
+            </span>
+          ))}
+        </span>
+      ) : row.window ? (
         <span className="limit-row__metric">
           <span className="limit-row__summary">
             <span className="limit-row__share">
@@ -511,6 +532,19 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
 function limitMeta(row: HomeLimitRow, locale: LocaleId): string {
   if (row.state === "loading") return t(locale, "limitLoading");
   if (row.state === "error") return t(locale, "limitError");
+  if (row.buckets && row.buckets.length > 1) {
+    const parts = row.buckets.map((bucket) => {
+      const items = [
+        bucket.label,
+        t(locale, "limitUsedPercent").replace("{percent}", formatPercent(bucket.window.usedPercent, locale)),
+        limitLeft(bucket.window.usedPercent, locale),
+        bucket.window.resetsAt !== null ? formatReset(bucket.window.resetsAt, locale) : null
+      ].filter(Boolean);
+      return items.join(" · ");
+    });
+    if (row.state === "stale") parts.push(limitReasonLabel(row.reason, locale));
+    return parts.join(" | ");
+  }
   if (!row.window) return limitReasonLabel(row.reason, locale);
 
   const details = [

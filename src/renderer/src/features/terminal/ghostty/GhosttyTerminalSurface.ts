@@ -1,4 +1,4 @@
-import { GhosttyMouseButton, loadGhosttyWasm } from "./ghosttyAbi";
+import { GhosttyMouseButton, GhosttyRenderStateDirty, loadGhosttyWasm } from "./ghosttyAbi";
 import { getGhosttyGpuHub, type GhosttyGpuHub } from "./ghosttyGpuRenderer";
 import { GhosttyGlyphAtlas, measureGhosttyCellMetrics, type GhosttyCellMetrics } from "./glyphAtlas";
 import {
@@ -16,6 +16,14 @@ const URL_REGEX = /\bhttps?:\/\/[^\s<>"'`)\]]+/g;
 const FILE_LINK_REGEX = /(?:^|[\s([{"'`])((?:(?:[A-Za-z]:[\\/]|\/|~\/|\.\.?\/)?(?:[\w.@+-]+[\\/])*[\w.@+-]+\.[A-Za-z0-9]{1,12})(?::\d+(?::\d+)?)?)/g;
 
 const CURSOR_BLINK_MS = 530;
+const SCROLLBAR_MIN_THUMB_PX = 24;
+const CLEAR_SCROLLBACK_OR_SYNC_RE = /\x1b\[(?:\?2026[hl]|(?:[0-9;]*;)?3(?:;[0-9;]*)?J)/g;
+const REDRAW_ANCHOR_TTL_MS = 1200;
+const NON_SYNC_REDRAW_SETTLE_MS = 60;
+const SYNC_RENDER_TIMEOUT_MS = 1000;
+const WHEEL_IDLE_RESET_MS = 150;
+const WHEEL_DISCRETE_LINES = 3;
+const SELECTION_AUTOSCROLL_MS = 50;
 
 export interface GhosttyThemeInput {
   background: string;
@@ -85,10 +93,17 @@ export class GhosttyTerminalSurface {
   private cursorBlinkTimer: number | null = null;
   private renderRaf: number | null = null;
   private forceFullRender = true;
+  private visualDirty = true;
+  private syncRenderTimer: number | null = null;
+  private syncHoldTimedOut = false;
+  private ignoreSyncHoldOnce = false;
   private lastFrame: GhosttyFrameSnapshot | null = null;
   private searchMatches: GhosttySearchViewportMatch[] = [];
   private hoverLink: LinkHit | null = null;
   private wheelRemainder = 0;
+  private wheelLastTimestamp = 0;
+  private wheelCardTarget: HTMLElement | null = null;
+  private csiTail = "";
 
   // Selection drag state
   private selecting = false;
@@ -100,6 +115,20 @@ export class GhosttyTerminalSurface {
   private scrollbarDragging = false;
   private scrollbarDragStartY = 0;
   private scrollbarDragStartOffset = 0;
+  private scrollbarDragPointerId: number | null = null;
+  private pendingFitAfterDrag = false;
+  private redrawScrollAnchor: {
+    offset: number;
+    ratio: number;
+    cols: number;
+    inSync: boolean;
+    nonSyncSettleAt: number;
+    expiresAt: number;
+  } | null = null;
+  private wheelIdleTimer: number | null = null;
+  private selAutoScrollTimer: number | null = null;
+  private selPointerClientX = 0;
+  private selPointerClientY = 0;
 
   // Pending writes buffered during async WASM/GPU init
   private pendingWrites: Array<{ data: string; parsed?: () => void }> = [];
@@ -231,6 +260,10 @@ export class GhosttyTerminalSurface {
     return this.root;
   }
 
+  get isRedrawing(): boolean {
+    return Boolean(this.engine?.isSynchronizedOutput() || this.redrawScrollAnchor !== null);
+  }
+
   hasSelection(): boolean {
     return this.engine?.hasSelection ?? false;
   }
@@ -247,6 +280,7 @@ export class GhosttyTerminalSurface {
 
   focus(): void {
     this.focused = true;
+    this.visualDirty = true;
     this.resetCursorBlink();
     if (document.activeElement !== this.textarea) {
       this.textarea.focus({ preventScroll: true });
@@ -256,6 +290,7 @@ export class GhosttyTerminalSurface {
 
   blur(): void {
     this.focused = false;
+    this.visualDirty = true;
     this.stopCursorBlink();
     if (document.activeElement === this.textarea) {
       this.textarea.blur();
@@ -317,19 +352,78 @@ export class GhosttyTerminalSurface {
 
   private writeImmediate(data: string, parsed?: () => void): void {
     if (!this.engine || this.disposed) return;
+    const now = performance.now();
+    const wasAlt = this.engine.isAlternateScreen();
+    const wasSync = this.engine.isSynchronizedOutput();
+    const wasAtBottom = this.engine.isViewportActive();
     const prevSb = this.engine.getScrollbar();
     const maxPrev = Math.max(0, prevSb.total - prevSb.len);
-    const wasScrolledUp = !this.engine.isAlternateScreen() && maxPrev > 0 && prevSb.offset < maxPrev;
+    const wasScrolledUp = !wasAlt && !wasAtBottom && maxPrev > 0;
     const prevOffset = prevSb.offset;
 
-    const { titleChanged, queryReplies } = this.engine.write(data);
-    if (wasScrolledUp && !this.engine.isAlternateScreen()) {
-      const nextSb = this.engine.getScrollbar();
-      const maxNext = Math.max(0, nextSb.total - nextSb.len);
-      if (nextSb.offset !== prevOffset && nextSb.offset >= maxNext) {
-        this.engine.scrollViewportRow(Math.min(prevOffset, maxNext));
+    // Detect CSI 3 J (clear scrollback) and DEC 2026 boundaries in exact stream order, even across chunks.
+    const combined = this.csiTail ? this.csiTail + data : data;
+    let lastConsumedEnd = 0;
+    let hasClearScrollback = false;
+    let syncOpenedAfterClear = false;
+    let syncClosedAfterClear = false;
+    let syncOpenInScan = wasSync;
+    CLEAR_SCROLLBACK_OR_SYNC_RE.lastIndex = 0;
+    let seqMatch: RegExpExecArray | null;
+    while ((seqMatch = CLEAR_SCROLLBACK_OR_SYNC_RE.exec(combined)) !== null) {
+      lastConsumedEnd = CLEAR_SCROLLBACK_OR_SYNC_RE.lastIndex;
+      const seq = seqMatch[0];
+      if (seq === "\x1b[?2026h") {
+        syncOpenInScan = true;
+        if (hasClearScrollback) syncOpenedAfterClear = true;
+      } else if (seq === "\x1b[?2026l") {
+        if (hasClearScrollback && syncOpenInScan) syncClosedAfterClear = true;
+        syncOpenInScan = false;
+      } else {
+        hasClearScrollback = true;
+        syncOpenedAfterClear = syncOpenInScan;
+        syncClosedAfterClear = false;
       }
     }
+    const lastEsc = combined.lastIndexOf("\x1b");
+    this.csiTail = lastEsc >= lastConsumedEnd && combined.length - lastEsc <= 16
+      ? combined.slice(lastEsc)
+      : "";
+
+    if (wasScrolledUp && hasClearScrollback && !this.redrawScrollAnchor) {
+      this.redrawScrollAnchor = {
+        offset: prevOffset,
+        ratio: prevOffset / maxPrev,
+        cols: this.engine.currentCols,
+        inSync: syncOpenedAfterClear,
+        nonSyncSettleAt: 0,
+        expiresAt: now + REDRAW_ANCHOR_TTL_MS,
+      };
+    }
+
+    const { titleChanged, queryReplies } = this.engine.write(data);
+    const isAlt = this.engine.isAlternateScreen();
+    const isSync = this.engine.isSynchronizedOutput();
+
+    if (isAlt || (this.redrawScrollAnchor && now > this.redrawScrollAnchor.expiresAt)) {
+      this.redrawScrollAnchor = null;
+    } else if (this.redrawScrollAnchor) {
+      const anchor = this.redrawScrollAnchor;
+      const enteredSync = isSync || (!hasClearScrollback && combined.includes("\x1b[?2026h")) || syncOpenedAfterClear;
+      anchor.inSync = anchor.inSync || enteredSync;
+      anchor.expiresAt = now + REDRAW_ANCHOR_TTL_MS;
+      const syncEnded = !isSync && (syncClosedAfterClear || anchor.inSync || combined.includes("\x1b[?2026l"));
+      if (syncEnded) this.restoreRedrawScrollAnchor();
+    } else if (wasScrolledUp && !isAlt && !data.includes("\x1bc")) {
+      if (this.engine.isViewportActive()) {
+        const nextSb = this.engine.getScrollbar();
+        const maxNext = Math.max(0, nextSb.total - nextSb.len);
+        if (maxNext > 0) {
+          this.engine.scrollViewportRow(Math.min(prevOffset, maxNext));
+        }
+      }
+    }
+
     if (titleChanged !== null) {
       this.opts.onTitleChange(titleChanged.trim() ? titleChanged : null);
     }
@@ -337,31 +431,127 @@ export class GhosttyTerminalSurface {
       this.opts.onData(reply, true);
     }
     parsed?.();
-    this.scheduleRender(false);
-    this.opts.onViewportOrCursorChange();
+
+    // Respect DEC mode 2026 (synchronized output) like standalone Ghostty:
+    // pause frame updates until the hold ends or the 1s safety deadline expires.
+    if (isSync) {
+      if (!wasSync) {
+        this.syncHoldTimedOut = false;
+      }
+      if (this.syncRenderTimer === null && !this.syncHoldTimedOut && this.live) {
+        this.syncRenderTimer = window.setTimeout(() => {
+          this.syncRenderTimer = null;
+          this.syncHoldTimedOut = true;
+          if (!this.disposed) {
+            this.scheduleRender(false);
+            this.opts.onViewportOrCursorChange();
+          }
+        }, SYNC_RENDER_TIMEOUT_MS);
+      }
+    } else {
+      this.syncHoldTimedOut = false;
+      if (this.syncRenderTimer !== null) {
+        window.clearTimeout(this.syncRenderTimer);
+        this.syncRenderTimer = null;
+      }
+      if (this.redrawScrollAnchor) {
+        this.deferNonSyncRedraw();
+        return;
+      }
+      this.scheduleRender(false);
+      this.opts.onViewportOrCursorChange();
+    }
+  }
+
+  private deferNonSyncRedraw(): void {
+    const anchor = this.redrawScrollAnchor;
+    if (!anchor) return;
+    const alreadyScheduled = anchor.nonSyncSettleAt !== 0;
+    anchor.nonSyncSettleAt = performance.now() + NON_SYNC_REDRAW_SETTLE_MS;
+    if (alreadyScheduled) return;
+
+    const settle = (): void => {
+      if (this.disposed || this.redrawScrollAnchor !== anchor || anchor.inSync) return;
+      const remaining = Math.min(anchor.nonSyncSettleAt, anchor.expiresAt) - performance.now();
+      if (remaining > 0) {
+        window.setTimeout(settle, remaining);
+        return;
+      }
+      this.restoreRedrawScrollAnchor();
+      this.scheduleRender(false);
+      this.opts.onViewportOrCursorChange();
+    };
+    window.setTimeout(settle, NON_SYNC_REDRAW_SETTLE_MS);
+  }
+
+  private restoreRedrawScrollAnchor(): void {
+    const anchor = this.redrawScrollAnchor;
+    if (!this.engine || !anchor) return;
+    this.redrawScrollAnchor = null;
+    const sb = this.engine.getScrollbar();
+    const max = Math.max(0, sb.total - sb.len);
+    if (max === 0) return;
+    // Preserve exact top row when column width didn't change so growing output never jitters the viewport.
+    const targetRow = this.engine.currentCols === anchor.cols
+      ? Math.max(0, Math.min(max, anchor.offset))
+      : Math.max(0, Math.min(max, Math.round(anchor.ratio * max)));
+    if (targetRow >= max) this.engine.scrollViewportBottom();
+    else if (sb.offset !== targetRow) this.engine.scrollViewportRow(targetRow);
+  }
+
+  get isWheelScrolling(): boolean {
+    return this.wheelIdleTimer !== null;
   }
 
   paste(text: string): void {
     if (!this.engine || !text || this.disposed) return;
+    this.redrawScrollAnchor = null;
     const encoded = this.engine.encodePasteText(text);
     if (encoded) {
       this.opts.onData(encoded, false);
     }
   }
 
+  private scrollViewportByDelta(delta: number): void {
+    if (!this.engine || delta === 0) return;
+    this.redrawScrollAnchor = null;
+    const prevOffset = this.engine.getScrollbar().offset;
+    this.engine.scrollViewportDelta(delta);
+    if (this.engine.getScrollbar().offset !== prevOffset) {
+      this.ignoreSyncHoldOnce = true;
+      this.scheduleRender(false);
+      this.opts.onViewportOrCursorChange();
+    }
+  }
+
+  private scrollViewportToRow(row: number): void {
+    if (!this.engine) return;
+    this.redrawScrollAnchor = null;
+    const prevOffset = this.engine.getScrollbar().offset;
+    this.engine.scrollViewportRow(row);
+    if (this.engine.getScrollbar().offset !== prevOffset) {
+      this.ignoreSyncHoldOnce = true;
+      this.scheduleRender(false);
+      this.opts.onViewportOrCursorChange();
+    }
+  }
+
   scrollPages(direction: number): void {
     if (!this.engine || direction === 0) return;
     const step = Math.max(1, this.engine.currentRows - 1) * direction;
-    this.engine.scrollViewportDelta(step);
-    this.scheduleRender(true);
-    this.opts.onViewportOrCursorChange();
+    this.scrollViewportByDelta(step);
   }
 
   scrollToBottom(): void {
     if (!this.engine) return;
+    this.redrawScrollAnchor = null;
+    const prevOffset = this.engine.getScrollbar().offset;
     this.engine.scrollViewportBottom();
-    this.scheduleRender(true);
-    this.opts.onViewportOrCursorChange();
+    if (this.engine.getScrollbar().offset !== prevOffset) {
+      this.ignoreSyncHoldOnce = true;
+      this.scheduleRender(false);
+      this.opts.onViewportOrCursorChange();
+    }
   }
 
   search(query: string, direction: "next" | "previous"): void {
@@ -373,6 +563,7 @@ export class GhosttyTerminalSurface {
     const result = this.engine.search(query, direction === "next" ? "next" : "prev");
     this.searchMatches = result.matches;
     this.opts.onSearchResults({ current: result.current, total: result.total });
+    this.ignoreSyncHoldOnce = true;
     this.scheduleRender(true);
     this.opts.onViewportOrCursorChange();
   }
@@ -443,30 +634,48 @@ export class GhosttyTerminalSurface {
 
   fit(): void {
     if (this.disposed || !this.engine) return;
+    if (this.scrollbarDragging) {
+      this.pendingFitAfterDrag = true;
+      return;
+    }
     const dims = this.computeGridDimensions();
     if (!dims) return;
 
+    const prevCols = this.engine.currentCols;
     const prevSb = this.engine.getScrollbar();
     const maxPrev = Math.max(0, prevSb.total - prevSb.len);
-    const wasAtBottom = prevSb.offset >= maxPrev;
-    const prevDistanceFromBottom = maxPrev - prevSb.offset;
+    const wasAtBottom = this.engine.isViewportActive();
+    const prevRatio = maxPrev > 0 ? prevSb.offset / maxPrev : 1;
 
-    const changed = dims.cols !== this.engine.currentCols || dims.rows !== this.engine.currentRows;
-    this.syncCanvasSize(dims.cols, dims.rows);
+    const changed = dims.cols !== prevCols || dims.rows !== this.engine.currentRows;
     if (changed) {
       this.engine.resize(dims.cols, dims.rows, this.metrics.cellWidthPx, this.metrics.cellHeightPx);
       if (wasAtBottom) {
         this.engine.scrollViewportBottom();
-      } else if (!this.engine.isAlternateScreen()) {
+      } else if (!this.engine.isAlternateScreen() && this.engine.isViewportActive()) {
+        // libghostty-vt keeps viewport_pin across resize; only restore if resize snapped to active.
         const nextSb = this.engine.getScrollbar();
         const maxNext = Math.max(0, nextSb.total - nextSb.len);
-        const restoredRow = Math.max(0, Math.min(maxNext, maxNext - prevDistanceFromBottom));
+        const restoredRow = dims.cols === prevCols
+          ? Math.max(0, Math.min(maxNext, prevSb.offset))
+          : Math.max(0, Math.min(maxNext, Math.round(prevRatio * maxNext)));
         this.engine.scrollViewportRow(restoredRow);
       }
+      this.visualDirty = true;
+      this.ignoreSyncHoldOnce = true;
       this.opts.onResize(dims.cols, dims.rows);
+      // Defer canvas.width/height resize to renderNow() so the canvas is never wiped blank between frames.
+      this.scheduleRender(true);
+      this.opts.onViewportOrCursorChange();
+      return;
     }
-    this.scheduleRender(true);
-    this.opts.onViewportOrCursorChange();
+
+    const expectedW = dims.cols * this.metrics.cellWidthPx;
+    const expectedH = dims.rows * this.metrics.cellHeightPx;
+    if (this.canvas.width !== expectedW || this.canvas.height !== expectedH) {
+      this.visualDirty = true;
+      this.scheduleRender(true);
+    }
   }
 
   private scheduleRender(forceFull: boolean): void {
@@ -480,6 +689,15 @@ export class GhosttyTerminalSurface {
 
   private renderNow(): void {
     if (this.disposed || !this.live || !this.engine || !this.hub || !this.atlas) return;
+    // Honor DEC 2026 synchronized output hold (matching standalone Ghostty's generic.zig):
+    // never snapshot half-drawn/cleared frames on cursor blink, hover, or focus ticks.
+    // Interactive scroll/selection/resize sets ignoreSyncHoldOnce to stay immediately responsive.
+    const bypassHold = this.ignoreSyncHoldOnce;
+    this.ignoreSyncHoldOnce = false;
+    if (!bypassHold && ((this.engine.isSynchronizedOutput() && !this.syncHoldTimedOut) || this.redrawScrollAnchor !== null)) {
+      return;
+    }
+
     const force = this.forceFullRender;
     this.forceFullRender = false;
 
@@ -489,7 +707,15 @@ export class GhosttyTerminalSurface {
 
     const widthPx = frame.cols * this.metrics.cellWidthPx;
     const heightPx = frame.rows * this.metrics.cellHeightPx;
-    if (this.canvas.width !== widthPx || this.canvas.height !== heightPx) {
+    const needsCanvasResize = this.canvas.width !== widthPx || this.canvas.height !== heightPx;
+
+    if (!force && !this.visualDirty && !needsCanvasResize && frame.dirty === GhosttyRenderStateDirty.FALSE) {
+      this.syncScrollbar();
+      return;
+    }
+
+    this.visualDirty = false;
+    if (needsCanvasResize) {
       this.syncCanvasSize(frame.cols, frame.rows);
     }
 
@@ -544,7 +770,7 @@ export class GhosttyTerminalSurface {
 
     const trackH = this.scrollbar.clientHeight || this.root.clientHeight;
     if (trackH <= 0) return;
-    const thumbH = Math.max(20, Math.round((sb.len / sb.total) * trackH));
+    const thumbH = Math.max(SCROLLBAR_MIN_THUMB_PX, Math.round((sb.len / sb.total) * trackH));
     const maxOffset = Math.max(1, sb.total - sb.len);
     const ratio = Math.min(1, Math.max(0, sb.offset / maxOffset));
     const top = Math.round(ratio * (trackH - thumbH));
@@ -560,11 +786,13 @@ export class GhosttyTerminalSurface {
       if (!this.focused || !this.live || !this.lastFrame?.cursor.blinking) {
         if (!this.cursorBlinkVisible) {
           this.cursorBlinkVisible = true;
+          this.visualDirty = true;
           this.scheduleRender(false);
         }
         return;
       }
       this.cursorBlinkVisible = !this.cursorBlinkVisible;
+      this.visualDirty = true;
       this.scheduleRender(false);
     }, CURSOR_BLINK_MS);
   }
@@ -617,33 +845,39 @@ export class GhosttyTerminalSurface {
       };
     }
 
-    const lineText = this.engine.getViewportLineText(row);
-    if (!lineText) return null;
+    const line = this.engine.getLinkLineAtViewport(col, row);
+    if (!line) return null;
+    const index = line.offsets[col];
+    const columnsFor = (start: number, end: number) => ({
+      startCol: line.offsets.findIndex((offset) => offset >= start && offset <= end),
+      endCol: line.offsets.reduce((last, offset, i) => offset >= start && offset <= end ? i : last, -1),
+    });
 
     // 2. Plain HTTP/HTTPS URL
     URL_REGEX.lastIndex = 0;
     let m: RegExpExecArray | null;
-    while ((m = URL_REGEX.exec(lineText)) !== null) {
+    while ((m = URL_REGEX.exec(line.text)) !== null) {
       const start = m.index;
       let raw = m[0];
       while (/[.,;:!?]$/.test(raw)) raw = raw.slice(0, -1);
       const end = start + raw.length - 1;
-      if (col >= start && col <= end) {
-        return { row, startCol: start, endCol: end, kind: "url", target: raw };
+      if (index >= start && index <= end) {
+        return { row, ...columnsFor(start, end), kind: "url", target: raw };
       }
     }
 
     // 3. File path link (verified via canOpenFile with small cache)
     FILE_LINK_REGEX.lastIndex = 0;
-    while ((m = FILE_LINK_REGEX.exec(lineText)) !== null) {
+    while ((m = FILE_LINK_REGEX.exec(line.text)) !== null) {
       const candidate = m[1];
       const offsetInMatch = m[0].indexOf(candidate);
       const start = m.index + offsetInMatch;
       const end = start + candidate.length - 1;
-      if (col >= start && col <= end) {
+      if (index >= start && index <= end) {
+        const hit: LinkHit = { row, ...columnsFor(start, end), kind: "file", target: candidate };
         const cached = this.fileCheckCache.get(candidate);
         if (cached === true) {
-          return { row, startCol: start, endCol: end, kind: "file", target: candidate };
+          return hit;
         }
         if (cached === undefined) {
           this.fileCheckCache.set(candidate, false);
@@ -652,7 +886,8 @@ export class GhosttyTerminalSurface {
             if (this.disposed) return;
             this.fileCheckCache.set(candidate, ok);
             if (ok) {
-              this.hoverLink = { row, startCol: start, endCol: end, kind: "file", target: candidate };
+              this.hoverLink = hit;
+              this.visualDirty = true;
               this.root.classList.add("ghostty-terminal--link-hover");
               this.scheduleRender(false);
             }
@@ -684,12 +919,16 @@ export class GhosttyTerminalSurface {
     this.root.addEventListener("pointerdown", this.onPointerDown);
     this.root.addEventListener("pointermove", this.onPointerMove);
     this.root.addEventListener("pointerup", this.onPointerUp);
+    this.root.addEventListener("pointercancel", this.onPointerUp);
     this.root.addEventListener("pointerleave", this.onPointerLeave);
-    this.root.addEventListener("wheel", this.onWheel, { passive: false });
+    this.opts.host.addEventListener("wheel", this.onWheel, { passive: false });
+    this.wheelCardTarget = this.opts.host.closest<HTMLElement>(".terminal-card");
+    this.wheelCardTarget?.addEventListener("wheel", this.onCardWheelCapture, { capture: true, passive: false });
 
     this.scrollbar.addEventListener("pointerdown", this.onScrollbarPointerDown);
     window.addEventListener("pointermove", this.onScrollbarPointerMove);
     window.addEventListener("pointerup", this.onScrollbarPointerUp);
+    window.addEventListener("pointercancel", this.onScrollbarPointerUp);
   }
 
   private detachDomListeners(): void {
@@ -708,12 +947,16 @@ export class GhosttyTerminalSurface {
     this.root.removeEventListener("pointerdown", this.onPointerDown);
     this.root.removeEventListener("pointermove", this.onPointerMove);
     this.root.removeEventListener("pointerup", this.onPointerUp);
+    this.root.removeEventListener("pointercancel", this.onPointerUp);
     this.root.removeEventListener("pointerleave", this.onPointerLeave);
-    this.root.removeEventListener("wheel", this.onWheel);
+    this.opts.host.removeEventListener("wheel", this.onWheel);
+    this.wheelCardTarget?.removeEventListener("wheel", this.onCardWheelCapture, true);
+    this.wheelCardTarget = null;
 
     this.scrollbar.removeEventListener("pointerdown", this.onScrollbarPointerDown);
     window.removeEventListener("pointermove", this.onScrollbarPointerMove);
     window.removeEventListener("pointerup", this.onScrollbarPointerUp);
+    window.removeEventListener("pointercancel", this.onScrollbarPointerUp);
   }
 
   private readonly onMouseDown = (event: MouseEvent): void => {
@@ -722,6 +965,16 @@ export class GhosttyTerminalSurface {
     // and blurring our hidden IME textarea immediately after pointerdown.
     event.preventDefault();
     this.focus();
+    if (!this.selecting || !this.engine || event.button !== 0 || event.detail < 2) return;
+    this.selecting = false;
+    const { col, row } = this.clientToSurfacePx(event.clientX, event.clientY);
+    const selected = event.detail === 2
+      ? this.engine.selectWordAtViewport(col, row)
+      : this.engine.selectLineAtViewport(col, row);
+    if (selected) {
+      this.scheduleRender(true);
+      this.maybeCopyOnSelect();
+    }
   };
 
   private readonly onTextareaCopy = (event: ClipboardEvent): void => {
@@ -742,6 +995,7 @@ export class GhosttyTerminalSurface {
 
   private readonly onTextareaFocus = (): void => {
     this.focused = true;
+    this.visualDirty = true;
     this.resetCursorBlink();
     if (!this.opts.getSuppressFocusReport()) {
       const seq = this.engine?.encodeFocusEvent(true);
@@ -752,6 +1006,7 @@ export class GhosttyTerminalSurface {
 
   private readonly onTextareaBlur = (): void => {
     this.focused = false;
+    this.visualDirty = true;
     this.composing = false;
     this.stopCursorBlink();
     if (!this.opts.getSuppressFocusReport()) {
@@ -775,6 +1030,7 @@ export class GhosttyTerminalSurface {
     const text = event.data || this.textarea.value;
     this.textarea.value = "";
     if (text) {
+      this.redrawScrollAnchor = null;
       this.engine?.clearSelection();
       this.opts.onData(text, false);
       this.resetCursorBlink();
@@ -786,6 +1042,7 @@ export class GhosttyTerminalSurface {
     const text = this.textarea.value;
     this.textarea.value = "";
     if (text) {
+      this.redrawScrollAnchor = null;
       this.engine?.clearSelection();
       this.opts.onData(text, false);
       this.resetCursorBlink();
@@ -822,6 +1079,7 @@ export class GhosttyTerminalSurface {
       event.stopPropagation();
       this.textarea.value = "";
       if (!isModifierOrLayoutKey) {
+        this.redrawScrollAnchor = null;
         this.engine.clearSelection();
       }
       this.opts.onData(encoded, false);
@@ -834,6 +1092,7 @@ export class GhosttyTerminalSurface {
       event.preventDefault();
       event.stopPropagation();
       this.textarea.value = "";
+      this.redrawScrollAnchor = null;
       this.engine.clearSelection();
       this.opts.onData(event.key, false);
       this.resetCursorBlink();
@@ -890,26 +1149,10 @@ export class GhosttyTerminalSurface {
 
     if (event.button !== 0) return;
 
-    // Double-click = select word, triple-click = select line
-    if (event.detail === 2) {
-      event.preventDefault();
-      if (this.engine.selectWordAtViewport(pos.col, pos.row)) {
-        this.scheduleRender(true);
-        this.maybeCopyOnSelect();
-      }
-      return;
-    }
-    if (event.detail >= 3) {
-      event.preventDefault();
-      if (this.engine.selectLineAtViewport(pos.col, pos.row)) {
-        this.scheduleRender(true);
-        this.maybeCopyOnSelect();
-      }
-      return;
-    }
-
-    // Begin drag selection (anchor in screen coordinates so auto-scroll never detaches start from text)
-    event.preventDefault();
+    // Cancel mousedown below instead: Chromium suppresses that event (and its click count)
+    // if the preceding mouse pointerdown is canceled.
+    if (event.pointerType !== "mouse") event.preventDefault();
+    // Anchor in screen coordinates so auto-scroll never detaches the start from the text.
     const sb = this.engine.getScrollbar();
     this.selecting = true;
     this.selMoved = false;
@@ -926,30 +1169,10 @@ export class GhosttyTerminalSurface {
     const pos = this.clientToSurfacePx(event.clientX, event.clientY);
 
     if (this.selecting) {
-      // Auto-scroll when dragging above or below viewport
-      const rect = this.canvas.getBoundingClientRect();
-      if (event.clientY < rect.top - 4) {
-        this.engine.scrollViewportDelta(-1);
-        this.selMoved = true;
-      } else if (event.clientY > rect.bottom + 4) {
-        this.engine.scrollViewportDelta(1);
-        this.selMoved = true;
-      }
-      const sb = this.engine.getScrollbar();
-      const endScreenRow = sb.offset + pos.row;
-      if (pos.col !== this.selStartCol || endScreenRow !== this.selStartScreenRow) {
-        this.selMoved = true;
-      }
-      if (this.selMoved) {
-        this.engine.setSelectionByScreen(
-          this.selStartCol,
-          this.selStartScreenRow,
-          pos.col,
-          endScreenRow,
-          this.selRectangle
-        );
-        this.scheduleRender(true);
-      }
+      this.selPointerClientX = event.clientX;
+      this.selPointerClientY = event.clientY;
+      this.updateSelectionFromPointer(event.clientX, event.clientY);
+      this.syncSelectionAutoScroll();
       return;
     }
 
@@ -978,6 +1201,7 @@ export class GhosttyTerminalSurface {
       || (hit?.row ?? -1) !== (this.hoverLink?.row ?? -1);
     if (changed) {
       this.hoverLink = hit;
+      this.visualDirty = true;
       this.root.classList.toggle("ghostty-terminal--link-hover", hit !== null);
       this.scheduleRender(false);
     }
@@ -1013,6 +1237,7 @@ export class GhosttyTerminalSurface {
 
     if (!this.selecting) return;
     this.selecting = false;
+    this.stopSelectionAutoScroll();
     try {
       if (this.root.hasPointerCapture(event.pointerId)) {
         this.root.releasePointerCapture(event.pointerId);
@@ -1043,10 +1268,77 @@ export class GhosttyTerminalSurface {
   private readonly onPointerLeave = (): void => {
     if (this.hoverLink) {
       this.hoverLink = null;
+      this.visualDirty = true;
       this.root.classList.remove("ghostty-terminal--link-hover");
       this.scheduleRender(false);
     }
   };
+
+  private updateSelectionFromPointer(clientX: number, clientY: number): void {
+    if (!this.engine) return;
+    const pos = this.clientToSurfacePx(clientX, clientY);
+    const sb = this.engine.getScrollbar();
+    const endScreenRow = sb.offset + pos.row;
+    if (pos.col !== this.selStartCol || endScreenRow !== this.selStartScreenRow) {
+      this.selMoved = true;
+    }
+    if (this.selMoved) {
+      this.engine.setSelectionByScreen(
+        this.selStartCol,
+        this.selStartScreenRow,
+        pos.col,
+        endScreenRow,
+        this.selRectangle
+      );
+      this.ignoreSyncHoldOnce = true;
+      this.scheduleRender(true);
+    }
+  }
+
+  private selectionAutoScrollStep(): number {
+    const rect = this.canvas.getBoundingClientRect();
+    const logicalH = this.canvas.offsetHeight || rect.height || 1;
+    const scaleY = rect.height > 0 ? rect.height / logicalH : 1;
+    const invScale = Number.isFinite(scaleY) && scaleY > 0 ? 1 / scaleY : 1;
+    const overshootTop = (rect.top - this.selPointerClientY) * invScale - 4;
+    if (overshootTop > 0) {
+      return -Math.min(6, Math.max(1, Math.ceil(overshootTop / 24)));
+    }
+    const overshootBottom = (this.selPointerClientY - rect.bottom) * invScale - 4;
+    if (overshootBottom > 0) {
+      return Math.min(6, Math.max(1, Math.ceil(overshootBottom / 24)));
+    }
+    return 0;
+  }
+
+  private syncSelectionAutoScroll(): void {
+    if (!this.selecting || this.selectionAutoScrollStep() === 0) {
+      this.stopSelectionAutoScroll();
+      return;
+    }
+    if (this.selAutoScrollTimer !== null) return;
+    this.selAutoScrollTimer = window.setInterval(() => {
+      if (!this.selecting || !this.engine || this.disposed) {
+        this.stopSelectionAutoScroll();
+        return;
+      }
+      const delta = this.selectionAutoScrollStep();
+      if (delta === 0) {
+        this.stopSelectionAutoScroll();
+        return;
+      }
+      this.scrollViewportByDelta(delta);
+      this.selMoved = true;
+      this.updateSelectionFromPointer(this.selPointerClientX, this.selPointerClientY);
+    }, SELECTION_AUTOSCROLL_MS);
+  }
+
+  private stopSelectionAutoScroll(): void {
+    if (this.selAutoScrollTimer !== null) {
+      clearInterval(this.selAutoScrollTimer);
+      this.selAutoScrollTimer = null;
+    }
+  }
 
   private maybeCopyOnSelect(): void {
     if (!this.opts.getCopyOnSelect() || !this.engine?.hasSelection) return;
@@ -1056,33 +1348,87 @@ export class GhosttyTerminalSurface {
     }
   }
 
+  private readonly onCardWheelCapture = (event: WheelEvent): void => {
+    const target = event.target;
+    if (!(target instanceof Element) || this.opts.host.contains(target)) return;
+    if (this.opts.getCaptureCanvasWheel()) return;
+    if (!target.closest(".terminal-card__resize-handle")) return;
+    const rect = this.opts.host.getBoundingClientRect();
+    if (
+      event.clientX >= rect.left && event.clientX < rect.left + rect.width
+      && event.clientY >= rect.top && event.clientY < rect.top + rect.height
+    ) {
+      this.onWheel(event);
+    }
+  };
+
   private readonly onWheel = (event: WheelEvent): void => {
     if (!this.engine) return;
     // Canvas capture-phase wheel router already intercepts and stops canvas-owned wheel events
-    // before they reach .ghostty-terminal; here we only defer modifier zoom chords and pure horizontal scroll.
+    // before they reach the terminal; here we only defer modifier zoom chords and pure horizontal scroll.
     if (event.ctrlKey || event.metaKey) return;
-    if (Math.abs(event.deltaY) < 0.001) return;
+    // Read the units first: browsers may choose legacy delta units on first access.
+    const deltaMode = event.deltaMode;
+    const deltaY = event.deltaY;
+    if (!Number.isFinite(deltaY) || Math.abs(deltaY) < 0.001) return;
 
     event.preventDefault();
     event.stopPropagation();
 
+    const now = performance.now();
     const dir = this.opts.getInvertWheel() ? -1 : 1;
+    const rawSigned = deltaY * dir;
+
+    // Reset fractional remainder when direction flips or after an idle pause (matches native Ghostty).
+    if (
+      now - this.wheelLastTimestamp > WHEEL_IDLE_RESET_MS
+      || (this.wheelRemainder !== 0 && Math.sign(rawSigned) !== Math.sign(this.wheelRemainder))
+    ) {
+      this.wheelRemainder = 0;
+    }
+    this.wheelLastTimestamp = now;
+    if (this.wheelIdleTimer !== null) window.clearTimeout(this.wheelIdleTimer);
+    this.wheelIdleTimer = window.setTimeout(() => {
+      this.wheelIdleTimer = null;
+      if (!this.disposed) this.opts.onViewportOrCursorChange();
+    }, WHEEL_IDLE_RESET_MS);
+
     const lineStepPx = Math.max(12, this.metrics.cellHeightCss);
-    const linesDelta = event.deltaMode === WheelEvent.DOM_DELTA_LINE
-      ? event.deltaY * dir
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-        ? event.deltaY * this.rows * dir
-        : (event.deltaY * dir) / (lineStepPx * 2);
+    let linesDelta = 0;
+    let discreteNotches = 0;
+
+    if (deltaMode === WheelEvent.DOM_DELTA_LINE) {
+      linesDelta = rawSigned;
+      discreteNotches = Math.max(1, Math.round(Math.abs(deltaY) / WHEEL_DISCRETE_LINES));
+    } else if (deltaMode === WheelEvent.DOM_DELTA_PAGE) {
+      linesDelta = rawSigned * this.rows;
+      discreteNotches = 1;
+    } else {
+      const wheelDeltaY = (event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
+      // Large integer pixel deltas can come from trackpad momentum too.
+      if (typeof wheelDeltaY === "number" && wheelDeltaY !== 0 && wheelDeltaY % 120 === 0 && Math.abs(deltaY) >= 32) {
+        discreteNotches = Math.abs(wheelDeltaY) / 120;
+        linesDelta = Math.sign(rawSigned) * discreteNotches * WHEEL_DISCRETE_LINES;
+      } else {
+        // Precision trackpad / high-res wheel: accumulate in cell-height units.
+        linesDelta = rawSigned / lineStepPx;
+      }
+    }
 
     this.wheelRemainder += linesDelta;
-    const lines = this.wheelRemainder > 0 ? Math.floor(this.wheelRemainder) : Math.ceil(this.wheelRemainder);
+    const lines = Math.trunc(this.wheelRemainder);
     if (lines === 0) return;
     this.wheelRemainder -= lines;
 
-    const pos = this.clientToSurfacePx(event.clientX, event.clientY);
-    const appSeq = event.shiftKey
-      ? null
-      : this.engine.encodeWheelAsMouseOrKeys(
+    if (!event.shiftKey) {
+      const pos = this.clientToSurfacePx(event.clientX, event.clientY);
+      const isMouse = this.engine.isMouseTracking();
+      // In mouse-tracking TUIs, send 1 wheel event per discrete notch (matching xterm & Ghostty),
+      // rather than repeating 3x per notch. In alt-scroll (mode 1007), send line-count arrows.
+      const appTicks = isMouse
+        ? (discreteNotches > 0 ? discreteNotches : Math.min(3, Math.abs(lines)))
+        : Math.abs(lines);
+      const appSeq = this.engine.encodeWheelAsMouseOrKeys(
         lines,
         pos.xCss * this.metrics.dpr,
         pos.yCss * this.metrics.dpr,
@@ -1093,22 +1439,21 @@ export class GhosttyTerminalSurface {
           cellHeight: this.metrics.cellHeightPx,
         },
         { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey },
-        Math.abs(lines)
+        appTicks
       );
-    if (appSeq) {
-      // Clear local grid selection when the TUI scrolls its own content underneath
-      if (this.engine.hasSelection) {
-        this.engine.clearSelection();
-        this.scheduleRender(true);
+      if (appSeq) {
+        // Clear local grid selection when the TUI scrolls its own content underneath
+        if (this.engine.hasSelection) {
+          this.engine.clearSelection();
+          this.scheduleRender(true);
+        }
+        this.opts.onData(appSeq, false);
+        return;
       }
-      this.opts.onData(appSeq, false);
-      return;
     }
 
-    // Smooth scrollback scrolling in normal screen
-    this.engine.scrollViewportDelta(lines);
-    this.scheduleRender(true);
-    this.opts.onViewportOrCursorChange();
+    // Always respond to local scrollback wheel gestures immediately (matching standalone Ghostty).
+    this.scrollViewportByDelta(lines);
   };
 
   private readonly onScrollbarPointerDown = (event: PointerEvent): void => {
@@ -1117,48 +1462,89 @@ export class GhosttyTerminalSurface {
     event.stopPropagation();
     const sb = this.engine.getScrollbar();
     if (sb.total <= sb.len) return;
+    this.redrawScrollAnchor = null;
 
     if (event.target === this.scrollbarThumb) {
       this.scrollbarDragging = true;
       this.scrollbarDragStartY = event.clientY;
       this.scrollbarDragStartOffset = sb.offset;
+      this.scrollbarDragPointerId = event.pointerId;
       this.scrollbar.classList.add("ghostty-terminal__scrollbar--dragging");
+      try {
+        this.scrollbar.setPointerCapture(event.pointerId);
+      } catch { /* ignore */ }
       return;
     }
 
-    // Click on scrollbar track jumps directly to position
+    // Click on scrollbar track centers the thumb on the pointer using the exact same geometry as drag/sync
     const rect = this.scrollbar.getBoundingClientRect();
-    const frac = Math.min(1, Math.max(0, (event.clientY - rect.top) / Math.max(1, rect.height)));
+    const cssTrackH = this.scrollbar.clientHeight || this.root.clientHeight || 1;
+    const scale = rect.height > 0 ? rect.height / cssTrackH : 1;
+    const invScale = Number.isFinite(scale) && scale > 0 ? 1 / scale : 1;
+    const thumbH = Math.max(SCROLLBAR_MIN_THUMB_PX, Math.round((sb.len / sb.total) * cssTrackH));
+    const usable = Math.max(1, cssTrackH - thumbH);
+    const clickCssY = (event.clientY - rect.top) * invScale;
+    const frac = Math.min(1, Math.max(0, (clickCssY - thumbH / 2) / usable));
     const targetRow = Math.round(frac * Math.max(0, sb.total - sb.len));
-    this.engine.scrollViewportRow(targetRow);
-    this.scheduleRender(true);
-    this.opts.onViewportOrCursorChange();
+    this.scrollViewportToRow(targetRow);
+
+    // Allow holding and dragging immediately after a track click
+    this.scrollbarDragging = true;
+    this.scrollbarDragStartY = event.clientY;
+    this.scrollbarDragStartOffset = targetRow;
+    this.scrollbarDragPointerId = event.pointerId;
+    this.scrollbar.classList.add("ghostty-terminal__scrollbar--dragging");
+    try {
+      this.scrollbar.setPointerCapture(event.pointerId);
+    } catch { /* ignore */ }
   };
 
   private readonly onScrollbarPointerMove = (event: PointerEvent): void => {
     if (!this.scrollbarDragging || !this.engine) return;
     const sb = this.engine.getScrollbar();
     const maxOffset = Math.max(1, sb.total - sb.len);
-    const trackH = this.scrollbar.getBoundingClientRect().height || 1;
-    const thumbH = Math.max(20, (sb.len / sb.total) * trackH);
-    const usable = Math.max(1, trackH - thumbH);
-    const deltaOffset = Math.round(((event.clientY - this.scrollbarDragStartY) / usable) * maxOffset);
+    const rect = this.scrollbar.getBoundingClientRect();
+    const cssTrackH = this.scrollbar.clientHeight || this.root.clientHeight || 1;
+    const scale = rect.height > 0 ? rect.height / cssTrackH : 1;
+    const thumbH = Math.max(SCROLLBAR_MIN_THUMB_PX, Math.round((sb.len / sb.total) * cssTrackH));
+    const usable = Math.max(1, cssTrackH - thumbH);
+    const deltaCssY = (event.clientY - this.scrollbarDragStartY) / (Number.isFinite(scale) && scale > 0 ? scale : 1);
+    const deltaOffset = Math.round((deltaCssY / usable) * maxOffset);
     const nextRow = Math.max(0, Math.min(maxOffset, this.scrollbarDragStartOffset + deltaOffset));
-    this.engine.scrollViewportRow(nextRow);
-    this.scheduleRender(true);
-    this.opts.onViewportOrCursorChange();
+    this.scrollViewportToRow(nextRow);
   };
 
   private readonly onScrollbarPointerUp = (): void => {
     if (!this.scrollbarDragging) return;
     this.scrollbarDragging = false;
+    if (this.scrollbarDragPointerId !== null) {
+      try {
+        if (this.scrollbar.hasPointerCapture(this.scrollbarDragPointerId)) {
+          this.scrollbar.releasePointerCapture(this.scrollbarDragPointerId);
+        }
+      } catch { /* ignore */ }
+      this.scrollbarDragPointerId = null;
+    }
     this.scrollbar.classList.remove("ghostty-terminal__scrollbar--dragging");
+    if (this.pendingFitAfterDrag) {
+      this.pendingFitAfterDrag = false;
+      this.fit();
+    }
   };
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.stopCursorBlink();
+    this.stopSelectionAutoScroll();
+    if (this.syncRenderTimer !== null) {
+      window.clearTimeout(this.syncRenderTimer);
+      this.syncRenderTimer = null;
+    }
+    if (this.wheelIdleTimer !== null) {
+      window.clearTimeout(this.wheelIdleTimer);
+      this.wheelIdleTimer = null;
+    }
     if (this.renderRaf !== null) {
       cancelAnimationFrame(this.renderRaf);
       this.renderRaf = null;

@@ -22,6 +22,7 @@ import { codexRateLimitsNetworkUrl, codexSystemProxyEnvironment, type ResolveSys
 
 const CACHE_TTL_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 15_000;
+const ANTIGRAVITY_TIMEOUT_MS = 25_000;
 const RATE_LIMIT_BACKOFF_MS = 5 * 60_000;
 // `codex app-server` holds ~120 MB while it runs and `kimi web` holds ~390 MB.
 // Both are started lazily on demand and stopped after a short idle window so they
@@ -35,7 +36,7 @@ const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_KEYCHAIN_SERVICE = "Claude Code-credentials";
 const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
 const GROK_BILLING_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
-const LIMIT_PROVIDERS: readonly LimitProviderId[] = ["codex", "claude", "qwen", "kimi", "opencode", "grok"];
+const LIMIT_PROVIDERS: readonly LimitProviderId[] = ["codex", "claude", "qwen", "kimi", "opencode", "grok", "antigravity"];
 
 interface CacheEntry<T = LimitsSnapshot> {
   cachedAt: number;
@@ -104,6 +105,7 @@ export class LimitsService {
   private lastGoodKimi: Extract<ProviderLimitsSnapshot, { state: "available" }> | null = null;
   private lastGoodOpenCode: Extract<ProviderLimitsSnapshot, { state: "available" }> | null = null;
   private lastGoodGrok: Extract<ProviderLimitsSnapshot, { state: "available" }> | null = null;
+  private lastGoodAntigravity: Extract<ProviderLimitsSnapshot, { state: "available" }> | null = null;
   private disposed = false;
 
   private readonly codexIdleMs: number;
@@ -187,6 +189,7 @@ export class LimitsService {
     this.lastGoodKimi = null;
     this.lastGoodOpenCode = null;
     this.lastGoodGrok = null;
+    this.lastGoodAntigravity = null;
   }
 
   private async refresh(): Promise<LimitsSnapshot> {
@@ -226,6 +229,7 @@ export class LimitsService {
       case "kimi": return this.loadKimi(checkedAt);
       case "opencode": return this.loadOpenCode(checkedAt);
       case "grok": return this.loadGrok(checkedAt);
+      case "antigravity": return this.loadAntigravity(checkedAt);
     }
   }
 
@@ -281,6 +285,7 @@ export class LimitsService {
         return unavailable("codex", "codex-app-server", "protocol-error", checkedAt);
       }
       const reason = adapterReason(error);
+      console.warn(`CanvasTTY codex limits read failed (${reason}):`, error instanceof Error ? error.message : String(error));
       // API-backed profiles cannot retain subscription quotas from an earlier configuration.
       if (reason === "api-profile") this.lastGoodCodex = null;
       if (this.lastGoodCodex) {
@@ -446,6 +451,46 @@ export class LimitsService {
         };
       }
       return unavailable("grok", "grok-billing-api", reason, checkedAt);
+    }
+  }
+
+  private async loadAntigravity(checkedAt: number): Promise<ProviderLimitsSnapshot> {
+    const cli = availableCli(this.providerClis, "antigravity");
+    if (!cli) {
+      return unavailable("antigravity", "antigravity-cli", "cli-not-found", checkedAt);
+    }
+    if (this.disposed) {
+      return unavailable("antigravity", "antigravity-cli", "protocol-error", checkedAt);
+    }
+    try {
+      const output = await readAntigravityUsage(cli);
+      const windows = normalizeAntigravityLimits(output);
+      if (windows.length === 0) {
+        const snippet = output.replace(/\s+/g, " ").trim().slice(0, 240);
+        throw new LimitsAdapterError("protocol-error", undefined, `empty/unparsed output (${cli.executable}): ${snippet || "<empty>"}`);
+      }
+
+      const available: Extract<ProviderLimitsSnapshot, { state: "available" }> = {
+        provider: "antigravity",
+        state: "available",
+        source: "antigravity-cli",
+        fetchedAt: Date.now(),
+        windows
+      };
+      this.lastGoodAntigravity = available;
+      return available;
+    } catch (error) {
+      const reason = adapterReason(error);
+      console.warn(`CanvasTTY antigravity limits read failed (${reason}):`, error instanceof Error ? error.message : String(error));
+      if (this.lastGoodAntigravity) {
+        return {
+          ...this.lastGoodAntigravity,
+          state: "stale",
+          failedAt: Date.now(),
+          reason
+        };
+      }
+      return unavailable("antigravity", "antigravity-cli", reason, checkedAt);
     }
   }
 }
@@ -1171,8 +1216,8 @@ class LimitsAdapterError extends Error {
   readonly reason: LimitUnavailableReason;
   readonly retryAt?: number;
 
-  constructor(reason: LimitUnavailableReason, retryAt?: number) {
-    super(reason);
+  constructor(reason: LimitUnavailableReason, retryAt?: number, detail?: string) {
+    super(detail ? `${reason}: ${detail}` : reason);
     this.reason = reason;
     this.retryAt = retryAt;
   }
@@ -1263,6 +1308,165 @@ export function normalizeGrokLimits(raw: unknown): LimitWindow[] {
     windowMinutes,
     resetsAt
   }];
+}
+
+function readAntigravityUsage(cli: AvailableProviderCli): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const launch = providerChildProcessLaunch(cli, ["-p", "/usage", "--print-timeout", "25s"]);
+    let child;
+    try {
+      child = spawn(launch.command, launch.args, {
+        shell: false,
+        env: { ...process.env, ...launch.environment },
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {})
+      });
+    } catch {
+      reject(new LimitsAdapterError("cli-not-found"));
+      return;
+    }
+
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (fn: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+
+    const timer = setTimeout(() => {
+      finish(() => {
+        try { child.kill("SIGTERM"); } catch { /* ignore */ }
+        reject(new LimitsAdapterError("timeout"));
+      });
+    }, ANTIGRAVITY_TIMEOUT_MS);
+
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      if (stdout.length < MAX_LINE_BYTES) stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: string) => {
+      if (stderr.length < MAX_LINE_BYTES) stderr += chunk;
+    });
+    child.on("error", () => {
+      finish(() => reject(new LimitsAdapterError("cli-not-found")));
+    });
+    child.on("close", (code) => {
+      finish(() => {
+        const combined = `${stdout}\n${stderr}`;
+        if (code !== 0) {
+          if (/not\s+(?:logged|signed)\s+in|unauthenticated|login\s+required|auth/i.test(combined)) {
+            reject(new LimitsAdapterError("not-authenticated"));
+            return;
+          }
+          if (/rate\s*limit|too\s+many\s+requests|429/i.test(combined)) {
+            reject(new LimitsAdapterError("rate-limited"));
+            return;
+          }
+          const snippet = (stderr || stdout).replace(/\s+/g, " ").trim().slice(0, 240);
+          reject(new LimitsAdapterError("protocol-error", undefined, `exit ${String(code)} (${launch.command}): ${snippet || "<no output>"}`));
+          return;
+        }
+        resolve(stdout);
+      });
+    });
+  });
+}
+
+function parseAntigravityResetTimestamp(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith("1970-01-01")) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(?::(\d{2}))?/u.exec(trimmed);
+  if (!match) {
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 86_400_000 ? parsed : null;
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+  const timestamp = new Date(year, month - 1, day, hour, minute, second).getTime();
+  return Number.isFinite(timestamp) && timestamp > 86_400_000 ? timestamp : null;
+}
+
+export function normalizeAntigravityLimits(rawText: string): LimitWindow[] {
+  const cleaned = rawText.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  const rows: Array<{
+    bucketId: string;
+    bucketLabel: string;
+    slot: "primary" | "secondary";
+    label: string;
+    usedPercent: number;
+    windowMinutes: number | null;
+    resetsAt: number | null;
+  }> = [];
+
+  for (const rawLine of cleaned.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || /^quota:?$/i.test(line)) continue;
+    const match = /^(.+?)(?:\t|\s{2,}|\s+(?=(?:five\s*hour|weekly|daily|5\s*h|7\s*d|24\s*h)\b))(.+?)\s+(\d+(?:\.\d+)?)%(?:\s+(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2}|\s+\S+)?))?\s*$/iu.exec(line);
+    if (!match) continue;
+    const bucketLabel = match[1].trim();
+    const windowLabel = match[2].trim();
+    const percentValue = Number(match[3]);
+    if (!Number.isFinite(percentValue)) continue;
+
+    const isRemaining = /remaining/i.test(windowLabel);
+    const usedPercent = clampPercent(isRemaining ? 100 - percentValue : percentValue);
+    const resetsAt = parseAntigravityResetTimestamp(match[4]);
+
+    let windowMinutes: number | null = null;
+    let slot: "primary" | "secondary" = "secondary";
+    let shortWindow = windowLabel.replace(/\s*limit\s*remaining$/i, "").trim();
+    if (/five\s*hour|5\s*h/i.test(windowLabel)) {
+      windowMinutes = 300;
+      slot = "primary";
+      shortWindow = "5h";
+    } else if (/weekly|week|7\s*d/i.test(windowLabel)) {
+      windowMinutes = 10_080;
+      slot = "secondary";
+      shortWindow = "7d";
+    } else if (/daily|day|24\s*h/i.test(windowLabel)) {
+      windowMinutes = 1_440;
+      slot = "primary";
+      shortWindow = "24h";
+    }
+
+    const bucketId = cleanId(bucketLabel) ?? "antigravity";
+    rows.push({
+      bucketId,
+      bucketLabel,
+      slot,
+      label: shortWindow,
+      usedPercent,
+      windowMinutes,
+      resetsAt
+    });
+  }
+
+  if (rows.length === 0) return [];
+  const defaultBucketId = rows.find((row) => row.resetsAt !== null)?.bucketId ?? rows[0]!.bucketId;
+
+  return rows.slice(0, MAX_WINDOWS).map((row, index) => ({
+    id: `antigravity:${row.bucketId}:${cleanId(row.label) ?? index}`,
+    bucketId: `antigravity:${row.bucketId}`,
+    bucketLabel: row.bucketLabel,
+    slot: row.slot,
+    isDefaultBucket: row.bucketId === defaultBucketId,
+    label: row.label,
+    usedPercent: row.usedPercent,
+    used: null,
+    limit: null,
+    windowMinutes: row.windowMinutes,
+    resetsAt: row.resetsAt
+  }));
 }
 
 export function normalizeClaudeLimits(raw: unknown): LimitWindow[] {

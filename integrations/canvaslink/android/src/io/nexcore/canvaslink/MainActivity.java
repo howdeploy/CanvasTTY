@@ -40,7 +40,7 @@ public final class MainActivity extends Activity {
   private SessionVault drafts;
   private String base, id; private byte[] key; private long sent=0, received=0;
   private long reserved=0; private SessionVault vault;
-  private ScheduledFuture<?> polling; private int errors=0; private long networkFailureAt=0;
+  private ScheduledFuture<?> restoreRetry, polling; private int errors=0; private long networkFailureAt=0;
   private ConnectivityManager connectivity; private ConnectivityManager.NetworkCallback localNetworks;
   private volatile Network localNetwork; private String localAddresses=""; private volatile boolean destroyed=false;
   volatile String acceptance = "", diagnostics = "{}";
@@ -153,7 +153,9 @@ public final class MainActivity extends Activity {
     byte[] bytes=payload.toString().getBytes(StandardCharsets.UTF_8);c.setFixedLengthStreamingMode(bytes.length);
     try {
       try(OutputStream out=c.getOutputStream()){out.write(bytes);}
-      if(c.getResponseCode()!=200) throw new Exception("Компьютер отклонил подключение. Проверьте код и срок его действия.");
+      int status=c.getResponseCode();
+      if(status>=500||status==408||status==429)throw new IOException("Компьютер временно недоступен.");
+      if(status!=200) throw new Exception("Компьютер отклонил подключение. Проверьте код и срок его действия.");
       try(InputStream in=c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
         byte[] buffer=new byte[4096];int n;while((n=in.read(buffer))!=-1){out.write(buffer,0,n);if(out.size()>150000)throw new Exception("Ответ слишком большой");}
         return new JSONObject(out.toString("UTF-8"));
@@ -180,6 +182,7 @@ public final class MainActivity extends Activity {
   }
   private void connect(String host,String pin){
     network.execute(()->{try{
+      cancelRestoreRetry();
       if(polling!=null)polling.cancel(false);id=null;key=null;
       base=localBase(host);if(!pin.matches("[0-9]{6}"))throw new Exception("Введите шесть цифр");
       Srp srp=new Srp();
@@ -199,6 +202,26 @@ public final class MainActivity extends Activity {
     reserved=sent+10000;
     vault.save(new JSONObject().put("host",base.substring(7)).put("id",id).put("key",Srp.hex(key)).put("counter",reserved));
   }
+  private void cancelRestoreRetry(){
+    if(restoreRetry!=null){restoreRetry.cancel(false);restoreRetry=null;}
+  }
+  private void finishRestore(String host){
+    if(destroyed)return;
+    try{
+      exchange(new JSONObject().put("type","signal").put("message",new JSONObject().put("type","ping")));
+      emit("paired",new JSONObject().put("host",host));startPolling();
+      runOnUiThread(()->getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+    }catch(IOException offline){
+      emit("network","Компьютер недоступен. Повторяем подключение…");
+      if(!destroyed)restoreRetry=network.schedule(()->finishRestore(host),5,TimeUnit.SECONDS);
+    }catch(Exception invalid){forgetInvalidPairing();}
+  }
+  private void forgetInvalidPairing(){
+    vault.clear();id=null;key=null;emit("network","Введите новый код подключения на компьютере.");
+  }
+  private void releaseScreen(){
+    runOnUiThread(()->getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
+  }
   private void startPolling(){
       if(polling!=null)polling.cancel(false);
       networkFailureAt=0;errors=0;
@@ -206,7 +229,7 @@ public final class MainActivity extends Activity {
         JSONObject response=exchange(new JSONObject().put("type","poll"));boolean recovered=errors>0;errors=0;networkFailureAt=0;
         if(recovered)emit("network-restored",true);
         JSONArray messages=response.getJSONArray("messages");for(int i=0;i<messages.length();i++)emit("signal",messages.getJSONObject(i));
-      }catch(Exception e){errors++;if(errors==1){networkFailureAt=android.os.SystemClock.elapsedRealtime();emit("network", "Связь прервана, повторная попытка…");}if(android.os.SystemClock.elapsedRealtime()-networkFailureAt>=60000){polling.cancel(false);vault.clear();id=null;key=null;emit("disconnected",true);emit("error","Соединение потеряно. Создайте новый код на компьютере.");}}},0,200,TimeUnit.MILLISECONDS);
+      }catch(Exception e){errors++;if(errors==1){networkFailureAt=android.os.SystemClock.elapsedRealtime();emit("network", "Связь прервана, повторная попытка…");}if(android.os.SystemClock.elapsedRealtime()-networkFailureAt>=60000){polling.cancel(false);vault.clear();id=null;key=null;releaseScreen();emit("disconnected",true);emit("error","Соединение потеряно. Создайте новый код на компьютере.");}}},0,200,TimeUnit.MILLISECONDS);
   }
   public final class Bridge {
     @JavascriptInterface public boolean saveDraft(String text){if(text.length()>8000)return false;try{synchronized(drafts){drafts.save(new JSONObject().put("text",text));}return true;}catch(Exception e){emit("error","Не удалось сохранить черновик");return false;}}
@@ -222,15 +245,14 @@ public final class MainActivity extends Activity {
     }
     @JavascriptInterface public void discover(){runOnUiThread(()->startDiscovery());}
     @JavascriptInterface public void restore(){network.execute(()->{try{
+      if(id!=null)return;
       JSONObject saved=vault.load();if(saved==null)return;
       base=localBase(saved.getString("host"));id=saved.getString("id");key=Srp.bytes(saved.getString("key"));
       if(!id.matches("[0-9a-f]{32}")||key.length!=32)throw new Exception("Invalid saved pairing");
       sent=saved.getLong("counter");received=0;reserve();
-      exchange(new JSONObject().put("type","signal").put("message",new JSONObject().put("type","ping")));
-      emit("paired",new JSONObject().put("host",saved.getString("host")));startPolling();
-      runOnUiThread(()->getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
-    }catch(Exception e){vault.clear();id=null;key=null;emit("network","Введите новый код подключения на компьютере.");}});}
-    @JavascriptInterface public void disconnect(){network.execute(()->{try{exchange(new JSONObject().put("type","revoke"));}catch(Exception ignored){} if(polling!=null)polling.cancel(false);id=null;key=null;vault.clear();emit("disconnected",true);});runOnUiThread(()->getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));}
+      finishRestore(saved.getString("host"));
+    }catch(Exception e){forgetInvalidPairing();}});}
+    @JavascriptInterface public void disconnect(){network.execute(()->{cancelRestoreRetry();try{exchange(new JSONObject().put("type","revoke"));}catch(Exception ignored){} if(polling!=null)polling.cancel(false);id=null;key=null;vault.clear();releaseScreen();emit("disconnected",true);});}
     @JavascriptInterface public void diagnostics(String json){if(json.length()<2000){diagnostics=json;Log.i("CanvasLink", "STATS "+json);}}
     @JavascriptInterface public void acceptance(String json){if(json.length()<2000)acceptance=json;}
   }

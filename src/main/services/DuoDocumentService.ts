@@ -8,7 +8,8 @@ import type { DuoFileTransferService } from './DuoFileTransferService';
 import { MAX_WALLPAPER_BYTES, MAX_WALLPAPER_PACKAGE_BYTES } from '../../shared/wallpaper';
 import { MAX_DUO_RESOURCE_CHARS } from '../../shared/readDuoResource';
 
-const CHUNK = 128_000;
+const CHUNK = 512_000;
+const CHUNK_TTL_MS = 180_000;
 
 function normalizeComparePath(value: string): string {
   if (process.platform !== 'win32') return value;
@@ -164,7 +165,7 @@ export class DuoDocumentService implements DuoDocumentPort {
   async resource(channel:string,args:unknown[],authorized:()=>boolean,manage:boolean, connected:()=>boolean=()=>true):Promise<unknown>{
     if (!connected()) throw Error('Duo session changed.');
     if(typeof channel!=='string'||!Array.isArray(args)||args.length>6||JSON.stringify(args).length>48_000)throw Error('Invalid Canvas resource request.');
-    for(const [id,c] of this.chunks)if(Date.now()-c.at>60_000)this.chunks.delete(id);
+    for(const [id,c] of this.chunks)if(Date.now()-c.at>CHUNK_TTL_MS)this.chunks.delete(id);
     if (channel === 'chunk-abandon') {
       if (typeof args[0] !== 'string') throw Error('Invalid transfer ID.');
       this.chunks.delete(args[0]);

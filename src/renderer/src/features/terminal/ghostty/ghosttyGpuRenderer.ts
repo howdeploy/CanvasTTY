@@ -1174,15 +1174,21 @@ function createWebGl2Renderer(): WebGl2SharedRenderer {
     renderToCanvas(canvas, atlas, params) {
       if (gl.isContextLost() || canvas.width <= 0 || canvas.height <= 0) return;
 
-      if (offscreen.width !== canvas.width || offscreen.height !== canvas.height) {
-        offscreen.width = canvas.width;
-        offscreen.height = canvas.height;
+      // Grow the shared offscreen WebGL2 canvas monotonically (high-water mark) so rendering
+      // multiple differently-sized cards in the same rAF never reallocates the GPU backbuffer.
+      if (offscreen.width < canvas.width || offscreen.height < canvas.height) {
+        offscreen.width = Math.max(offscreen.width, canvas.width);
+        offscreen.height = Math.max(offscreen.height, canvas.height);
       }
 
       buildFrameInstances(builder, atlas, params, canvas.width, canvas.height);
 
-      // Always sync viewport explicitly every frame (eliminates stale gl.viewport clipping!)
-      gl.viewport(0, 0, canvas.width, canvas.height);
+      // WebGL's origin is bottom-left while 2D drawImage reads from top-left; anchor the sub-rect
+      // at the top-left of the offscreen surface and scissor-clear only the active region.
+      const glViewportY = offscreen.height - canvas.height;
+      gl.viewport(0, glViewportY, canvas.width, canvas.height);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(0, glViewportY, canvas.width, canvas.height);
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
 
@@ -1215,12 +1221,13 @@ function createWebGl2Renderer(): WebGl2SharedRenderer {
       }
 
       gl.bindVertexArray(null);
+      gl.disable(gl.SCISSOR_TEST);
 
       // Blit onto the card's lightweight 2D canvas to keep full DOM layering with skins & ASCII backgrounds
       const dstCtx = canvas.getContext("2d", { alpha: true });
       if (dstCtx) {
         dstCtx.clearRect(0, 0, canvas.width, canvas.height);
-        dstCtx.drawImage(offscreen, 0, 0);
+        dstCtx.drawImage(offscreen, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
       }
     },
     releaseCanvas() {

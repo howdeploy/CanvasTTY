@@ -9,6 +9,8 @@ import { EvenG2Controller } from "../src/main/services/companion/EvenG2Controlle
 import { sealLocal, unsealLocal, localOrigin, validateLocalConnection } from "../src/shared/localLink.ts";
 import { connectionFromCode, localFetcher } from "../integrations/even-g2/src/local-fetch.mjs";
 
+import { CompanionClient, loadSaved, startPairing } from "../integrations/mobile/src/client.ts";
+
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), "canvastty-mobile-test-"));
   const webRoot = join(directory, "g2"), mobileRoot = join(directory, "mobile");
@@ -259,4 +261,40 @@ test("Tailscale connection allows only exact HTTPS origin; mobile static stays w
     assert.equal(escaped.status, 404);
   }
   assert.equal((await f.direct("/mobile/", undefined, undefined, "evil.test")).status, 403);
+});
+
+
+test("a pending phone retries a network failure and can read its authenticated rejection after reload", async (t) => {
+  const f = await fixture(t);
+  const saved = new Map();
+  const overrides = {
+    location: { origin: f.base },
+    isSecureContext: true,
+    localStorage: {
+      getItem: (key) => saved.get(key) ?? null,
+      setItem: (key, value) => saved.set(key, value),
+      removeItem: (key) => saved.delete(key),
+    },
+  };
+  for (const [key, value] of Object.entries(overrides)) {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  }
+  await f.controller.command({ type: "configure", config: { ...f.controller.state().config, publicOrigin: f.base } });
+  await f.controller.command({ type: "begin-pairing" });
+  const phone = await startPairing(f.base, f.controller.state().pairing.code, AbortSignal.timeout(6000));
+  assert.equal(await phone.approval(), "pending");
+
+  const offline = t.mock.method(globalThis, "fetch", async () => { throw new TypeError("offline"); });
+  const disconnected = new CompanionClient(loadSaved());
+  await assert.rejects(disconnected.approval(), /Connection unavailable/);
+  offline.mock.restore();
+  assert.equal(loadSaved().state, "pending");
+  assert.equal(await phone.approval(), "pending");
+
+  await f.controller.command({ type: "reject" });
+  const resumed = new CompanionClient(loadSaved());
+  assert.equal(await resumed.approval(), "rejected");
+  assert.equal(await phone.approval(), "rejected");
 });

@@ -139,6 +139,8 @@ const api: CanvasTTYApi = {
   settings: {
     get: () => invoke(IPC.settingsGet),
     update: (patch: Partial<AppSettings>) => invoke(IPC.settingsUpdate, patch),
+    setProjectFavorite: (key, favorite) => invoke(IPC.settingsProjectFavorite, key, favorite),
+    projectEnvironmentKey: (environment) => invoke(IPC.settingsProjectEnvironment, environment),
     onChanged: (listener: (settings: AppSettings) => void) => subscribe(IPC.settingsChanged, listener)
   },
   authorThemes: {

@@ -28,6 +28,7 @@ import type {
   FocusActivation,
   SessionBounds,
   SessionSnapshot,
+  TerminalPadding,
   Size,
   PixelSkinPreferredDetail,
   ShortcutBindings,
@@ -122,6 +123,9 @@ interface TerminalCardProps {
   invertTerminalWheel: boolean;
   copyOnSelect: boolean;
   terminalEngine?: TerminalEngineId;
+  terminalPadding?: TerminalPadding;
+  terminalPaddingPx?: number;
+  onChangeTerminalPadding?(patch: { terminalPadding?: TerminalPadding; terminalPaddingPx?: number }): Promise<void> | void;
   captureCanvasWheelOverWidgets: boolean;
   focused: boolean;
   focusChangeSource: "explicit" | "hover";
@@ -223,6 +227,9 @@ function TerminalCardView({
   invertTerminalWheel,
   copyOnSelect,
   terminalEngine = "ghostty",
+  terminalPadding = "comfortable",
+  terminalPaddingPx = 16,
+  onChangeTerminalPadding,
   captureCanvasWheelOverWidgets,
   focused,
   focusChangeSource,
@@ -320,7 +327,7 @@ function TerminalCardView({
   const pluginDecorations = usePluginCardDecorations(session);
   const [actionRunning, setActionRunning] = useState(false);
   const [actionToast, setActionToast] = useState<PluginCardActionResult | null>(null);
-  const hasOptions = restoreEnabled || pluginDecorations.actions.length > 0;
+  const hasOptions = restoreEnabled || pluginDecorations.actions.length > 0 || Boolean(onChangeTerminalPadding);
   const runPluginAction = (action: PluginCardActionEntry): void => {
     setOptionsOpen(false);
     setActionRunning(true);
@@ -521,7 +528,6 @@ function TerminalCardView({
       host.append(pinnedInput);
 
       let pinnedRows = 0;
-      let pinnedFitFrame: number | null = null;
       let onScreen = true;
       let pinnedLayoutChanged = true;
       let maxPinnedRows = 1;
@@ -530,8 +536,10 @@ function TerminalCardView({
 
       const renderPinnedInput = (): void => {
         const surface = ghosttySurface;
-        if (!surface) return;
-        const completePinned = pinnedTerminalInput(surface.getBufferLike(), surface.rows + pinnedRows);
+        // Skip transient DEC 2026 / CSI 3 J redraw frames; pinnedInput is a pure bottom overlay
+        // on Ghostty and never resizes the PTY grid or triggers SIGWINCH.
+        if (!surface || surface.isRedrawing) return;
+        const completePinned = pinnedTerminalInput(surface.getBufferLike(), surface.rows);
         const previous = renderedPinnedInput;
         if (!completePinned && previous === null) return;
         const layoutChanged = pinnedLayoutChanged || previous === null;
@@ -590,13 +598,7 @@ function TerminalCardView({
           pinnedInput.style.removeProperty("--pinned-terminal-columns");
           pinnedInput.style.removeProperty("--pinned-row-count");
         }
-        if (nextRows !== pinnedRows) {
-          pinnedRows = nextRows;
-          if (pinnedFitFrame === null) pinnedFitFrame = requestAnimationFrame(() => {
-            pinnedFitFrame = null;
-            if (surfaceIsLive(lifecycleRef.current)) fitRef.current?.();
-          });
-        }
+        pinnedRows = nextRows;
       };
 
       const pinnedRefresh = createPinnedInputRefresh({
@@ -774,7 +776,9 @@ function TerminalCardView({
         (error) => {
           console.error("CanvasTTY could not parse terminal output.", error);
           setActionToast({ tone: "error", message: error instanceof Error ? error.message : String(error) });
-        }
+        },
+        // libghostty-vt WASM parses tens of MB/s; keep full TUI DEC 2026 frames intact instead of slicing at 8 KB.
+        { chunkSize: 262_144 }
       );
       terminalWriterRef.current = outputWriter.write;
 
@@ -806,7 +810,6 @@ function TerminalCardView({
         pinnedVisibility.disconnect();
         document.removeEventListener("visibilitychange", invalidatePinnedLayout);
         pinnedRefresh.dispose();
-        if (pinnedFitFrame !== null) cancelAnimationFrame(pinnedFitFrame);
         if (pinnedInputRefreshRef.current === invalidatePinnedLayout) pinnedInputRefreshRef.current = null;
         host.classList.remove("terminal-card__surface--pinned-input");
         host.style.removeProperty("--pinned-input-height");
@@ -879,12 +882,14 @@ function TerminalCardView({
     pinnedInput.setAttribute("aria-hidden", "true");
     host.append(pinnedInput);
     let pinnedRows = 0;
+    let redrawViewportPending = false;
     let pinnedFitFrame: number | null = null;
     let onScreen = false;
     let pinnedLayoutChanged = true;
     let maxPinnedRows = 1;
     let renderedPinnedInput: (PinnedTerminalInput & { cols: number }) | null = null;
     const renderPinnedInput = (): void => {
+      if (terminal.modes?.synchronizedOutputMode || redrawViewportPending) return;
       // Include reserved rows so showing the pinned input cannot sustain its own visibility.
       const completePinned = pinnedTerminalInput(terminal.buffer.active, terminal.rows + pinnedRows);
       const previous = renderedPinnedInput;
@@ -962,6 +967,7 @@ function TerminalCardView({
       requestFrame: (callback) => requestAnimationFrame(callback),
       cancelFrame: (frame) => cancelAnimationFrame(frame)
     });
+    let redrawPendingTimer: number | null = null;
     const updatePinnedInput = pinnedRefresh.schedule;
     const invalidatePinnedLayout = (): void => {
       pinnedLayoutChanged = true;
@@ -978,7 +984,24 @@ function TerminalCardView({
     const pinnedCursor = terminal.onCursorMove(updatePinnedInput);
     const pinnedOutput = terminal.onWriteParsed(updatePinnedInput);
     setOscTitle(null);
-    const detachRedrawViewport = attachTerminalRedrawViewport(terminal);
+    const detachRedrawViewport = attachTerminalRedrawViewport(terminal, (pending) => {
+      redrawViewportPending = pending;
+      if (redrawPendingTimer !== null) {
+        window.clearTimeout(redrawPendingTimer);
+        redrawPendingTimer = null;
+      }
+      if (pending) {
+        redrawPendingTimer = window.setTimeout(() => {
+          redrawPendingTimer = null;
+          if (redrawViewportPending && !terminal.modes.synchronizedOutputMode) {
+            redrawViewportPending = false;
+            updatePinnedInput();
+          }
+        }, 250);
+      } else {
+        updatePinnedInput();
+      }
+    });
     const restoreSelectionRedraws = skipEmptySelectionRedraws(terminal);
     let lastReportedGrid = "";
     const reportGrid = (cols: number, rows: number): void => {
@@ -1224,6 +1247,7 @@ function TerminalCardView({
       pinnedVisibility.disconnect();
       document.removeEventListener("visibilitychange", invalidatePinnedLayout);
       pinnedRefresh.dispose();
+      if (redrawPendingTimer !== null) window.clearTimeout(redrawPendingTimer);
       if (pinnedFitFrame !== null) cancelAnimationFrame(pinnedFitFrame);
       if (pinnedInputRefreshRef.current === invalidatePinnedLayout) pinnedInputRefreshRef.current = null;
       host.classList.remove("terminal-card__surface--pinned-input");
@@ -1304,7 +1328,6 @@ function TerminalCardView({
       const transitionElement = beginRendererTransition(terminal);
       rendererCacheRef.current?.webgl(webglAddonRef.current);
       terminal.element?.setAttribute("data-renderer", "webgl");
-      fitRef.current?.();
       if (transitionElement) revealRendererTransition(terminal, transitionElement);
       return true;
     }
@@ -1332,7 +1355,8 @@ function TerminalCardView({
     }
     webglAddonRef.current = webgl;
     terminal.element?.setAttribute("data-renderer", "webgl");
-    fitRef.current?.();
+    // Keep the DOM-fitted cols/rows instead of inflating cols to WebGL's pixel-snapped
+    // cell width: crossing WEBGL_MAX_SCALE or moving pool slots then avoids SIGWINCH redraws.
     if (transitionElement) revealRendererTransition(terminal, transitionElement);
     return true;
   };
@@ -1803,21 +1827,35 @@ function TerminalCardView({
           terminalWriterRef.current?.(`\r\n[CanvasTTY] ${t(locale, "terminalFileDropFailed")}\r\n`);
         }
       }}
-      style={{
-        width: size.width,
-        height: size.height,
-        zIndex: stackIndex,
-        transform: `translate(${position.x}px, ${position.y}px)`,
-        "--summary-scale": "var(--terminal-summary-scale, 1)",
-        "--summary-content-width": `max(0px, calc(${(pixelSurfaceBounds ? pixelSurfaceBounds.right - pixelSurfaceBounds.left : size.width) - 72}px / var(--terminal-summary-scale, 1)))`,
-        "--terminal-background": terminalBackground,
-        "--terminal-text-backdrop-strength": backgroundReadabilityStrength / 100,
-        "--terminal-foreground": terminalForeground,
-        "--pixel-skin-left-inset": `${pixelSurfaceBounds?.left ?? 28}px`,
-        "--pixel-skin-right-inset": `${skinSize.width - (pixelSurfaceBounds?.right ?? (skinSize.width - 28))}px`,
-        "--pixel-skin-top-inset": `${pixelSurfaceBounds?.top ?? 70}px`,
-        "--pixel-skin-bottom-inset": `${skinSize.height - (pixelSurfaceBounds?.bottom ?? (skinSize.height - 58))}px`
-      } as React.CSSProperties}
+      style={(() => {
+        const summaryBoxWidth = pixelSurfaceBounds
+          ? Math.max(0, pixelSurfaceBounds.right - pixelSurfaceBounds.left)
+          : size.width;
+        const summaryBoxHeight = pixelSurfaceBounds
+          ? Math.max(0, pixelSurfaceBounds.bottom - pixelSurfaceBounds.top)
+          : Math.max(0, size.height - 54);
+        const maxSummaryScale = Math.min(
+          2.5,
+          Math.max(0.55, (summaryBoxWidth - 36) / 260),
+          Math.max(0.55, (summaryBoxHeight - 28) / 116)
+        );
+        const clampedSummaryScale = `min(var(--terminal-summary-scale, 1), ${maxSummaryScale.toFixed(3)})`;
+        return {
+          width: size.width,
+          height: size.height,
+          zIndex: stackIndex,
+          transform: `translate(${position.x}px, ${position.y}px)`,
+          "--summary-scale": clampedSummaryScale,
+          "--summary-content-width": `max(0px, calc(${Math.max(0, summaryBoxWidth - 36)}px / ${clampedSummaryScale}))`,
+          "--terminal-background": terminalBackground,
+          "--terminal-text-backdrop-strength": backgroundReadabilityStrength / 100,
+          "--terminal-foreground": terminalForeground,
+          "--pixel-skin-left-inset": `${pixelSurfaceBounds?.left ?? 28}px`,
+          "--pixel-skin-right-inset": `${skinSize.width - (pixelSurfaceBounds?.right ?? (skinSize.width - 28))}px`,
+          "--pixel-skin-top-inset": `${pixelSurfaceBounds?.top ?? 70}px`,
+          "--pixel-skin-bottom-inset": `${skinSize.height - (pixelSurfaceBounds?.bottom ?? (skinSize.height - 58))}px`
+        } as React.CSSProperties;
+      })()}
     >
       {fullscreen && !pixelSkinTheme && (
         <button
@@ -1937,6 +1975,41 @@ function TerminalCardView({
       {pixelControls && terminalActions}
       {optionsOpen && hasOptions && (
         <div className="terminal-card__menu" role="menu" onKeyDown={(event) => { if (event.key === "Escape") setOptionsOpen(false); }}>
+          {onChangeTerminalPadding && (
+            <div className="terminal-card__menu-section" role="group" aria-label={t(locale, "terminalPadding")}>
+              <span className="terminal-card__menu-heading">{t(locale, "terminalPadding")}</span>
+              <div className="terminal-card__menu-presets">
+                {([
+                  ["none", t(locale, "terminalPaddingNone")],
+                  ["comfortable", t(locale, "terminalPaddingComfortable")],
+                  ["spacious", t(locale, "terminalPaddingSpacious")],
+                  ["custom", t(locale, "terminalPaddingCustom")]
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={terminalPadding === value ? "terminal-card__menu-preset terminal-card__menu-preset--active" : "terminal-card__menu-preset"}
+                    aria-pressed={terminalPadding === value}
+                    onClick={() => void onChangeTerminalPadding({ terminalPadding: value })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="terminal-card__menu-slider">
+                <input
+                  type="range"
+                  min={0}
+                  max={48}
+                  step={1}
+                  aria-label={t(locale, "terminalPaddingCustomValue")}
+                  value={terminalPadding === "none" ? 0 : terminalPadding === "comfortable" ? 12 : terminalPadding === "spacious" ? 20 : terminalPaddingPx}
+                  onChange={(event) => void onChangeTerminalPadding({ terminalPadding: "custom", terminalPaddingPx: Number(event.target.value) })}
+                />
+                <output>{terminalPadding === "none" ? 0 : terminalPadding === "comfortable" ? 12 : terminalPadding === "spacious" ? 20 : terminalPaddingPx} px</output>
+              </div>
+            </div>
+          )}
           {restoreEnabled && (
             <label role="menuitemcheckbox" aria-checked={session.skipRestore === true}>
               <input

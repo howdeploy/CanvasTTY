@@ -5,12 +5,17 @@ import * as url from "node:url";
 import * as paths from "node:path";
 import * as crypto from "node:crypto";
 import * as resourceReader from "../src/shared/readDuoResource.ts";
+import * as projectHistory from "../src/shared/projectHistory.ts";
+import * as projectHistoryService from "../src/main/services/projectHistory.ts";
 import * as duoDocument from "../src/shared/duoDocument.ts";
 import * as duoFiles from "../src/main/services/DuoFileTransferService.ts";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
 import test from "node:test";
 import * as workspacePresetLayout from "../src/main/services/workspacePresetLayout.ts";
+import { SettingsStore } from "../src/main/services/SettingsStore.ts";
+import { TerminalManager } from "../src/main/services/TerminalManager.ts";
+import { availableRegistry, fakeSpawner } from "./helpers/terminal.mjs";
 import { WorkspacePresetStore } from "../src/main/services/WorkspacePresetStore.ts";
 import { CanvasDuoService } from "../src/main/services/CanvasDuoService.ts";
 import { tmpdir } from "node:os";
@@ -29,7 +34,7 @@ function handlerSource(source, channel) {
 
 // Load the actual registration modules, as in the existing VM main-service tests.
 // Unused service imports and Electron APIs are doubles; sender checks and callbacks are not replaced.
-async function ipcModules({ platform = process.platform, shell = {}, terminalFileEditor = {} } = {}) {
+async function ipcModules({ platform = process.platform, shell = {}, terminalFileEditor = {}, userData = tmpdir() } = {}) {
   const unusedImports = [
     "../../shared/canvasNavigation", "../windowState", "../services/SkinRegistry",
     "../services/PixelSkinPackRegistry", "../services/AuthorThemeService", "../services/providerCliRegistry", "../services/LimitsService",
@@ -44,8 +49,10 @@ async function ipcModules({ platform = process.platform, shell = {}, terminalFil
     "../services/DuoFileTransferService":duoFiles,
     "../../shared/duoDocument":duoDocument,
     "../../shared/readDuoResource":resourceReader,
+    "../../shared/projectHistory": projectHistory,
+    "../services/projectHistory": projectHistoryService,
     "node:path":paths,"node:crypto":crypto,
-    electron: { shell, app: { getPath: () => tmpdir(), getVersion:()=>"1.8.7", once() {} } },
+    electron: { shell, app: { getPath: () => userData, getVersion:()=>"1.8.7", once() {} } },
     "../services/workspacePresetLayout": workspacePresetLayout,
     "../services/WorkspacePresetStore": { WorkspacePresetStore },
     "../services/CanvasDuoService": { CanvasDuoService }, "node:fs/promises": fileSystem, "node:url": url,
@@ -116,6 +123,8 @@ test("channels that change settings, plugins, secrets or terminals accept only t
     "workspacePresetsRestore",
     "workspacePresetsRemove",
     "settingsUpdate",
+    "settingsProjectFavorite",
+    "settingsProjectEnvironment",
     "authorThemesApply",
     "mediaRead",
     "pluginsPreviewInstall",
@@ -209,7 +218,7 @@ test("registered privileged handlers refuse foreign frames before side effects",
     getMainWindow: () => window,
     settings: { get: () => ({}) },
     browser: { navigate: record("navigate") },
-    terminals: { input: record("input") }
+    terminals: { input: record("input"), configureProjectLaunch() {} }
   });
   registerMaterialIpc(ipc, {
     getMainWindow: () => window, materials: { addPaths: record("addPaths") }
@@ -241,6 +250,77 @@ test("registered privileged handlers refuse foreign frames before side effects",
   }
 });
 
+test("a favorite update matches a Windows project after its path spelling changes", async () => {
+  const { registerIpc } = await ipcModules({ platform: "win32" });
+  const { window, event } = rendererIdentity();
+  window.webContents.send = () => {};
+  const handlers = new Map();
+  let history = [{ path: "C:\\Projects\\App", favorite: false, lastLaunchedAt: 1 }];
+  const staleKey = projectHistory.projectHistoryKey(history[0]);
+  history = projectHistoryService.recordProjectLaunch(history, "c:/projects/app/.", undefined, 2, "win32");
+  const environment = { pluginId: "example.env", kind: "box" };
+  history = projectHistoryService.recordProjectLaunch(history, "c:/projects/app", environment, 3, "win32");
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, terminals: { configureProjectLaunch() {} },
+    settings: { get: () => ({}), updateLatest: async (derive) => { history = derive({ projectHistory: history }).projectHistory; return { projectHistory: history }; } }
+  });
+  await handlers.get(contracts.IPC.settingsProjectFavorite)(event, staleKey, true);
+  assert.equal(history.find((entry) => !entry.environment).favorite, true);
+  assert.equal(history.find((entry) => entry.environment).favorite, false);
+});
+
+test("history preserves the chosen symbolic link and parent component", { skip: process.platform === "win32" }, async (t) => {
+  const base = await fileSystem.mkdtemp(paths.join(tmpdir(), "ctty-history-link-"));
+  t.after(() => fileSystem.rm(base, { recursive: true, force: true }));
+  await fileSystem.mkdir(paths.join(base, "work"));
+  await fileSystem.mkdir(paths.join(base, "other", "project"), { recursive: true });
+  await fileSystem.symlink(paths.join(base, "other", "project"), paths.join(base, "work", "link"));
+  const { registerIpc } = await ipcModules();
+  const { window, event } = rendererIdentity();
+  const events = [];
+  window.webContents.send = (...args) => events.push(args);
+  const handlers = new Map();
+  const calls = [];
+  const manager = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true, fakeSpawner(calls));
+  t.after(() => manager.shutdown());
+  let recorded;
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, terminals: manager,
+    settings: { get: () => ({}), updateLatest: async (derive) => { recorded = derive({ projectHistory: [] }).projectHistory; return { projectHistory: recorded }; } }
+  });
+  const selected = `${base}/work/link/..`;
+  handlers.get(contracts.IPC.terminalCreate)(event, {
+    provider: "claude", profile: "normal", cwd: selected, position: { x: 0, y: 0 }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(recorded[0].path, selected);
+  assert.deepEqual(events, [[contracts.IPC.settingsChanged, { projectHistory: recorded }]]);
+  assert.equal(calls[0].options.cwd, selected);
+  assert.equal(await fileSystem.realpath(recorded[0].path.replace(/\/\.\.$/, "")), await fileSystem.realpath(paths.join(base, "other", "project")));
+  assert.equal(calls.length, 1);
+});
+
+test("a history write failure never fails or repeats an already started agent", async (t) => {
+  const { registerIpc } = await ipcModules();
+  const { window, event } = rendererIdentity();
+  const handlers = new Map();
+  const calls = [];
+  const manager = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true, fakeSpawner(calls));
+  t.after(() => manager.shutdown());
+  let writes = 0;
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, terminals: manager,
+    settings: { get: () => ({}), updateLatest: async () => { writes++; throw new Error("disk unavailable"); } }
+  });
+  const session = handlers.get(contracts.IPC.terminalCreate)(event, {
+    provider: "claude", profile: "normal", cwd: process.cwd(), position: { x: 0, y: 0 }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(session.exitCode, null);
+  assert.equal(calls.length, 1);
+  assert.equal(writes, 1);
+});
+
 for (const platform of ["linux", "win32", "darwin"]) {
   test(`${platform} completes both file-opening IPC calls and preserves shell errors`, { timeout: 1_000 }, async () => {
     const calls = [];
@@ -258,7 +338,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
     const { window, event } = rendererIdentity();
     const handlers = new Map();
     registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
-      getMainWindow: () => window, settings: { get: () => ({}) }, terminals: { getMetadata: () => ({ cwd: "/work" }) },
+      getMainWindow: () => window, settings: { get: () => ({}) }, terminals: { getMetadata: () => ({ cwd: "/work" }), configureProjectLaunch() {} },
       mascots: { errorLog: async () => path }
     });
     for (const channel of [contracts.IPC.terminalOpenFile, contracts.IPC.mascotsOpenLog]) {
@@ -271,3 +351,75 @@ for (const platform of ["linux", "win32", "darwin"]) {
     }
   });
 }
+
+test("preset restore checks capacity, rolls back failed commits and can be retried", async (t) => {
+  const dir = await fileSystem.mkdtemp(paths.join(tmpdir(), "canvas-preset-ipc-"));
+  const spawned = [], killed = [];
+  const spawn = fakeSpawner(spawned);
+  const terminals = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true, (...args) => {
+    const pty = spawn(...args);
+    pty.kill = () => killed.push(pty.pid);
+    return pty;
+  });
+  t.after(async () => { await terminals.shutdown(); await fileSystem.rm(dir, { recursive: true, force: true }); });
+  const settings = new SettingsStore(dir, "en");
+  const { registerIpc } = await ipcModules({ userData: dir });
+  const { window, event } = rendererIdentity();
+  window.webContents.send = () => {};
+  const handlers = new Map();
+  let refreshFailure = false;
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, settings, terminals,
+    browser: { getState: () => ({ tabs: [] }) },
+    agentChatHistory: { settingsChanged() {} },
+    applyBrowserSettings: async () => { if (refreshFailure) throw new Error("refresh failed"); }
+  });
+  const note = id => ({ id, text: id, position: { x: 0, y: 0 }, size: { width: 300, height: 220 } });
+  const terminal = terminals.create({ provider: "terminal", profile: "normal", cwd: dir, position: { x: 0, y: 0 } });
+  await settings.update({ stickyNotes: [note("saved")] });
+  await handlers.get(contracts.IPC.workspacePresetsSave)(event, "fixture");
+  const [preset] = await handlers.get(contracts.IPC.workspacePresetsList)(event);
+  terminals.dispose(terminal.id);
+  const full = Array.from({ length: 128 }, (_, i) => note("current-" + i));
+  await settings.update({ stickyNotes: full });
+  const restore = () => handlers.get(contracts.IPC.workspacePresetsRestore)(event, preset.id, "continue");
+  const before = spawned.length;
+  await assert.rejects(restore(), /card limit/);
+  assert.equal(spawned.length, before);
+  assert.equal(terminals.list().length, 0);
+  assert.deepEqual(settings.get().stickyNotes, full);
+  const beforeNotes = full.slice(1);
+  await settings.update({ stickyNotes: beforeNotes, persistStickyNotes: true });
+  const persisted = paths.join(dir, "settings.json");
+  const baseline = await fileSystem.readFile(persisted, "utf8");
+  const live = terminals.create({ provider: "terminal", profile: "normal", cwd: dir, position: { x: 8, y: 8 } });
+  let fault;
+  terminals.configureSessionPersistence({
+    async replace(sessions) {
+      if (!sessions.some(s => s.id === terminal.id)) return;
+      if (fault === "session") throw new Error("session write failed");
+      if (fault === "layout") await fileSystem.rm(persisted + ".tmp");
+    },
+    async flush() {}
+  }, "continue");
+  for (fault of ["session", "layout"]) {
+    const previousKills = killed.length;
+    await assert.rejects(restore(), fault === "session" ? /session write failed/ : /ENOENT/);
+    assert.deepEqual(terminals.list().map(card => card.id), [live.id]);
+    assert.deepEqual(killed.slice(previousKills), [spawned.at(-1).process.pid]);
+    assert.deepEqual(settings.get().stickyNotes, beforeNotes);
+    assert.equal(await fileSystem.readFile(persisted, "utf8"), baseline);
+    await assert.rejects(fileSystem.stat(persisted + ".tmp"), { code: "ENOENT" });
+  }
+  fault = null;
+  const beforeRetry = spawned.length;
+  refreshFailure = true;
+  const result = await restore();
+  assert.equal(result.cards[0].state, "opened");
+  assert.equal(result.cards[0].id, terminal.id);
+  assert.equal(result.surfaces.added, 1);
+  assert.deepEqual([...result.surfaces.failures], ["refresh failed"]);
+  refreshFailure = false;
+  assert.equal((await restore()).cards[0].state, "existing");
+  assert.equal(spawned.length, beforeRetry + 1);
+});

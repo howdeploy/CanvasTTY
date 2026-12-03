@@ -88,6 +88,7 @@ export interface ProviderRuntimeLaunchOptions {
   kimiHomeDirectory?: string;
   hermesHomeDirectory?: string;
   grokHomeDirectory?: string;
+  antigravityConfigDirectory?: string;
   qwenSystemSettingsPath?: string;
   environment?: Readonly<Record<string, string | undefined>>;
   platform?: NodeJS.Platform;
@@ -110,8 +111,9 @@ export interface PreparedProviderRuntimeLaunch {
 const KIMI_JOURNAL = ".canvastty-runtime-kimi.json";
 const RUNTIME_BACKUPS = ".canvastty-runtime-backups";
 const GROK_HOOKS_FILE = "canvastty-runtime-hooks.json";
+const ANTIGRAVITY_PLUGIN_NAME = "canvastty-runtime";
 
-const HOOK_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex", "qwen", "opencode", "kimi", "hermes", "grok", "omp", "pi"]);
+const HOOK_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex", "qwen", "opencode", "kimi", "hermes", "grok", "omp", "pi", "antigravity"]);
 
 export class ProviderRuntimeLaunchAdapters {
   private readonly options: ProviderRuntimeLaunchOptions;
@@ -120,6 +122,7 @@ export class ProviderRuntimeLaunchAdapters {
   private readonly kimiHomeDirectory: string;
   private readonly hermesHomeDirectory: string;
   private readonly grokHomeDirectory: string;
+  private readonly antigravityConfigDirectory: string;
   private readonly qwenSystemSettingsPath: string | null;
   private kimiOverlay: KimiRuntimeHooks | null = null;
   private kimiOverlaySignature: string | null = null;
@@ -130,6 +133,9 @@ export class ProviderRuntimeLaunchAdapters {
   private grokOverlay: GrokRuntimeHooks | null = null;
   private grokOverlaySignature: string | null = null;
   private grokUsers = 0;
+  private antigravityOverlay: AntigravityRuntimeHooks | null = null;
+  private antigravityOverlaySignature: string | null = null;
+  private antigravityUsers = 0;
   /** Grok/Kimi overlays in account homes, by provider and home; each is removed when its last launch ends. */
   private readonly accountOverlays = new Map<string, { overlay: { cleanup(): void } | null; signature: string | null; users: number }>();
 
@@ -176,6 +182,10 @@ export class ProviderRuntimeLaunchAdapters {
     this.grokHomeDirectory = absoluteHome(
       options.grokHomeDirectory ?? join(homedir(), ".grok"),
       "Grok home"
+    );
+    this.antigravityConfigDirectory = absoluteHome(
+      options.antigravityConfigDirectory ?? join(homedir(), ".gemini", "config"),
+      "Antigravity config"
     );
     this.qwenSystemSettingsPath = resolveQwenSystemSettingsPath(
       options.qwenSystemSettingsPath ?? this.environment[QWEN_SYSTEM_SETTINGS],
@@ -277,6 +287,7 @@ export class ProviderRuntimeLaunchAdapters {
       return prepared([], hookEnvironment, this.acquireHermes(coreHooksEnabled, pluginCommands));
     }
     if (provider === "grok") return prepared([], hookEnvironment, this.acquireGrok(coreHooksEnabled, pluginCommands));
+    if (provider === "antigravity") return prepared([], hookEnvironment, this.acquireAntigravity(coreHooksEnabled, pluginCommands));
     return prepared([], hookEnvironment);
   }
 
@@ -285,6 +296,7 @@ export class ProviderRuntimeLaunchAdapters {
     KimiRuntimeHooks.recover(this.kimiHomeDirectory);
     HermesRuntimeHooks.recover(this.hermesHomeDirectory);
     GrokRuntimeHooks.recover(this.grokHomeDirectory);
+    AntigravityRuntimeHooks.recover(this.antigravityConfigDirectory);
   }
 
   private clearSharedOverlay(provider: AgentProvider): void {
@@ -300,6 +312,10 @@ export class ProviderRuntimeLaunchAdapters {
       this.grokOverlay.cleanup();
       this.grokOverlay = null;
       this.grokOverlaySignature = null;
+    } else if (provider === "antigravity" && this.antigravityOverlay) {
+      this.antigravityOverlay.cleanup();
+      this.antigravityOverlay = null;
+      this.antigravityOverlaySignature = null;
     }
   }
 
@@ -377,6 +393,32 @@ export class ProviderRuntimeLaunchAdapters {
       const overlay = this.grokOverlay;
       this.grokOverlay = null;
       this.grokOverlaySignature = null;
+      overlay?.cleanup();
+    });
+  }
+
+  private acquireAntigravity(coreHooksEnabled: boolean, pluginCommands: readonly ProviderHookCommand[]): () => void {
+    const signature = overlaySignature(coreHooksEnabled, pluginCommands);
+    if (!this.antigravityOverlay || this.antigravityOverlaySignature !== signature) {
+      this.antigravityOverlay?.cleanup();
+      this.antigravityOverlay = null;
+      this.antigravityOverlaySignature = null;
+      this.antigravityOverlay = AntigravityRuntimeHooks.begin(
+        this.antigravityConfigDirectory,
+        this.options.helper,
+        this.platform,
+        coreHooksEnabled,
+        pluginCommands
+      );
+      this.antigravityOverlaySignature = signature;
+    }
+    this.antigravityUsers += 1;
+    return once(() => {
+      this.antigravityUsers -= 1;
+      if (this.antigravityUsers !== 0) return;
+      const overlay = this.antigravityOverlay;
+      this.antigravityOverlay = null;
+      this.antigravityOverlaySignature = null;
       overlay?.cleanup();
     });
   }
@@ -486,6 +528,7 @@ const CLAUDE_HOOKS: readonly HookMapping[] = [
   { event: "UserPromptSubmit", state: "working" },
   { event: "PermissionRequest", state: "needs_approval" },
   { event: "PostToolUse", state: "working" },
+  { event: "PostToolUseFailure", state: "working" },
   { event: "Stop", state: "idle" },
   { event: "StopFailure", state: "idle" },
   { event: "SessionEnd", state: "idle" },
@@ -542,6 +585,12 @@ const GROK_HOOKS: readonly HookMapping[] = [
   { event: "SessionEnd", state: "idle" },
   { event: "Notification", matcher: "permission_prompt", state: "needs_approval" },
   { event: "Notification", matcher: "idle_prompt", state: "idle" }
+];
+
+const ANTIGRAVITY_HOOKS: readonly ProviderHookMapping[] = [
+  { event: "SessionStart", state: "idle" },
+  { event: "PreInvocation", state: "working" },
+  { event: "Stop", state: "idle" }
 ];
 
 interface PluginHookTrigger {
@@ -611,8 +660,12 @@ const PLUGIN_HOOK_TRIGGERS: Record<AgentProvider, Partial<Record<PluginAgentHook
   minimax: {},
   // The Devin CLI hook surface is not measured yet.
   devin: {},
-  // Antigravity hook surface is not measured yet either.
-  antigravity: {}
+  antigravity: {
+    "session-start": [{ event: "SessionStart" }],
+    "prompt-submit": [{ event: "PreInvocation" }],
+    "after-tool": [{ event: "PostToolUse" }],
+    stop: [{ event: "Stop" }]
+  }
 };
 
 type DecisionHookProvider = "claude" | "codex" | "qwen";
@@ -1007,6 +1060,96 @@ class GrokRuntimeHooks {
     if (current === this.expected) unlinkSync(this.path);
     else if (current !== null) {
       console.warn("CanvasTTY did not remove Grok lifecycle hooks because the owned file changed.");
+    }
+    this.cleaned = true;
+  }
+}
+
+const ANTIGRAVITY_GROUPED_EVENTS = new Set(["PreToolUse", "PostToolUse"]);
+
+class AntigravityRuntimeHooks {
+  private cleaned = false;
+  private readonly pluginDir: string;
+  private readonly manifestPath: string;
+  private readonly hooksPath: string;
+  private readonly expectedManifest: string;
+  private readonly expectedHooks: string;
+
+  private constructor(
+    pluginDir: string,
+    manifestPath: string,
+    hooksPath: string,
+    expectedManifest: string,
+    expectedHooks: string
+  ) {
+    this.pluginDir = pluginDir;
+    this.manifestPath = manifestPath;
+    this.hooksPath = hooksPath;
+    this.expectedManifest = expectedManifest;
+    this.expectedHooks = expectedHooks;
+  }
+
+  static begin(
+    configDirectory: string,
+    helper: RuntimeHookHelperLaunch,
+    platform: NodeJS.Platform,
+    coreHooksEnabled: boolean,
+    pluginCommands: readonly ProviderHookCommand[]
+  ): AntigravityRuntimeHooks {
+    const pluginDir = join(configDirectory, "plugins", ANTIGRAVITY_PLUGIN_NAME);
+    const manifestPath = join(pluginDir, "plugin.json");
+    const hooksPath = join(pluginDir, "hooks.json");
+    this.recover(configDirectory);
+    if (existsSync(hooksPath)) throw new Error("Antigravity CanvasTTY lifecycle hook path is already occupied.");
+    ensurePrivateDirectory(pluginDir);
+
+    const commands: ProviderHookCommand[] = [
+      ...(coreHooksEnabled ? lifecycleCommands(ANTIGRAVITY_HOOKS, helper, platform) : []),
+      ...pluginCommands
+    ];
+    const events: Record<string, unknown[]> = {};
+    for (const command of commands) {
+      const list = events[command.event] ?? [];
+      if (ANTIGRAVITY_GROUPED_EVENTS.has(command.event)) {
+        list.push({
+          matcher: command.matcher ?? "*",
+          hooks: [{ type: "command", command: command.command, timeout: command.timeout }]
+        });
+      } else {
+        list.push({ type: "command", command: command.command, timeout: command.timeout });
+      }
+      events[command.event] = list;
+    }
+
+    const expectedManifest = `${JSON.stringify({ name: ANTIGRAVITY_PLUGIN_NAME }, null, 2)}\n`;
+    const expectedHooks = `${JSON.stringify({ [ANTIGRAVITY_PLUGIN_NAME]: events }, null, 2)}\n`;
+    atomicWrite(manifestPath, expectedManifest);
+    atomicWrite(hooksPath, expectedHooks);
+    return new AntigravityRuntimeHooks(pluginDir, manifestPath, hooksPath, expectedManifest, expectedHooks);
+  }
+
+  static recover(configDirectory: string): void {
+    const pluginDir = join(configDirectory, "plugins", ANTIGRAVITY_PLUGIN_NAME);
+    const hooksPath = join(pluginDir, "hooks.json");
+    const current = readOptional(hooksPath);
+    if (current === null) return;
+    if (
+      (!isOwnLifecycleHookText(current) && !current.includes("plugin-hook-runner.mjs"))
+      || !current.includes(`"${ANTIGRAVITY_PLUGIN_NAME}"`)
+    ) {
+      throw new Error("Antigravity CanvasTTY lifecycle hook path is occupied by an unowned file.");
+    }
+    rmSync(pluginDir, { recursive: true, force: true });
+  }
+
+  cleanup(): void {
+    if (this.cleaned) return;
+    const currentHooks = readOptional(this.hooksPath);
+    const currentManifest = readOptional(this.manifestPath);
+    if (currentHooks === this.expectedHooks && (currentManifest === this.expectedManifest || currentManifest === null)) {
+      rmSync(this.pluginDir, { recursive: true, force: true });
+    } else if (currentHooks !== null) {
+      console.warn("CanvasTTY did not remove Antigravity lifecycle hooks because the owned file changed.");
     }
     this.cleaned = true;
   }

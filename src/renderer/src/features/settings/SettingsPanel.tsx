@@ -4,7 +4,7 @@ import { CanvasLinkSettings } from "./CanvasLinkSettings";
 import { EvenG2Controls } from "./EvenG2Controls";
 import { BackgroundAppearanceManager } from "./BackgroundAppearanceManager";
 import { TerminalBackgroundChoices } from "./TerminalBackgroundChoices";
-import { Segmented, SettingFontSelect, SettingGroup, SettingSectionTabs, SettingSlider, useSlidingIndicator } from "./SettingsControls";
+import { Segmented, SettingFontSelect, SettingGroup, SettingSectionTabs, SettingSlider, SlToggleSwitch, useSlidingIndicator } from "./SettingsControls";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type {
   AppSettings,
@@ -17,7 +17,6 @@ import type {
   BrowserCommandType,
   BrowserDownloadSnapshot,
   BrowserSnapshot,
-  CanvasLauncherItemId,
   CanvasColorId,
   CanvasBackgroundId,
   CanvasOverlayPlacement,
@@ -39,6 +38,8 @@ import type {
   PaletteId,
   PluginContribution,
   PluginGridSize,
+  SystemWindowPosition,
+  TerminalPadding,
   PluginManifest,
   PluginInstallPreview,
   PluginUpdateStatus,
@@ -62,8 +63,6 @@ import {
   keyboardPresetShortcuts,
   shortcutsShareContext,
   BUNDLED_CANVAS_BACKGROUND_IDS,
-  CANVAS_LAUNCHER_ITEMS,
-  DEFAULT_CANVAS_LAUNCHER_ITEMS,
   DEFAULT_RADIAL_LAUNCHER_ITEMS,
   RADIAL_LAUNCHER_ITEMS,
   UI_SCALE_MAX,
@@ -313,7 +312,9 @@ export function SettingsPanel({
       return;
     }
     const resolvedTarget =
-      searchTarget === t(locale, "homeLimitProviders") || searchTarget === t(locale, "homeLauncherAgents")
+      searchTarget === t(locale, "homeLimitProviders")
+        || searchTarget === t(locale, "homeLauncherAgents")
+        || searchTarget === t(locale, "canvasLauncherItems")
         ? t(locale, "homeZoneAgentsAndLimits")
         : searchTarget;
     const group = [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-setting-label]") ?? [])]
@@ -322,6 +323,7 @@ export function SettingsPanel({
       // Reveal collapsed ancestors before measuring the destination.
       for (let parent: HTMLElement | null = group; parent; parent = parent.parentElement) {
         if (parent instanceof HTMLDetailsElement) parent.open = true;
+        if (parent.dataset.collapsible === "true") parent.dispatchEvent(new CustomEvent("canvastty:expand-collapsible"));
       }
       group.scrollIntoView({ block: "center" });
       group.dataset.settingHighlight = "true";
@@ -747,6 +749,30 @@ export function SettingsPanel({
                 />
               </SettingGroup>
               <SettingGroup
+                label={t(locale, "systemWindowPosition")}
+                description={t(locale, "systemWindowPositionDescription")}
+              >
+                <Segmented
+                  value={settings.systemWindowPosition ?? "center"}
+                  options={[
+                    ["center", t(locale, "systemWindowPositionCenter")],
+                    ["left", t(locale, "systemWindowPositionLeft")],
+                    ["right", t(locale, "systemWindowPositionRight")]
+                  ]}
+                  onChange={(value) => void onChange({ systemWindowPosition: value as SystemWindowPosition })}
+                />
+              </SettingGroup>
+              <SettingGroup
+                label={t(locale, "confirmCloseWindow")}
+                description={t(locale, "confirmCloseWindowDescription")}
+              >
+                <Segmented
+                  value={settings.confirmCloseWindow !== false ? "on" : "off"}
+                  options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                  onChange={(value) => void onChange({ confirmCloseWindow: value === "on" })}
+                />
+              </SettingGroup>
+              <SettingGroup
                 label={t(locale, "attentionNotifications")}
                 description={t(locale, "attentionNotificationsDescription")}
               >
@@ -1011,6 +1037,31 @@ export function SettingsPanel({
                       ]}
                       onChange={(value) => void onChange({ terminalEngine: value as TerminalEngineId })}
                     />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "terminalPadding")} description={t(locale, "terminalPaddingDescription")}>
+                    <Segmented
+                      value={settings.terminalPadding ?? "comfortable"}
+                      options={[
+                        ["none", t(locale, "terminalPaddingNone")],
+                        ["comfortable", t(locale, "terminalPaddingComfortable")],
+                        ["spacious", t(locale, "terminalPaddingSpacious")],
+                        ["custom", t(locale, "terminalPaddingCustom")]
+                      ]}
+                      onChange={(value) => void onChange({ terminalPadding: value as TerminalPadding })}
+                    />
+                    {(settings.terminalPadding ?? "comfortable") === "custom" && (
+                      <div className="terminal-padding-slider">
+                        <SettingSlider
+                          ariaLabel={t(locale, "terminalPaddingCustomValue")}
+                          min={0}
+                          max={48}
+                          step={1}
+                          value={settings.terminalPaddingPx ?? 16}
+                          output={`${settings.terminalPaddingPx ?? 16} px`}
+                          onChange={(value) => void onChange({ terminalPadding: "custom", terminalPaddingPx: value })}
+                        />
+                      </div>
+                    )}
                   </SettingGroup>
                   <SettingGroup label={t(locale, "terminalBordersAndThemes")} layout="stacked"
                     description={locale === "ru" ? "Выберите рамку терминала. Для авторских тем здесь же можно посмотреть фон, аватар и часы и применить весь комплект." : "Select a terminal border. For bundled themes you can also preview the wallpaper, avatar and clock and apply the full theme."}>
@@ -1530,39 +1581,64 @@ export function SettingsPanel({
                 <>
                   <SettingGroup
                     layout="stacked"
-                    label={t(locale, "canvasLauncherItems")}
-                    description={t(locale, "canvasLauncherItemsDescription")}
+                    label={t(locale, "homeZoneAgentsAndLimits")}
+                    description={t(locale, "homeZoneAgentsAndLimitsDescription")}
                     disclosure={agentListDisclosure}
                   >
-                    <div className="canvas-menu canvas-launcher-settings-menu">
-                      <CanvasMenuLabel>{t(locale, "canvasLauncherSettingsLabel")}</CanvasMenuLabel>
-                      {CANVAS_LAUNCHER_ITEMS.map((item: CanvasLauncherItemId) => {
-                        if (item !== "terminal" && !agentAvailability?.[item]) return missingAgentRow(item);
-                        const enabled = settings.canvasLauncherItems.includes(item);
+                    <div className="agent-launcher-settings agent-launcher-settings--home-matrix">
+                      <div className="agent-launcher-settings__header" aria-hidden="true">
+                        <span />
+                        <span>{t(locale, "homeLauncherColumn")}</span>
+                        <span>{t(locale, "homeLimitsColumn")}</span>
+                      </div>
+                      {AGENT_PROVIDERS.map((provider) => {
+                        if (!agentAvailability?.[provider]) return missingAgentRow(provider);
+                        const launcherEnabled = homeLauncherProviders.includes(provider);
+                        const supportsLimits = (LIMIT_PROVIDERS as readonly string[]).includes(provider);
+                        const limitProvider = provider as LimitProviderId;
+                        const limitsEnabled = supportsLimits && homeLimitProviders.includes(limitProvider);
                         return (
-                          <CanvasMenuRow
-                            icon={enabled ? "minus" : "plus"}
-                            muted={!enabled}
-                            aria-pressed={enabled}
-                            aria-label={`${t(locale, enabled ? "disable" : "enable")}: ${PROVIDERS[item].label}`}
-                            title={`${t(locale, enabled ? "disable" : "enable")}: ${PROVIDERS[item].label}`}
-                            key={item}
-                            onClick={() => void onChange({
-                              canvasLauncherItems: setCanvasLauncherItemEnabled(
-                                settings.canvasLauncherItems,
-                                item,
-                                !enabled
-                              )
-                            })}
-                          ><span className="canvas-menu__provider"><ProviderIcon provider={item} size="small" />{PROVIDERS[item].label}</span></CanvasMenuRow>
+                          <div className="agent-launcher-settings__row agent-launcher-settings__row--home" key={provider}>
+                            <span className="agent-launcher-settings__identity">
+                              <ProviderIcon provider={provider} size="small" />
+                              <strong>{PROVIDERS[provider].label}</strong>
+                            </span>
+                            <SlToggleSwitch
+                              checked={launcherEnabled}
+                              ariaLabel={`${PROVIDERS[provider].label} — ${t(locale, "homeLauncherColumn")}`}
+                              title={launcherEnabled ? t(locale, "on") : t(locale, "off")}
+                              onChange={(next) => void onChange({
+                                homeLauncherProviders: setHomeLauncherProviderEnabled(
+                                  homeLauncherProviders,
+                                  provider,
+                                  next
+                                ),
+                                canvasLauncherItems: setCanvasLauncherItemEnabled(
+                                  settings.canvasLauncherItems,
+                                  provider,
+                                  next
+                                )
+                              })}
+                            />
+                            {supportsLimits ? (
+                              <SlToggleSwitch
+                                checked={limitsEnabled}
+                                ariaLabel={`${PROVIDERS[provider].limitsLabel ?? PROVIDERS[provider].label} — ${t(locale, "homeLimitsColumn")}`}
+                                title={limitsEnabled ? t(locale, "on") : t(locale, "off")}
+                                onChange={(next) => void onChange({
+                                  homeLimitProviders: setHomeLimitProviderEnabled(
+                                    homeLimitProviders,
+                                    limitProvider,
+                                    next
+                                  )
+                                })}
+                              />
+                            ) : (
+                              <span className="agent-launcher-settings__na" aria-hidden="true">—</span>
+                            )}
+                          </div>
                         );
                       })}
-                      <CanvasMenuDivider />
-                      <CanvasMenuRow
-                        icon="reset"
-                        muted
-                        onClick={() => void onChange({ canvasLauncherItems: [...DEFAULT_CANVAS_LAUNCHER_ITEMS] })}
-                      >{t(locale, "resetCanvasLauncher")}</CanvasMenuRow>
                     </div>
                   </SettingGroup>
                   <SettingGroup
@@ -1611,69 +1687,6 @@ export function SettingsPanel({
                         onClick={() => void onChange({ radialLauncherItems: [...DEFAULT_RADIAL_LAUNCHER_ITEMS] })}
                       >{t(locale, "useDefaults")}</CanvasMenuRow>
                     </div>
-                    </div>
-                  </SettingGroup>
-                  <SettingGroup
-                    layout="stacked"
-                    label={t(locale, "homeZoneAgentsAndLimits")}
-                    description={t(locale, "homeZoneAgentsAndLimitsDescription")}
-                    disclosure={agentListDisclosure}
-                  >
-                    <div className="agent-launcher-settings agent-launcher-settings--home-matrix">
-                      <div className="agent-launcher-settings__header" aria-hidden="true">
-                        <span />
-                        <span>{t(locale, "homeLauncherColumn")}</span>
-                        <span>{t(locale, "homeLimitsColumn")}</span>
-                      </div>
-                      {AGENT_PROVIDERS.map((provider) => {
-                        if (!agentAvailability?.[provider]) return missingAgentRow(provider);
-                        const launcherEnabled = homeLauncherProviders.includes(provider);
-                        const supportsLimits = (LIMIT_PROVIDERS as readonly string[]).includes(provider);
-                        const limitProvider = provider as LimitProviderId;
-                        const limitsEnabled = supportsLimits && homeLimitProviders.includes(limitProvider);
-                        return (
-                          <div className="agent-launcher-settings__row agent-launcher-settings__row--home" key={provider}>
-                            <span className="agent-launcher-settings__identity">
-                              <ProviderIcon provider={provider} size="small" />
-                              <strong>{PROVIDERS[provider].label}</strong>
-                            </span>
-                            <button
-                              type="button"
-                              className="agent-launcher-settings__toggle"
-                              aria-pressed={launcherEnabled}
-                              aria-label={`${PROVIDERS[provider].label} — ${t(locale, "homeLauncherColumn")}`}
-                              onClick={() => void onChange({
-                                homeLauncherProviders: setHomeLauncherProviderEnabled(
-                                  homeLauncherProviders,
-                                  provider,
-                                  !launcherEnabled
-                                )
-                              })}
-                            >
-                              {launcherEnabled ? t(locale, "on") : t(locale, "off")}
-                            </button>
-                            {supportsLimits ? (
-                              <button
-                                type="button"
-                                className="agent-launcher-settings__toggle"
-                                aria-pressed={limitsEnabled}
-                                aria-label={`${PROVIDERS[provider].limitsLabel ?? PROVIDERS[provider].label} — ${t(locale, "homeLimitsColumn")}`}
-                                onClick={() => void onChange({
-                                  homeLimitProviders: setHomeLimitProviderEnabled(
-                                    homeLimitProviders,
-                                    limitProvider,
-                                    !limitsEnabled
-                                  )
-                                })}
-                              >
-                                {limitsEnabled ? t(locale, "on") : t(locale, "off")}
-                              </button>
-                            ) : (
-                              <span className="agent-launcher-settings__na" aria-hidden="true">—</span>
-                            )}
-                          </div>
-                        );
-                      })}
                     </div>
                   </SettingGroup>
                 </>

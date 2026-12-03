@@ -1,9 +1,10 @@
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
+import { normalizeProjectHistory } from "./projectHistory.ts";
 import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shared/canvasDuo.ts";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isWallpaperId } from "../../shared/wallpaper.ts";
 import { isHomeMediaPath } from "./homeMedia.ts";
 import { normalizeBackgroundOverrides, normalizeBackgroundPresets } from "../../shared/terminalBackgroundAppearance.ts";
@@ -62,6 +63,7 @@ import {
   keyboardPresetShortcuts,
   shortcutsShareContext,
   DEFAULT_UI_SCALE,
+  FILE_CARD_MAX_SIZE,
   HOME_GRID_MAX_COLUMNS,
   HOME_GRID_MAX_ROWS,
   PROVIDER_SECRET_IDS,
@@ -125,9 +127,12 @@ const CANVAS_OVERLAY_PLACEMENTS = new Set<CanvasOverlayPlacement>([
 const MINIMAP_INTERACTION_MODES = new Set<MinimapInteractionMode>(["click", "drag"]);
 const SHORTCUT_MODIFIERS = new Set(["Ctrl", "Alt", "Shift", "Meta"]);
 
+type CommitSettings = (publish: () => Promise<void>) => Promise<void>;
+
 export class SettingsStore {
   private readonly filePath: string;
   private readonly platform: CanvasNavigationPlatform;
+  private readonly projectPlatform: string;
   private value: AppSettings;
   private hasPersistedLegacyWheelCapture = false;
   private writeQueue = Promise.resolve();
@@ -138,6 +143,7 @@ export class SettingsStore {
   constructor(userDataPath: string, systemLocale: string, platform: string = process.platform, availability?: AgentCliAvailability) {
     this.filePath = join(userDataPath, "settings.json");
     this.platform = canvasNavigationPlatform(platform);
+    this.projectPlatform = platform;
     this.availableProviders = new Set(availability
       ? AGENT_PROVIDERS.filter((provider) => availability[provider])
       : AGENT_PROVIDERS);
@@ -203,6 +209,10 @@ export class SettingsStore {
         || !("grokAcpEnabled" in source)
         || !("kimiAcpEnabled" in source)
         || !("baseProtectionEnabled" in source)
+        || !("confirmCloseWindow" in source)
+        || !("systemWindowPosition" in source)
+        || !("terminalPadding" in source)
+        || !("terminalPaddingPx" in source)
         || !("uiScale" in source)
         || !("canvasColor" in source)
         || !("canvasBackground" in source)
@@ -279,7 +289,7 @@ export class SettingsStore {
       const normalized = normalizeSettings(migratedCandidate, {
         ...this.value,
         useScrollWheelToZoom: true
-      }, this.platform);
+      }, this.platform, this.projectPlatform);
       this.value = filterUnavailableProviders(normalized, this.availableProviders);
       const availabilityChanged = providerSelectionsChanged(normalized, this.value);
       if (!this.value.persistCanvasRegions) this.value.canvasRegions = [];
@@ -341,12 +351,12 @@ export class SettingsStore {
     return this.enqueueUpdate(() => updatePatch);
   }
 
-  /** Derive a patch from the state at the head of the persistence queue. */
-  async updateLatest(derive: (latest: AppSettings) => Partial<AppSettings>): Promise<AppSettings> {
-    return this.enqueueUpdate(() => derive(this.get()));
+  /** Derive from the head of the write queue. A companion transaction can publish the staged file on success. */
+  async updateLatest(derive: (latest: AppSettings) => Partial<AppSettings>, commitWith?: CommitSettings): Promise<AppSettings> {
+    return this.enqueueUpdate(() => derive(this.get()), commitWith);
   }
 
-  private async enqueueUpdate(derive: () => Partial<AppSettings>): Promise<AppSettings> {
+  private async enqueueUpdate(derive: () => Partial<AppSettings>, commitWith?: CommitSettings): Promise<AppSettings> {
     const write = this.writeQueue.catch(() => undefined).then(async () => {
       const updatePatch = derive();
       const nextHasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture
@@ -357,11 +367,11 @@ export class SettingsStore {
         ? { ...updatePatch, canvasWheelOverride: defaultCanvasWheelBinding(this.platform) }
         : updatePatch;
       const nextValue = filterUnavailableProviders(
-        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform),
+        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform),
         this.availableProviders
       );
 
-      await this.persist(nextValue, nextHasPersistedLegacyWheelCapture);
+      await this.persist(nextValue, nextHasPersistedLegacyWheelCapture, commitWith);
       this.value = nextValue;
       this.hasPersistedLegacyWheelCapture = nextHasPersistedLegacyWheelCapture;
     });
@@ -382,7 +392,8 @@ export class SettingsStore {
 
   private persist(
     value: AppSettings = this.value,
-    hasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture
+    hasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture,
+    commitWith?: CommitSettings
   ): Promise<void> {
     if (this.persistenceError) return Promise.reject(this.persistenceError);
     const persistedValue: Partial<AppSettings> & {
@@ -402,8 +413,15 @@ export class SettingsStore {
 
     return (async () => {
       await mkdir(dirname(this.filePath), { recursive: true });
-      await writeFile(temporaryPath, snapshot, "utf8");
-      await rename(temporaryPath, this.filePath);
+      try {
+        await writeFile(temporaryPath, snapshot, "utf8");
+        const publish = () => rename(temporaryPath, this.filePath);
+        if (commitWith) await commitWith(publish);
+        else await publish();
+      } catch (error) {
+        await rm(temporaryPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     })();
   }
 }
@@ -450,6 +468,10 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     grokAcpEnabled: false,
     kimiAcpEnabled: false,
     baseProtectionEnabled: false,
+    confirmCloseWindow: true,
+    systemWindowPosition: "center",
+    terminalPadding: "comfortable",
+    terminalPaddingPx: 16,
     uiScale: DEFAULT_UI_SCALE,
     uiFont: "",
     monoFont: "",
@@ -507,6 +529,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     mediaPath: null,
     mediaFit: "cover",
     lastDirectory: homedir(),
+    projectHistory: [],
     acknowledgedDangerousProfiles: [],
     apiProfiles: [],
     homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
@@ -593,7 +616,8 @@ export function normalizeApiProfiles(
 export function normalizeSettings(
   candidate: unknown,
   fallback: AppSettings,
-  platform: CanvasNavigationPlatform = canvasNavigationPlatform(process.platform)
+  platform: CanvasNavigationPlatform = canvasNavigationPlatform(process.platform),
+  projectPlatform: string = process.platform
 ): AppSettings {
   if (!candidate || typeof candidate !== "object") {
     return fallback;
@@ -726,6 +750,20 @@ export function normalizeSettings(
     baseProtectionEnabled: typeof source.baseProtectionEnabled === "boolean"
       ? source.baseProtectionEnabled
       : fallback.baseProtectionEnabled ?? false,
+    confirmCloseWindow: typeof source.confirmCloseWindow === "boolean"
+      ? source.confirmCloseWindow
+      : fallback.confirmCloseWindow ?? true,
+    systemWindowPosition: source.systemWindowPosition === "left" || source.systemWindowPosition === "right"
+      ? source.systemWindowPosition
+      : source.systemWindowPosition === "center"
+        ? "center"
+        : fallback.systemWindowPosition ?? "center",
+    terminalPadding: source.terminalPadding === "none" || source.terminalPadding === "spacious" || source.terminalPadding === "comfortable" || source.terminalPadding === "custom"
+      ? source.terminalPadding
+      : fallback.terminalPadding ?? "comfortable",
+    terminalPaddingPx: typeof source.terminalPaddingPx === "number" && Number.isFinite(source.terminalPaddingPx)
+      ? Math.max(0, Math.min(48, Math.round(source.terminalPaddingPx)))
+      : fallback.terminalPaddingPx ?? 16,
     uiScale: normalizeUiScale(source.uiScale, fallback.uiScale ?? DEFAULT_UI_SCALE),
     uiFont: typeof source.uiFont === "string"
       ? source.uiFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
@@ -859,6 +897,7 @@ export function normalizeSettings(
     lastDirectory: typeof source.lastDirectory === "string" && source.lastDirectory.length > 0
       ? source.lastDirectory
       : fallback.lastDirectory,
+    projectHistory: normalizeProjectHistory(source.projectHistory ?? fallback.projectHistory, projectPlatform),
     acknowledgedDangerousProfiles: [...new Set(acknowledged)],
   apiProfiles: normalizeApiProfiles(source.apiProfiles, fallback.apiProfiles ?? []),
     homeGridSize,
@@ -1260,8 +1299,9 @@ export function normalizeFileCards(
       expandedFolders,
       position: { x: source.position.x, y: source.position.y },
       size: {
-        width: clamp(source.size.width, 240, 1_600),
-        height: clamp(source.size.height, 140, 1_100)
+        // Older settings and presets can store cards smaller than the current resize handles allow.
+        width: clamp(source.size.width, 240, FILE_CARD_MAX_SIZE.width),
+        height: clamp(source.size.height, 140, FILE_CARD_MAX_SIZE.height)
       }
     });
     ids.add(source.id);

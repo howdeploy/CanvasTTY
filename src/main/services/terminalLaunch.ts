@@ -245,7 +245,8 @@ const RESUME_BY_ID_ARGUMENTS: Partial<Record<Exclude<ProviderId, "terminal" | "c
   pi: (id) => ["--session", id],
   omp: (id) => ["--session", id],
   minimax: (id) => ["--session", id],
-  cursor: (id) => ["--resume", id]
+  cursor: (id) => ["--resume", id],
+  antigravity: (id) => ["--resume", id]
 };
 
 export function canResumeThreadById(provider: ProviderId): boolean {
@@ -277,10 +278,9 @@ const RESUME_ARGUMENTS: Record<Exclude<ProviderId, "terminal" | "codex">, string
   cursor: ["--continue"],
   minimax: ["--continue"],
   devin: ["--continue"],
-  // Antigravity resumes only via the interactive /resume command or
-  // `--conversation <id>`; there is no latest-session launch flag, so
-  // restore starts a fresh session.
-  antigravity: []
+  // Measured on agy CLI: `--continue` continues the most recent conversation,
+  // and `--resume <id>` resumes a specific conversation UUID.
+  antigravity: ["--continue"]
 };
 
 const DANGEROUS_ARGUMENTS: Record<Exclude<ProviderId, "terminal" | "opencode">, string[]> = {

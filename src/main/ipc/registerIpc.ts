@@ -1,4 +1,6 @@
 import { readDuoResource } from '../../shared/readDuoResource';
+import { historyPathIdentity, projectEnvironmentKey } from '../../shared/projectHistory';
+import { projectHistoryEnvironment, recordProjectLaunch } from '../services/projectHistory';
 import { listSystemFonts } from "../services/systemFonts";
 import { AuthorThemeService } from "../services/AuthorThemeService";
 import { takeDuoInvitation } from "../services/DuoInvitation";
@@ -13,6 +15,7 @@ import { basename, dirname, join } from 'node:path';
 import type { MaterialService } from '../services/materials/MaterialService';
 import { CanvasDuoService } from "../services/CanvasDuoService";
 import type { DuoCommand } from "../../shared/canvasDuo";
+import type { WorkspacePresetRestoreResult } from "../../shared/workspacePresets";
 import { WorkspacePresetStore } from "../services/WorkspacePresetStore";
 import { registerLinuxDesktopWindowIpc } from "./linuxDesktopWindowIpc";
 import { realpath } from "node:fs/promises";
@@ -352,6 +355,15 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     },
     onChanged:reply=>{const window=getMainWindow();if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send(IPC.duoChanged,reply);},
     ...(process.env.CANVASTTY_DUO_LAB_OUTPUT&&process.env.CANVASTTY_DUO_LAB_PUBLIC_ONLY==='1'?{peerOptions:{localConnection:false,shareLocalAddress:false}}:{})});
+  terminals.configureProjectLaunch((path, environment) => {
+    const at = Date.now();
+    void settings.updateLatest((latest) => ({
+      projectHistory: recordProjectLaunch(latest.projectHistory, path, environment, at, process.platform)
+    })).then((updated) => {
+      const window = getMainWindow();
+      if (window && !window.isDestroyed()) window.webContents.send(IPC.settingsChanged, updated);
+    }).catch((error) => console.warn("CanvasTTY project history could not be saved.", error));
+  }, () => duo.state().role !== "guest");
   let authorThemes: AuthorThemeService | undefined;
   const authorThemeService = () => authorThemes ??= new AuthorThemeService(
     app.isPackaged ? join(process.resourcesPath, "appearance-presets") : join(app.getAppPath(), "assets"),
@@ -363,6 +375,10 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   ipcMain.handle(IPC.authorThemesPreview, (event, id: unknown, slot: unknown) => {
     assertMainRenderer(event, getMainWindow);
     return authorThemeService().preview(id, slot);
+  });
+  ipcMain.handle(IPC.authorThemesReadWallpaper, (event, id: unknown, summary: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    return authorThemeService().readBundledWallpaper(id, summary);
   });
   ipcMain.handle(IPC.authorThemesApply, async (event, id: unknown) => {
     assertMainRenderer(event, getMainWindow);
@@ -428,23 +444,30 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     if (mode !== "reopen" && mode !== "continue") throw new Error("Invalid workspace restore mode.");
     const next = presetRestoreQueue.catch(() => undefined).then(async () => {
       const preset = await workspacePresets.get(id);
-      const cards = await terminals.restoreWorkspaceSessions(preset.sessions, mode);
       let added = 0;
+      let cards: WorkspacePresetRestoreResult["cards"] = [];
       const nextSettings = await settings.updateLatest(latest => {
         const merged = mergePresetLayout(latest, preset.layout);
         added = merged.added;
         return merged.patch;
+      }, async publishLayout => {
+        cards = await terminals.restoreWorkspaceSessions(preset.sessions, mode, publishLayout);
       });
-      agentChatHistory.settingsChanged();
-      getMainWindow()?.webContents.send(IPC.settingsChanged, nextSettings);
-      await applyBrowserSettings(nextSettings);
-      const urls = new Set(browser.getState().tabs.map(tab => tab.url));
       let browserTabsOpened = 0;
       const failures: string[] = [];
-      for (const url of preset.layout.browserUrls) {
-        if (urls.has(url)) continue;
-        try { await browser.newTab(url); urls.add(url); browserTabsOpened++; }
-        catch (error) { failures.push(`${url}: ${error instanceof Error ? error.message : "Could not open tab"}`); }
+      // The layout and sessions are already committed. Report subsequent UI failures in the result.
+      try {
+        agentChatHistory.settingsChanged();
+        getMainWindow()?.webContents.send(IPC.settingsChanged, nextSettings);
+        await applyBrowserSettings(nextSettings);
+        const urls = new Set(browser.getState().tabs.map(tab => tab.url));
+        for (const url of preset.layout.browserUrls) {
+          if (urls.has(url)) continue;
+          try { await browser.newTab(url); urls.add(url); browserTabsOpened++; }
+          catch (error) { failures.push(`${url}: ${error instanceof Error ? error.message : "Could not open tab"}`); }
+        }
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Could not refresh the workspace.");
       }
       return { name: preset.name, cards, surfaces: { added, browserTabsOpened, failures } };
     });
@@ -470,10 +493,39 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) throw new Error("Invalid history card position.");
     return agentChatHistory.resume(provider, id, position);
   });
+  ipcMain.handle(IPC.settingsProjectEnvironment, (event, environment: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    if (environment === null) return projectEnvironmentKey(null);
+    if (!environment || typeof environment !== "object" || Array.isArray(environment)) throw new Error("Invalid project environment.");
+    const choice = environment as import("../../shared/contracts").SessionEnvironmentChoice;
+    if (typeof choice.pluginId !== "string" || choice.pluginId.length > 200 || typeof choice.kind !== "string" || choice.kind.length > 128
+      || (choice.options !== undefined && (!choice.options || typeof choice.options !== "object" || Array.isArray(choice.options)
+        || Object.entries(choice.options).some(([key, value]) => key.length > 200 || (typeof value !== "boolean" && (typeof value !== "string" || value.length > 200)))
+        || Object.keys(choice.options).length > 64))) throw new Error("Invalid project environment.");
+    return projectEnvironmentKey(projectHistoryEnvironment(choice));
+  });
+  ipcMain.handle(IPC.settingsProjectFavorite, async (event, key: unknown, favorite: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    if (typeof key !== "string" || key.length > 10000 || typeof favorite !== "boolean") throw new Error("Invalid project favorite.");
+    let parsed: unknown;
+    try { parsed = JSON.parse(key); } catch { throw new Error("Invalid project favorite."); }
+    if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
+      throw new Error("Invalid project favorite.");
+    }
+    const [path, environmentKey] = parsed;
+    const isEnvironment = environmentKey !== projectEnvironmentKey(null);
+    const identity = historyPathIdentity(path, isEnvironment, process.platform);
+    const next = await settings.updateLatest((latest) => ({ projectHistory: latest.projectHistory.map((project) =>
+      projectEnvironmentKey(project.environment) === environmentKey
+        && historyPathIdentity(project.path, Boolean(project.environment), process.platform) === identity
+        ? { ...project, favorite } : project) }));
+    getMainWindow()?.webContents.send(IPC.settingsChanged, next);
+  });
   ipcMain.handle(IPC.settingsUpdate, async (event, patch: Partial<AppSettings>) => {
     assertMainRenderer(event, getMainWindow);
-    let next = await settings.update(patch);
-    if (patch && "providerCliOverrides" in patch) {
+    const { projectHistory: _projectHistory, ...safePatch } = patch;
+    let next = await settings.update(safePatch);
+    if (safePatch && "providerCliOverrides" in safePatch) {
       const refreshed = await recheckProviderClis();
       next = refreshed.settings;
     }

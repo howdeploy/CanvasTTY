@@ -3,6 +3,7 @@ import {
   GHOSTTY_MODE_ALT_SCROLL,
   GHOSTTY_MODE_BRACKETED_PASTE,
   GHOSTTY_MODE_FOCUS_EVENT,
+  GHOSTTY_MODE_SYNC_OUTPUT,
   GHOSTTY_SUCCESS,
   GhosttyCellContentTag,
   GhosttyCellWide,
@@ -119,6 +120,10 @@ const SCRATCH_SIZE = 1024;
 const UTF8_BUF_SIZE = 512;
 const IO_BUF_SIZE = 4096;
 const SELECTION_LIST_CAP = 256;
+// The file opener accepts up to 4096 characters and the URL opener accepts 2048.
+// Bound offscreen reads when hovering over an unbroken stream of terminal output.
+const MAX_LINK_CONTEXT = 4096;
+const linkSeparator = /[\s<>"'`)\]]/;
 
 function parseHexColor(hex: string, fallback: RgbColor): { rgb: RgbColor; alpha: number } {
   const clean = hex.trim().replace(/^#/, "");
@@ -191,6 +196,9 @@ export class GhosttyTerminalEngine {
   private activeSelectionPresent = false;
   private searchNeedle = "";
   private themeColors: GhosttyThemeColors;
+  private cachedMemoryBuffer: ArrayBuffer | null = null;
+  private cachedDv: DataView | null = null;
+  private cachedU8: Uint8Array | null = null;
 
   constructor(
     exports: GhosttyWasmExports,
@@ -257,12 +265,23 @@ export class GhosttyTerminalEngine {
     }
   }
 
+  private ensureMemoryViews(): void {
+    const buf = this.ex.memory.buffer;
+    if (buf !== this.cachedMemoryBuffer) {
+      this.cachedMemoryBuffer = buf;
+      this.cachedDv = new DataView(buf);
+      this.cachedU8 = new Uint8Array(buf);
+    }
+  }
+
   private dv(): DataView {
-    return new DataView(this.ex.memory.buffer);
+    this.ensureMemoryViews();
+    return this.cachedDv!;
   }
 
   private u8(): Uint8Array {
-    return new Uint8Array(this.ex.memory.buffer);
+    this.ensureMemoryViews();
+    return this.cachedU8!;
   }
 
   private check(result: number, op: string): void {
@@ -329,17 +348,72 @@ export class GhosttyTerminalEngine {
   write(data: string): { titleChanged: string | null; queryReplies: string[] } {
     if (this.disposed || !data) return { titleChanged: null, queryReplies: [] };
 
-    const bytes = textEncoder.encode(data);
-    const ptr = this.ex.ghostty_wasm_alloc(bytes.length);
-    if (!ptr) return { titleChanged: null, queryReplies: [] };
-    try {
-      this.u8().set(bytes, ptr);
-      this.ex.ghostty_terminal_vt_write(this.term, ptr, bytes.length);
-    } finally {
-      this.ex.ghostty_wasm_free(ptr, bytes.length);
+    const queryReplies: string[] = [];
+    const prefixLength = this.queryTail.length;
+    const combined = this.queryTail + data;
+    this.queryTail = "";
+    let written = 0;
+
+    if (combined.includes("\x1b")) {
+      // Match standard terminal queries:
+      // DA1 (CSI c), DA2 (CSI > c), DSR (CSI 5 n), CPR (CSI 6 n), XTVERSION (CSI > q),
+      // DECRQM (CSI ? Ps $ p), Kitty keyboard query (CSI ? u), OSC 10/11 color queries.
+      const pattern = /\x1b(?:\[(?:0?c|>0?c|5n|6n|>0?q|\?u|\?(\d+)\$p)|\]1([01]);\?(?:\x07|\x1b\\))/g;
+      let match: RegExpExecArray | null;
+      let lastMatchEnd = 0;
+      const flushUpTo = (endInCombined: number): void => {
+        const end = Math.max(written, endInCombined - prefixLength);
+        if (end > written) {
+          this.writeVt(data.slice(written, end));
+          written = end;
+        }
+      };
+      while ((match = pattern.exec(combined)) !== null) {
+        lastMatchEnd = pattern.lastIndex;
+        const seq = match[0];
+        if (seq === "\x1b[c" || seq === "\x1b[0c") {
+          queryReplies.push("\x1b[?62;22c");
+        } else if (seq === "\x1b[>c" || seq === "\x1b[>0c") {
+          queryReplies.push("\x1b[>1;10;0c");
+        } else if (seq === "\x1b[5n") {
+          queryReplies.push("\x1b[0n");
+        } else if (seq === "\x1b[6n") {
+          // The cursor must reflect exactly the bytes up to this CPR.
+          flushUpTo(lastMatchEnd);
+          const pos = this.getCursorPosition();
+          queryReplies.push(`\x1b[${pos.y + 1};${pos.x + 1}R`);
+        } else if (seq === "\x1b[>q" || seq === "\x1b[>0q") {
+          queryReplies.push("\x1bP>|ghostty 1.0.2\x1b\\");
+        } else if (seq === "\x1b[?u") {
+          flushUpTo(lastMatchEnd);
+          const r = this.ex.ghostty_terminal_get(this.term, GhosttyTerminalData.KITTY_KEYBOARD_FLAGS, this.scratchPtr);
+          const flags = r === GHOSTTY_SUCCESS ? this.u8()[this.scratchPtr] : 0;
+          queryReplies.push(`\x1b[?${flags}u`);
+        } else if (match[1] !== undefined) {
+          flushUpTo(lastMatchEnd);
+          const modeNum = Number.parseInt(match[1], 10);
+          if (Number.isFinite(modeNum) && modeNum >= 0 && modeNum <= 0x7fff) {
+            this.dv().setUint16(this.scratchPtr, packGhosttyMode(modeNum, false), true);
+            this.u8()[this.scratchPtr + 2] = 0;
+            const r = this.ex.ghostty_terminal_get(this.term, GhosttyTerminalData.MODE, this.scratchPtr);
+            const status = r === GHOSTTY_SUCCESS ? (this.u8()[this.scratchPtr + 2] !== 0 ? 1 : 2) : 0;
+            queryReplies.push(`\x1b[?${modeNum};${status}$y`);
+          }
+        } else if (match[2] === "0" || match[2] === "1") {
+          const c = match[2] === "0" ? this.themeColors.foreground : this.themeColors.background;
+          const hex4 = (v: number): string => ((v << 8) | v).toString(16).padStart(4, "0");
+          queryReplies.push(`\x1b]1${match[2]};rgb:${hex4(c.r)}/${hex4(c.g)}/${hex4(c.b)}\x1b\\`);
+        }
+      }
+
+      // Keep only an unmatched trailing partial escape sequence for cross-chunk queries.
+      const lastEsc = combined.lastIndexOf("\x1b");
+      if (lastEsc >= lastMatchEnd && combined.length - lastEsc <= 24) {
+        this.queryTail = combined.slice(lastEsc);
+      }
     }
 
-    const queryReplies = this.collectProtocolReplies(data);
+    this.writeVt(data.slice(written));
 
     let titleChanged: string | null = null;
     const title = this.getTitle();
@@ -351,41 +425,14 @@ export class GhosttyTerminalEngine {
     return { titleChanged, queryReplies };
   }
 
-  private collectProtocolReplies(chunk: string): string[] {
-    const replies: string[] = [];
-    const combined = this.queryTail + chunk;
-    // Keep only short trailing partial escape sequence for cross-chunk queries.
-    const lastEsc = combined.lastIndexOf("\x1b");
-    this.queryTail = lastEsc >= 0 && combined.length - lastEsc <= 24 ? combined.slice(lastEsc) : "";
-
-    // Fast bail-out if no ESC in chunk
-    if (!combined.includes("\x1b")) return replies;
-
-    // Match standard terminal queries (DA1, DA2, DSR 5n, CPR 6n, XTVERSION >q, OSC 10/11 ?)
-    const pattern = /\x1b(?:\[(?:0?c|>0?c|5n|6n|>0?q)|\]1([01]);\?(?:\x07|\x1b\\))/g;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(combined)) !== null) {
-      const seq = match[0];
-      if (seq === "\x1b[c" || seq === "\x1b[0c") {
-        // Primary Device Attributes (VT220 + ANSI color + UTF-8)
-        replies.push("\x1b[?62;22c");
-      } else if (seq === "\x1b[>c" || seq === "\x1b[>0c") {
-        // Secondary Device Attributes (Ghostty-compatible xterm-like)
-        replies.push("\x1b[>1;10;0c");
-      } else if (seq === "\x1b[5n") {
-        replies.push("\x1b[0n");
-      } else if (seq === "\x1b[6n") {
-        const pos = this.getCursorPosition();
-        replies.push(`\x1b[${pos.y + 1};${pos.x + 1}R`);
-      } else if (seq === "\x1b[>q" || seq === "\x1b[>0q") {
-        replies.push("\x1bP>|ghostty 1.0.2\x1b\\");
-      } else if (match[1] === "0" || match[1] === "1") {
-        const c = match[1] === "0" ? this.themeColors.foreground : this.themeColors.background;
-        const hex4 = (v: number): string => ((v << 8) | v).toString(16).padStart(4, "0");
-        replies.push(`\x1b]1${match[1]};rgb:${hex4(c.r)}/${hex4(c.g)}/${hex4(c.b)}\x1b\\`);
-      }
+  private writeVt(data: string): void {
+    if (!data) return;
+    const bytes = textEncoder.encode(data);
+    for (let offset = 0; offset < bytes.length; offset += IO_BUF_SIZE) {
+      const part = bytes.subarray(offset, offset + IO_BUF_SIZE);
+      this.u8().set(part, this.ioPtr);
+      this.ex.ghostty_terminal_vt_write(this.term, this.ioPtr, part.length);
     }
-    return replies;
   }
 
   resize(cols: number, rows: number, cellWidthPx: number, cellHeightPx: number): void {
@@ -409,6 +456,7 @@ export class GhosttyTerminalEngine {
   reset(): void {
     if (this.disposed) return;
     this.ex.ghostty_terminal_reset(this.term);
+    this.queryTail = "";
     this.cachedRows = [];
     this.activeSelectionPresent = false;
     this.markFullDirty();
@@ -473,6 +521,16 @@ export class GhosttyTerminalEngine {
     if (this.disposed) return false;
     this.ex.ghostty_terminal_get(this.term, GhosttyTerminalData.MOUSE_TRACKING, this.scratchPtr);
     return this.u8()[this.scratchPtr] !== 0;
+  }
+
+  isViewportActive(): boolean {
+    if (this.disposed) return true;
+    const r = this.ex.ghostty_terminal_get(this.term, GhosttyTerminalData.VIEWPORT_ACTIVE, this.scratchPtr);
+    return r !== GHOSTTY_SUCCESS || this.u8()[this.scratchPtr] !== 0;
+  }
+
+  isSynchronizedOutput(): boolean {
+    return this.getMode(GHOSTTY_MODE_SYNC_OUTPUT);
   }
 
   getMode(packedMode: number): boolean {
@@ -592,7 +650,7 @@ export class GhosttyTerminalEngine {
               while (this.ex.ghostty_render_state_row_cells_next(this.cellsHandle) && col < cols) {
                 const cell = this.readCurrentCell(col, fgDefault, bgDefault, palette);
                 cells.push(cell);
-                if (cell.wide !== GhosttyCellWide.SPACER_TAIL) {
+                if (cell.wide !== GhosttyCellWide.SPACER_TAIL && cell.wide !== GhosttyCellWide.SPACER_HEAD) {
                   plainText += cell.text || " ";
                 }
                 col += 1;
@@ -1167,6 +1225,54 @@ export class GhosttyTerminalEngine {
     return this.cachedRows[y]?.plainText ?? "";
   }
 
+  /** Map the hovered row's columns to UTF-16 offsets in its wrapped text. */
+  getLinkLineAtViewport(x: number, y: number): { text: string; offsets: number[] } | null {
+    const row = this.cachedRows[y];
+    if (!row) return null;
+    const offsets: number[] = [];
+    let offset = 0;
+    for (const cell of row.cells) {
+      if (cell.wide === GhosttyCellWide.SPACER_TAIL) {
+        offsets.push(offsets[cell.col - 1] ?? -1);
+      } else if (cell.wide === GhosttyCellWide.SPACER_HEAD) {
+        offsets.push(-1);
+      } else {
+        offsets.push(offset);
+        offset += cell.text.length || 1;
+      }
+    }
+    const index = offsets[x];
+    if (index === undefined || index < 0 || linkSeparator.test(row.plainText.charAt(index))) return null;
+
+    const sb = this.getScrollbar();
+    const screenY = sb.offset + y;
+    let before = "";
+    let after = "";
+    let wrapped = row.wrapped && !linkSeparator.test(row.plainText.slice(0, index));
+    for (let line = screenY - 1; wrapped && line >= 0; line--) {
+      const previous = this.getScreenLine(line, false);
+      if (!previous) return null;
+      before = previous.text + before;
+      if (linkSeparator.test(previous.text)) break;
+      if (before.length > MAX_LINK_CONTEXT) return null;
+      wrapped = previous.isWrapped;
+    }
+    if (!linkSeparator.test(row.plainText.slice(index))) {
+      for (let line = screenY + 1; line < sb.total; line++) {
+        const next = this.getScreenLine(line, false);
+        if (!next?.isWrapped) break;
+        after += next.text;
+        if (linkSeparator.test(next.text)) break;
+        if (after.length > MAX_LINK_CONTEXT) return null;
+      }
+    }
+
+    return {
+      text: before + row.plainText + after,
+      offsets: offsets.map((start) => start < 0 ? -1 : before.length + start),
+    };
+  }
+
   search(
     needle: string,
     direction: "next" | "prev" | "current" = "next"
@@ -1277,7 +1383,7 @@ export class GhosttyTerminalEngine {
   /**
    * Read an arbitrary screen-relative line (0 = oldest scrollback row) for pinnedInput compatibility.
    */
-  getScreenLine(screenY: number): { isWrapped: boolean; text: string } | null {
+  getScreenLine(screenY: number, trim = true): { isWrapped: boolean; text: string } | null {
     if (this.disposed || screenY < 0) return null;
     const sb = this.getScrollbar();
     if (screenY >= sb.total) return null;
@@ -1321,7 +1427,7 @@ export class GhosttyTerminalEngine {
       this.ex.ghostty_formatter_set(fmt, GhosttyFormatterOption.EMIT, this.scratchPtr + 128);
       this.u8()[this.scratchPtr + 132] = 0;
       this.ex.ghostty_formatter_set(fmt, GhosttyFormatterOption.UNWRAP, this.scratchPtr + 132);
-      this.u8()[this.scratchPtr + 133] = 1;
+      this.u8()[this.scratchPtr + 133] = trim ? 1 : 0;
       this.ex.ghostty_formatter_set(fmt, GhosttyFormatterOption.TRIM, this.scratchPtr + 133);
       this.ex.ghostty_formatter_set(fmt, GhosttyFormatterOption.SELECTION, selPtr);
       const outLenPtr = this.scratchPtr + 136;

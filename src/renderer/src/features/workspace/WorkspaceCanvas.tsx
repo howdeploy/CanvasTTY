@@ -1156,6 +1156,9 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       invertTerminalWheel={settings.invertTerminalWheel}
       copyOnSelect={settings.copyOnSelect}
       terminalEngine={settings.terminalEngine}
+      terminalPadding={settings.terminalPadding ?? "comfortable"}
+      terminalPaddingPx={settings.terminalPaddingPx ?? 16}
+      onChangeTerminalPadding={onHomeSettingsChange}
       captureCanvasWheelOverWidgets={!fullscreen && (routeWidgetWheelToCanvas || widgetFocus.id !== terminalCanvasWidgetId(session.id))}
       focused={widgetFocus.id === terminalCanvasWidgetId(session.id)}
       focusChangeSource={widgetFocus.source}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentProviderId,
   AppSettings,
@@ -12,6 +12,7 @@ import type {
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { UiIcon } from "../../components/UiIcon";
+import starIcon from "../../assets/icons/lucide/star.svg";
 import { t } from "../../lib/i18n";
 import { PROVIDERS } from "../../lib/providers";
 import { directoryPathFromClipboard } from "../../lib/directoryPathFromClipboard";
@@ -23,6 +24,7 @@ import {
   resolveDefaultLaunchProfile
 } from "../../../../shared/autoMode";
 import { PROFILE_LABELS, profileNoteKey } from "../../lib/launchProfiles";
+import { historyPathIdentity, projectEnvironmentKey, projectFolderName, projectHistoryKey } from "../../../../shared/projectHistory";
 
 /** The mode the launcher starts in for this CLI: the person's default, else the next one the CLI has. */
 export function initialProfile(provider: ProviderId, settings: AppSettings, platform: string): LaunchProfileId {
@@ -78,6 +80,7 @@ interface AgentLaunchDialogProps {
   /** "terminal" opens it in Duo mode (showing host directories) or while a plugin environment applies. */
   provider: ProviderId | null;
   settings: AppSettings;
+  projectsAvailable?: boolean;
   /** When set (Duo mode), shows and restricts directory selection strictly to the host's session folders. */
   hostFolders?: readonly DuoSharedFolder[];
   /** When set (Host or Demo), lets the host add/remove shared session folders directly from the picker. */
@@ -99,6 +102,7 @@ interface AgentLaunchDialogProps {
 export function AgentLaunchDialog({
   provider,
   settings,
+  projectsAvailable = true,
   hostFolders,
   onUpdateHostFolders,
   onClose,
@@ -122,11 +126,16 @@ export function AgentLaunchDialog({
   const [confirmDanger, setConfirmDanger] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [recentOpen, setRecentOpen] = useState(false);
+  const dialogRef = useRef<HTMLElement>(null);
+  const pendingFocus = useRef<{ path: string; environmentKey: string; favorite: boolean; source: HTMLButtonElement } | null>(null);
   const [launchOptions, setLaunchOptions] = useState<Record<string, PluginLaunchValues>>({});
   const changeLaunchOptions = useCallback((options: Record<string, PluginLaunchValues>) => setLaunchOptions(options), []);
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
+  const [environmentKey, setEnvironmentKey] = useState<{ choice: SessionEnvironmentChoice; key: string } | null>(null);
   const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => setEnvironment(choice), []);
   const locale = settings.locale;
+  const starStyle = { "--ui-icon-source": `url("${starIcon}")` } as React.CSSProperties;
   const ru = locale === "ru";
 
   const activeHostRoot = useMemo(() => {
@@ -148,7 +157,7 @@ export function AgentLaunchDialog({
 
   // Reset dialog state ONLY when the dialog opens or switches provider (never on Duo background updates).
   useEffect(() => {
-    if (!provider) return;
+    if (!provider) { pendingFocus.current = null; return; }
     const initialRoot = isDuoScoped ? (hostFolders[0]?.path ?? "") : "";
     const initialPath = isDuoScoped ? initialRoot : settings.lastDirectory;
     setProfile(initialProfile(provider, settings, platform));
@@ -159,9 +168,37 @@ export function AgentLaunchDialog({
     setHostPickerOpen(true);
     setFolderQuery("");
     setConfirmDanger(false);
+    setRecentOpen(false);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [provider]);
+
+  useEffect(() => {
+    let active = true;
+    setEnvironmentKey(null);
+    if (environment) void window.canvasTTY.settings.projectEnvironmentKey(environment).then((key) => {
+      if (active) setEnvironmentKey({ choice: environment, key });
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, [environment]);
+
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current;
+    if (!pending || !provider || !projectsAvailable || isDuoScoped) return;
+    const isEnvironment = pending.environmentKey !== projectEnvironmentKey(null);
+    const path = historyPathIdentity(pending.path, isEnvironment, platform);
+    const project = settings.projectHistory.find((entry) => projectEnvironmentKey(entry.environment) === pending.environmentKey
+      && historyPathIdentity(entry.path, Boolean(entry.environment), platform) === path);
+    if (!project || project.favorite !== pending.favorite) return;
+    pendingFocus.current = null;
+    if (document.activeElement !== pending.source && document.activeElement !== document.body) return;
+    const dialog = dialogRef.current;
+    const key = projectHistoryKey(project);
+    const star = [...(dialog?.querySelectorAll<HTMLButtonElement>(".launch-projects__star") ?? [])]
+      .find((button) => button.dataset.projectKey === key && button.getAttribute("aria-pressed") === String(pending.favorite));
+    (star ?? dialog?.querySelector<HTMLButtonElement>(".launch-projects__toggle")
+      ?? dialog?.querySelector<HTMLButtonElement>(".folder-field__picker"))?.focus();
+  }, [settings.projectHistory, provider, projectsAvailable, isDuoScoped, recentOpen, platform]);
 
   // If the host changes shared folders while open, only adjust browsePath/cwd if they became invalid.
   useEffect(() => {
@@ -257,6 +294,18 @@ export function AgentLaunchDialog({
   const acknowledged = isTerminal || settings.acknowledgedDangerousProfiles.includes(provider);
   const dangerKey = PROVIDERS[provider].dangerKey ?? "confirmLaunch";
   const endpointMissing = role === "orchestrator" && !settings.agentControlEnabled;
+  const showProjectHistory = projectsAvailable && !isDuoScoped;
+  const projects = showProjectHistory ? settings.projectHistory.filter((project) =>
+    projectEnvironmentKey(project.environment) === (environment ? (environmentKey?.choice === environment ? environmentKey.key : null) : projectEnvironmentKey(null))) : [];
+  const favorites = projects.filter((project) => project.favorite);
+  const recent = projects.filter((project) => !project.favorite);
+  const selectProject = (path: string): void => { setCwd(path); setError(null); };
+  const setFavorite = async (project: AppSettings["projectHistory"][number], favorite: boolean, source: HTMLButtonElement): Promise<void> => {
+    pendingFocus.current = document.activeElement === source
+      ? { path: project.path, environmentKey: projectEnvironmentKey(project.environment), favorite, source } : null;
+    try { await window.canvasTTY.settings.setProjectFavorite(projectHistoryKey(project), favorite); setError(null); }
+    catch { pendingFocus.current = null; setError(t(locale, "projectFavoriteFailed")); }
+  };
   const hostFolderMissing = isDuoScoped && (!cwd || !hostFolders.some(folder => isInsideHostFolder(folder.path, cwd)));
   const parentBrowse = isDuoScoped && browsePath ? parentPathOf(browsePath) : "";
   const canStepUp = Boolean(
@@ -370,7 +419,9 @@ export function AgentLaunchDialog({
         environment ?? undefined);
       onClose();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : t(locale, "launchFailed"));
+      const message = reason instanceof Error ? reason.message : "";
+      setError(message.includes("Project folder does not exist:")
+        ? `${t(locale, "projectDirectoryUnavailable")} ${cwd}` : message || t(locale, "launchFailed"));
     } finally {
       setBusy(false);
     }
@@ -380,7 +431,7 @@ export function AgentLaunchDialog({
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {
       if (event.target === event.currentTarget) onClose();
     }}>
-      <section className="launch-dialog" role="dialog" aria-modal="true" aria-label={isTerminal ? t(locale, "launchTerminal") : `${t(locale, "launchAgent")}: ${PROVIDERS[provider].label}`}>
+      <section ref={dialogRef} className="launch-dialog" role="dialog" aria-modal="true" aria-label={isTerminal ? t(locale, "launchTerminal") : `${t(locale, "launchAgent")}: ${PROVIDERS[provider].label}`}>
         <div className="launch-dialog__toolbar">
           <button className="launch-dialog__close" type="button" onClick={onClose} aria-label={t(locale, "close")}><UiIcon name="close" size={18} /></button>
         </div>
@@ -436,6 +487,28 @@ export function AgentLaunchDialog({
             </div>
           )}
         </div>
+
+        {favorites.length > 0 && <div className="launch-projects__favorites" role="group" aria-label={t(locale, "favoriteProjects")}>
+          {favorites.map((project) => <div className="launch-projects__favorite" key={projectHistoryKey(project)}>
+            <button type="button" className="launch-projects__select" title={project.path} aria-label={project.path}
+              onClick={() => selectProject(project.path)}>{projectFolderName(project.path, platform)}</button>
+            <button type="button" className="launch-projects__star" aria-pressed="true" data-project-key={projectHistoryKey(project)}
+              aria-label={`${t(locale, "removeProjectFavorite")}: ${project.path}`} title={t(locale, "removeProjectFavorite")}
+              onClick={(event) => void setFavorite(project, false, event.currentTarget)}><span className="ui-icon launch-projects__star-icon" aria-hidden="true" style={starStyle} /></button>
+          </div>)}
+        </div>}
+        {recent.length > 0 && <div className="launch-projects__recent">
+          <button type="button" className="launch-projects__toggle" aria-expanded={recentOpen}
+            onClick={() => setRecentOpen((open) => !open)}>{t(locale, "recentProjects")} <UiIcon name="chevron" size={16} /></button>
+          {recentOpen && <div className="launch-projects__list">
+            {recent.map((project) => <div className="launch-projects__row" key={projectHistoryKey(project)}>
+              <button type="button" className="launch-projects__select" title={project.path} onClick={() => selectProject(project.path)}>{project.path}</button>
+              <button type="button" className="launch-projects__star" aria-pressed="false" data-project-key={projectHistoryKey(project)}
+                aria-label={`${t(locale, "addProjectFavorite")}: ${project.path}`} title={t(locale, "addProjectFavorite")}
+                onClick={(event) => void setFavorite(project, true, event.currentTarget)}><span className="ui-icon launch-projects__star-icon" aria-hidden="true" style={starStyle} /></button>
+            </div>)}
+          </div>}
+        </div>}
 
         {isDuoScoped && hostPickerOpen && (
           <section className="host-folder-picker" aria-label={ru ? "Выбор директории хоста" : "Choose host directory"}>

@@ -1,6 +1,6 @@
 {
   "name": "canvastty",
-  "version": "1.9.5-beta1",
+  "version": "2.0.0-beta",
   "private": true,
   "description": "A spatial desktop for local AI agents and real terminal sessions.",
   "desktopName": "CanvasTTY",

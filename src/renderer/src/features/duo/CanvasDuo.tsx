@@ -65,7 +65,6 @@ export default function CanvasDuo({
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [comments, setComments] = useState<Record<string, string>>({});
   const active = useRef(true);
-  const lastCursor = useRef(0);
   const panel = useRef<HTMLElement>(null);
   const lastState = useRef(EMPTY);
   const initializedFolders = useRef(Boolean(defaultSharedFolder));
@@ -87,7 +86,10 @@ export default function CanvasDuo({
       setControlled(reply.state.controlled);
       setManage(reply.state.role === "idle" ? true : reply.state.manage === true);
       if (reply.state.role !== "idle") setFullCanvas(reply.state.fullCanvas === true);
-      if (reply.state.sharedFolders) setSharedFolders(reply.state.sharedFolders.map(folder => folder.path));
+      // Never copy the host's shared folder paths into a guest's local host-setup list.
+      if (reply.state.role === "host" && reply.state.sharedFolders) {
+        setSharedFolders(reply.state.sharedFolders.map(folder => folder.path));
+      }
     } else if (reply.state.role === "host") {
       const removed = previous.selected.filter(id => !reply.state.selected.includes(id));
       const added = reply.state.selected.filter(id => !previous.selected.includes(id));
@@ -185,21 +187,6 @@ export default function CanvasDuo({
   const removeSharedFolder = (folderPath: string): void => {
     initializedFolders.current = true;
     setSharedFolders(current => current.filter(item => item !== folderPath));
-  };
-
-  const shareCursor = (event: React.PointerEvent<HTMLElement>, cardId: string): void => {
-    if (Date.now() - lastCursor.current < 400 || busy) return;
-    lastCursor.current = Date.now();
-    const r = event.currentTarget.getBoundingClientRect();
-    if (!r.width || !r.height) return;
-    void window.canvasTTY.duo.command({
-      action: "cursor",
-      cardId,
-      x: Math.max(0, Math.min(1, (event.clientX - r.left) / r.width)),
-      y: Math.max(0, Math.min(1, (event.clientY - r.top) / r.height)),
-      design: cursorDesign,
-      nickname: cursorNickname
-    }).catch(() => undefined);
   };
 
   const shared = workspace.reply?.snapshot;
@@ -605,13 +592,8 @@ export default function CanvasDuo({
                           {card.control ? (ru ? " · Ввод разрешён" : " · Input allowed") : ""}
                         </small>
                       </h3>
-                      <div className="duo-screen" onPointerMove={e => shareCursor(e, card.id)}>
+                      <div className="duo-screen">
                         <pre>{card.text}</pre>
-                        {snapshot.cursors.filter(c => c.cardId === card.id && c.author !== state.role).map(c => (
-                          <span key={c.author} className="duo-cursor" style={{ left: `${c.x * 100}%`, top: `${c.y * 100}%` }}>
-                            <DuoCursorMark design={c.design} author={c.author} nickname={c.nickname} locale={locale} />
-                          </span>
-                        ))}
                       </div>
                       {state.role === "guest" && card.control && (
                         <form

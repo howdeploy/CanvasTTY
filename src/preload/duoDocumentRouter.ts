@@ -1,4 +1,4 @@
-import { IPC, type AppSettings, type PixelSkinPackSummary } from '../shared/contracts';
+import { IPC, type AppSettings, type PixelSkinPackSummary, type WallpaperSummary } from '../shared/contracts';
 import type { DuoReply } from '../shared/canvasDuo';
 import { DUO_SETTINGS_KEYS, duoSettingsOps, type DuoDocument, type DuoDocumentOp } from '../shared/duoDocument';
 import { MAX_WALLPAPER_PACKAGE_BYTES } from '../shared/wallpaper';
@@ -9,6 +9,7 @@ import { DUO_RESOURCE_TRANSFER_LIMIT, DUO_READ_CHANNELS, DUO_WRITE_CHANNELS, DUO
 export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Promise<any>,emit:(channel:string,payload:any)=>void){
   let document:DuoDocument|null=null,localSettings:AppSettings|null=null,workspace='',sequence=0,demo=false;
   let matchingPacks: Promise<Set<string>> | undefined;
+  let hostWallpapers: Promise<Map<string, WallpaperSummary>> | undefined;
   let confirmed:DuoDocument|null=null;
   const pending:Array<{ops:DuoDocumentOp[]}> = [];
   const project=():DuoDocument|null=>{
@@ -36,14 +37,23 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
   const acceptNow=async(reply:DuoReply):Promise<DuoReply>=>{
     demo=Boolean(reply.state.demo);
     if(reply.state.role==='guest'&&reply.state.documentSync){
-      if(workspace!==reply.state.workspaceId){matchingPacks=undefined;workspace=reply.state.workspaceId??'';sequence=0;document=null;confirmed=null;pending.length=0;localSettings=await raw(IPC.settingsGet);}
+      const switchedWorkspace = workspace!==reply.state.workspaceId;
+      if(switchedWorkspace){matchingPacks=undefined;hostWallpapers=undefined;workspace=reply.state.workspaceId??'';sequence=0;document=null;confirmed=null;pending.length=0;localSettings=await raw(IPC.settingsGet);}
       if(reply.snapshot?.document&&(reply.snapshot.sequence??0)>=sequence){
-        sequence=reply.snapshot.sequence??0;const previous=document;confirmed=reply.snapshot.document;document=project();if(document)notify(document,previous);
+        sequence=reply.snapshot.sequence??0;const previous=document;confirmed=reply.snapshot.document;document=project();
+        if(document){
+          notify(document,previous);
+          if(switchedWorkspace || !previous){
+            emit(IPC.wallpapersChanged,{});
+            emit(IPC.pixelSkinsChanged,{});
+          }
+        }
       }
     }else if(workspace){
-      matchingPacks=undefined;workspace='';document=null;confirmed=null;pending.length=0;sequence=0;demo=false;
+      matchingPacks=undefined;hostWallpapers=undefined;workspace='';document=null;confirmed=null;pending.length=0;sequence=0;demo=false;
       const [settings,materials,browser]=await Promise.all([raw(IPC.settingsGet),raw(IPC.materialsSnapshot),raw(IPC.browserGetState)]);
       localSettings=settings;emit(IPC.settingsChanged,settings);emit(IPC.materialsChanged,materials);emit(IPC.browserState,{snapshot:browser});
+      emit(IPC.wallpapersChanged,{});emit(IPC.pixelSkinsChanged,{});
     }
     return reply;
   };
@@ -126,6 +136,29 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
     if(channel===IPC.materialsSnapshot)return document.materials;
     if(channel===IPC.browserGetState)return document.browser;
     if(channel===IPC.pluginsList)return document.plugins;
+    if (channel === IPC.wallpapersRead) {
+      const active = workspace;
+      const wallpaperId = String(args[0] ?? '');
+      const loadHostWallpapers = (): Promise<Map<string, WallpaperSummary>> =>
+        resource(IPC.wallpapersList, [])
+          .then((items: WallpaperSummary[]) => new Map((items ?? []).map(item => [String(item.id), item])))
+          .catch(() => new Map<string, WallpaperSummary>());
+      const cached = hostWallpapers;
+      hostWallpapers ??= loadHostWallpapers();
+      let map = await hostWallpapers;
+      if (active !== workspace) throw Error('Duo workspace changed.');
+      if (!map.has(wallpaperId) && cached) {
+        hostWallpapers = loadHostWallpapers();
+        map = await hostWallpapers;
+        if (active !== workspace) throw Error('Duo workspace changed.');
+      }
+      const hostSummary = map.get(wallpaperId);
+      if (hostSummary) {
+        const localBundled = await raw(IPC.authorThemesReadWallpaper, wallpaperId, hostSummary).catch(() => null);
+        if (active !== workspace) throw Error('Duo workspace changed.');
+        if (localBundled) return localBundled;
+      }
+    }
     if (channel === IPC.pixelSkinsReadAsset) {
       const active = workspace;
       matchingPacks ??= Promise.all([raw(IPC.pixelSkinsList), resource(IPC.pixelSkinsList, [])]).then(([local, host]) => {

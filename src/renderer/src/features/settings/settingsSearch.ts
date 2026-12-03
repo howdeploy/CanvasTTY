@@ -16,6 +16,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "general", label: "general" },
   { section: "general", rawLabel: { ru: "Пресеты сессий", en: "Session presets" } },
   { section: "general", label: "language" },
+  { section: "general", label: "systemWindowPosition", description: "systemWindowPositionDescription", keywords: ["монитор", "monitor", "dual", "left", "right", "center", "слева", "справа", "центр"] },
+  { section: "general", label: "confirmCloseWindow", description: "confirmCloseWindowDescription", keywords: ["close", "exit", "quit", "крестик", "закрыть", "выход", "подтверждение"] },
   { section: "general", label: "attentionNotifications", description: "attentionNotificationsDescription" },
   { section: "general", label: "terminalSessionRestore", description: "terminalSessionRestoreDescription" },
   { section: "general", label: "persistCanvasRegions" },
@@ -32,6 +34,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "appearance", subtab: "theme", label: "appSkin" },
 
   { section: "appearance", subtab: "terminals", label: "terminalEngine", description: "terminalEngineDescription" },
+  { section: "appearance", subtab: "terminals", label: "terminalPadding", description: "terminalPaddingDescription", keywords: ["padding", "margin", "отступ", "край", "пространство"] },
   { section: "appearance", subtab: "terminals", label: "terminalBordersAndThemes" },
   { section: "appearance", subtab: "terminals", label: "terminalSkinDetail" },
   { section: "appearance", subtab: "terminals", rawLabel: { ru: "Каталог фонов", en: "Background catalog" } },

@@ -127,7 +127,11 @@ if (process.env.CANVASTTY_USER_DATA_DIR) {
   if (!isAbsolute(process.env.CANVASTTY_USER_DATA_DIR)) throw new Error("CANVASTTY_USER_DATA_DIR must be absolute");
   app.setPath("userData", process.env.CANVASTTY_USER_DATA_DIR);
   delete process.env.CANVASTTY_USER_DATA_DIR;
+} else if (!app.isPackaged) {
+  // Keep unpackaged dev builds in a dedicated persistent profile separate from release CanvasTTY.
+  app.setPath("userData", join(app.getPath("appData"), "CanvasTTY-Dev"));
 }
+const skipSessionReopen = process.argv.includes("--no-reopen") || process.env.CANVASTTY_NO_REOPEN === "1";
 
 const diagnostics = new DiagnosticLog(join(app.getPath("userData"), "logs"));
 diagnostics.captureConsole();
@@ -726,7 +730,9 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // OpenCode's auto profile runs shell commands without asking only while base protection guards them.
   terminalManager.configureBaseProtection(() => settings.get().baseProtectionEnabled);
   const terminalSessionStore = new TerminalSessionStore(userDataPath);
-  terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode);
+  if (!skipSessionReopen) {
+    terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode);
+  }
   agentChatHistory = new AgentChatHistoryService(settings, providerClis, terminalManager, hermesHomeDirectory);
 
   // Plugin services see card events and control only the cards they start (EP-4).
@@ -870,7 +876,9 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   };
   await applyAgentControlSetting(settings.get().agentControlEnabled);
   // Restored orchestrators need their private control grant at PTY launch, just like new cards.
-  await terminalManager.restorePersistedSessions();
+  if (!skipSessionReopen) {
+    await terminalManager.restorePersistedSessions();
+  }
   limitsService = new LimitsService(providerClis, app.getVersion(), {
     ...(process.platform === "win32"
       ? { resolveCodexProxy: (url: string) => session.defaultSession.resolveProxy(url) }

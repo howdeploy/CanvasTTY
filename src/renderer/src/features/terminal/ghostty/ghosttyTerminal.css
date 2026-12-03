@@ -10,9 +10,8 @@
   background: transparent;
 }
 
-.terminal-card__surface.terminal-card__surface--pinned-input .ghostty-terminal {
-  height: calc(100% - var(--pinned-input-height, 1.2em));
-}
+/* Keep Ghostty's grid height stable when pinned input is shown: pinned input renders as a pure bottom overlay
+   so scrolling never shrinks the viewport or sends SIGWINCH to the PTY (matching standalone Ghostty). */
 
 .terminal-card__surface[data-suspended="true"] .ghostty-terminal__canvas {
   display: none;

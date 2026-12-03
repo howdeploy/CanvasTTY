@@ -41,10 +41,13 @@ const LIMIT = 2 * 1024 * 1024;
 // AES envelope base64 adds one third to the plaintext, plus transport framing.
 const MAX_RESPONSE_BYTES = 1_400_000;
 const OUTPUT_BUDGET_BYTES = 480_000;
-const DOCUMENT_PAGE_SIZE = 128_000;
+const DOCUMENT_PAGE_SIZE = 384_000;
 const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 const TTL = 60 * 60 * 1000;
 const PEER_LEASE_MS = 15_000;
+const MAX_RECONNECT_ATTEMPTS = 2;
+const RECONNECT_JOIN_TIMEOUT_MS = 8_000;
+const LAN_DISCONNECT_GRACE_MS = 10_000;
 export function duoLanAddress(host: string): boolean {
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) return false;
   const a = host.split(".").map(Number);
@@ -149,6 +152,7 @@ export class CanvasDuoService {
   private remoteParticipants: DuoParticipants | undefined;
   private latencyMs: number | undefined;
   private lastSuccessAt = 0;
+  private disconnectedSince = 0;
   private operation: Promise<unknown> = Promise.resolve();
   private receivedMutations: Promise<unknown> = Promise.resolve();
   private options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; availableProviders?:()=>AgentProviderId[]; onChanged?:(reply:DuoReply)=>void};
@@ -243,7 +247,19 @@ export class CanvasDuoService {
         this.publish({ ...reply, snapshot:this.updateSnapshot });
       } catch (error) {
         if (generation !== this.generation) return;
-        this.publish({ state:this.state(), error:error instanceof Error ? error.message : String(error) });
+        const message = error instanceof Error ? error.message : String(error);
+        if (this.guest && !this.demo) {
+          if (this.isHostGoneError(message)) {
+            await this.kickGuest(generation, "Хост завершил сессию Duo.");
+            return;
+          }
+          if (!this.disconnectedSince) this.disconnectedSince = Date.now();
+          if (this.expiresAt <= Date.now() || (this.guest.version !== 3 && Date.now() - this.disconnectedSince >= LAN_DISCONNECT_GRACE_MS)) {
+            await this.kickGuest(generation, "Хост вышел из сессии Duo.");
+            return;
+          }
+        }
+        this.publish({ state:this.state(), error: message });
         void this.reconnect(generation).catch(() => undefined);
       }
       if (generation === this.generation) {
@@ -255,13 +271,26 @@ export class CanvasDuoService {
     this.updatesTimer.unref();
   }
 
+  private isHostGoneError(message: string): boolean {
+    return /Host ended the Duo session|Duo invitation rejected or expired|This invitation is already in use/i.test(message);
+  }
+
+  private async kickGuest(generation: number, reason: string): Promise<void> {
+    if (generation !== this.generation || !this.guest || this.demo) return;
+    await this.stop(reason);
+  }
+
   /** Only re-establish transport. Never repeat a command with uncertain delivery. */
   private reconnect(generation:number):Promise<void> {
     if (this.reconnectPending) return this.reconnectPending;
     const invite = this.guest;
-    if (!invite || invite.version !== 3 || this.peerClient?.connected || Date.now() < this.reconnectAfter || this.expiresAt <= Date.now()) return Promise.resolve();
+    if (!invite || invite.version !== 3 || this.peerClient?.connected || Date.now() < this.reconnectAfter) return Promise.resolve();
+    if (this.expiresAt <= Date.now() || this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+      return this.kickGuest(generation, "Хост вышел из сессии Duo.");
+    }
     this.manage = false;
-    this.reconnectAfter = Date.now() + Math.min(15000, 1000 * 2 ** Math.min(this.reconnectAttempts++, 4));
+    const attempt = ++this.reconnectAttempts;
+    this.reconnectAfter = Date.now() + (attempt === 1 ? 1000 : 2500);
     const trace = this.diagnostics.begin('guest','p2p');
     trace.record('reconnect-start');
     const task = (async () => {
@@ -270,14 +299,41 @@ export class CanvasDuoService {
       if (generation !== this.generation) return;
       this.trace = trace;
       const abort = new AbortController(); this.connectAbort = abort;
-      const client = await DuoPeerTransport.join(invite, this.options.peerOptions, abort.signal, trace);
+      const client = await DuoPeerTransport.join(
+        invite,
+        this.options.peerOptions,
+        abort.signal,
+        trace,
+        RECONNECT_JOIN_TIMEOUT_MS,
+        byHost => this.handleGuestTransportClosed(generation, byHost)
+      );
       if (generation !== this.generation) { await client.stop(); return; }
       this.peerClient = client;
-      try { await this.remote({ action:'heartbeat' }); this.reconnectAttempts = 0; trace.record('reconnected'); }
+      try { await this.remote({ action:'heartbeat' }); this.reconnectAttempts = 0; this.disconnectedSince = 0; trace.record('reconnected'); }
       catch (error) { if(this.peerClient===client)this.peerClient = null; await client.stop(); throw error; }
-    })().catch(error => { trace.record('reconnect-failed',error); throw error; }).finally(() => { if (this.reconnectPending === task) this.reconnectPending = null; });
+    })().catch(async error => {
+      trace.record('reconnect-failed',error);
+      if (generation === this.generation && (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS || this.expiresAt <= Date.now())) {
+        await this.kickGuest(generation, "Хост вышел из сессии Duo.");
+        return;
+      }
+      throw error;
+    }).finally(() => { if (this.reconnectPending === task) this.reconnectPending = null; });
     this.reconnectPending = task;
     return task;
+  }
+
+  private handleGuestTransportClosed(generation: number, byHost: boolean): void {
+    if (generation !== this.generation || !this.guest || this.demo) return;
+    if (byHost) {
+      void this.kickGuest(generation, "Хост завершил сессию Duo.");
+      return;
+    }
+    if (!this.disconnectedSince) this.disconnectedSince = Date.now();
+    this.lastSuccessAt = 0;
+    this.manage = false;
+    this.publish({ state: this.state(), error: "Соединение с хостом потеряно…" });
+    void this.reconnect(generation).catch(() => undefined);
   }
 
   private hosting(): boolean { return Boolean(this.server || this.peerHost); }
@@ -524,7 +580,7 @@ export class CanvasDuoService {
       this.peerId = createHmac("sha256", this.participantSecret).update(invite.key).digest("hex");
       const generation = this.generation;
       try {
-        if(invite.version===3) { const abort=new AbortController();this.connectAbort=abort;const client=await DuoPeerTransport.join(invite,this.options.peerOptions,abort.signal,trace); if(generation!==this.generation){await client.stop();throw new Error("Duo connection cancelled.");} this.peerClient=client; }
+        if(invite.version===3) { const abort=new AbortController();this.connectAbort=abort;const client=await DuoPeerTransport.join(invite,this.options.peerOptions,abort.signal,trace,45000,byHost=>this.handleGuestTransportClosed(generation,byHost)); if(generation!==this.generation){await client.stop();throw new Error("Duo connection cancelled.");} this.peerClient=client; }
         if(generation!==this.generation)throw new Error("Duo connection cancelled.");
         trace.record('snapshot-start');
         const snapshot = await this.remote({ action: "snapshot" }); trace.record('connected'); this.expiresAt = snapshot.expiresAt;
@@ -567,7 +623,7 @@ export class CanvasDuoService {
         if (!isCurrent() || this.connectedPeer !== value.peer) throw Error('Duo session changed.');
         return this.perform(value, 'guest');
       };
-      const read = ['heartbeat', 'snapshot', 'updates', 'document-page', 'surface', 'file-can-open'].includes(value.action)
+      const read = ['heartbeat', 'snapshot', 'updates', 'document-page', 'surface', 'file-can-open', 'cursor'].includes(value.action)
         || (value.action === 'resource' && (DUO_READ_CHANNELS.has(value.channel ?? '')
           || ['protocol', 'chunk', 'chunk-abandon', 'browser-frame'].includes(value.channel ?? '')));
       // Slow capture/media/document reads must not hold keyboard input or the
@@ -610,7 +666,7 @@ export class CanvasDuoService {
     const chunk = value.action === 'resource' && (value.channel === 'chunk' || value.channel === 'chunk-abandon');
     const pointer = value.action === 'cursor' && value.cardId === 'canvas' && this.documentSync;
     const lane = upload ? 'upload' : chunk ? 'chunk' : pointer ? 'pointer' : value.action === 'heartbeat' || value.action === 'document-page' ? value.action : 'control';
-    const limit = lane === 'pointer' ? 12 : lane === 'upload' ? 16 : lane === 'heartbeat' ? 4 : (lane === 'document-page' || lane === 'chunk') ? 22 : 30;
+    const limit = lane === 'pointer' ? 20 : lane === 'upload' ? 16 : lane === 'heartbeat' ? 4 : (lane === 'document-page' || lane === 'chunk') ? 22 : 30;
     const requests = (this.requests.get(lane) ?? []).filter(at => now - at < 1000);
     if (this.seen.has(value.id) || this.seen.size >= 10_000 || requests.length >= limit) throw new Error("Repeated or excessive request.");
     this.seen.set(value.id, now);
@@ -619,9 +675,9 @@ export class CanvasDuoService {
   private remoteInFlight = 0;
   private remoteWaiters: Array<() => void> = [];
   private readonly bulkRequests = {
-    chunk: { tail: Promise.resolve<unknown>(undefined), lastAt: -Infinity, intervalMs: 55 },
-    upload: { tail: Promise.resolve<unknown>(undefined), lastAt: -Infinity, intervalMs: 85 },
-    "document-page": { tail: Promise.resolve<unknown>(undefined), lastAt: -Infinity, intervalMs: 55 }
+    chunk: { paceTail: Promise.resolve<unknown>(undefined), lastAt: -Infinity, intervalMs: 55, inFlight: 0, maxConcurrent: 3, waiters: [] as Array<() => void> },
+    upload: { paceTail: Promise.resolve<unknown>(undefined), lastAt: -Infinity, intervalMs: 85, inFlight: 0, maxConcurrent: 1, waiters: [] as Array<() => void> },
+    "document-page": { paceTail: Promise.resolve<unknown>(undefined), lastAt: -Infinity, intervalMs: 55, inFlight: 0, maxConcurrent: 2, waiters: [] as Array<() => void> }
   };
   /** Chromium throttles hidden-window timers; a renderer poll cannot own the peer lease. */
   private startHeartbeat(generation:number):void {
@@ -630,13 +686,17 @@ export class CanvasDuoService {
     this.heartbeatTimer=setInterval(()=>{
       if(pending||generation!==this.generation||!this.guest)return;
       pending=true;
-      void this.remote({action:'heartbeat'}).catch(()=>this.reconnect(generation)).catch(()=>undefined).finally(()=>{pending=false;});
+      void this.remote({action:'heartbeat'}).catch((error) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (this.isHostGoneError(message)) return this.kickGuest(generation, "Хост завершил сессию Duo.");
+        return this.reconnect(generation);
+      }).catch(()=>undefined).finally(()=>{pending=false;});
     },2000);
     this.heartbeatTimer.unref();
   }
   private async remote(command: RemoteAction): Promise<DuoSnapshot> {
     const generation = this.generation;
-    if (command.action === 'heartbeat') return this.remoteNow(command);
+    if (command.action === 'heartbeat' || command.action === 'cursor') return this.remoteNow(command);
     if (command.action === 'resource' && (command.channel === 'chunk' || command.channel === 'chunk-abandon')) return this.requestBulk('chunk', command, generation);
     if (command.action === 'resource' && command.channel === 'file-upload') {
       // A single paced bulk slot leaves the normal queue and keepalive free.
@@ -668,17 +728,28 @@ export class CanvasDuoService {
       else this.remoteInFlight--;
     }
   }
-  private requestBulk(lane: keyof typeof this.bulkRequests, command: RemoteAction, generation: number): Promise<DuoSnapshot> {
+  private async requestBulk(lane: keyof typeof this.bulkRequests, command: RemoteAction, generation: number): Promise<DuoSnapshot> {
     const queue = this.bulkRequests[lane];
-    const task = queue.tail.catch(() => undefined).then(async () => {
-      const wait = queue.lastAt + queue.intervalMs - performance.now();
-      if (wait > 0) await delay(wait);
+    if (queue.inFlight >= queue.maxConcurrent) {
+      await new Promise<void>(resolve => queue.waiters.push(resolve));
+    } else {
+      queue.inFlight++;
+    }
+    try {
+      const pace = queue.paceTail.catch(() => undefined).then(async () => {
+        const wait = queue.lastAt + queue.intervalMs - performance.now();
+        if (wait > 0) await delay(wait);
+        queue.lastAt = performance.now();
+      });
+      queue.paceTail = pace;
+      await pace;
       if (generation !== this.generation) throw Error('Duo session changed.');
-      queue.lastAt = performance.now();
-      return this.remoteNow(command);
-    });
-    queue.tail = task;
-    return task;
+      return await this.remoteNow(command);
+    } finally {
+      const next = queue.waiters.shift();
+      if (next) next();
+      else queue.inFlight--;
+    }
   }
 
   private async remoteNow(command: RemoteAction): Promise<DuoSnapshot> {
@@ -706,7 +777,7 @@ export class CanvasDuoService {
     }
     const result = openDuo(encrypted, key, "response") as { id: string; ok: boolean; error?: string; snapshot: DuoSnapshot };
     if (generation !== this.generation || result.id !== id) throw new Error("Duo session changed.");
-    authenticated = true; this.lastSuccessAt = Date.now();
+    authenticated = true; this.lastSuccessAt = Date.now(); this.disconnectedSince = 0; this.reconnectAttempts = 0;
     this.latencyMs = Math.max(1, Math.round(performance.now() - started));
     if (!result.ok) throw new Error(result.error ?? "Duo request failed.");
     if (!result.snapshot || !Array.isArray(result.snapshot.cards) || result.snapshot.cards.length > 128 || !Array.isArray(result.snapshot.comments) || !Array.isArray(result.snapshot.cursors)) throw new Error("Invalid Duo snapshot.");
@@ -974,7 +1045,7 @@ export class CanvasDuoService {
     return { cards, sequence, comments: [], cursors: [], expiresAt: this.expiresAt,
       ...(this.documentSync?{documentSync:true,documentVersion,...(updates?{incremental:true}:{}),...(documentVersion !== updates?.documentVersion ? {document} : {})}: {}) };
   }
-  async stop(): Promise<void> {
+  async stop(notice?: string): Promise<void> {
     this.trace?.record("stopped"); this.trace=undefined;
     this.receivedMutations = Promise.resolve();
     this.generation++; this.options.surface?.release(); this.options.document?.clear(); this.fullCanvas=false; this.documentSync=false;
@@ -987,7 +1058,7 @@ export class CanvasDuoService {
     const server = this.server; this.server = null;
     const host = this.peerHost; this.peerHost = null;
     const client = this.peerClient; this.peerClient = null;
-    this.key = null; this.guest = null; this.expiresAt = 0; this.workspaceId="";this.manage=false;this.lastSuccessAt=0; this.connectedPeer = "";
+    this.key = null; this.guest = null; this.expiresAt = 0; this.workspaceId="";this.manage=false;this.lastSuccessAt=0; this.disconnectedSince=0; this.connectedPeer = "";
     if (this.timer) clearTimeout(this.timer); this.timer = null;
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer); this.heartbeatTimer = null;
     if (this.updatesTimer) clearTimeout(this.updatesTimer); this.updatesTimer = null;
@@ -995,8 +1066,8 @@ export class CanvasDuoService {
     this.guestTerminalCreators.clear(); this.focus.clear(); this.profiles.clear();
     this.invites = []; this.selected.clear(); this.controlled.clear(); this.comments = []; this.cursors.clear(); this.seen.clear(); this.requests.clear(); this.documentPages.clear(); this.outputCursor = 0;
     for (const screen of this.screens.values()) screen.dispose(); this.screens.clear(); this.snapshotPending = null;
-    this.published='';this.publish({state:this.state()});
-    await Promise.all([host?.stop(),client?.stop()]);
+    this.published='';this.publish({state:this.state(), ...(notice ? { error: notice } : {})});
+    await Promise.all([host?.stop(true),client?.stop()]);
     if (server) { server.closeAllConnections(); await new Promise<void>(resolve => { server.close(() => resolve()); }); }
   }
 }

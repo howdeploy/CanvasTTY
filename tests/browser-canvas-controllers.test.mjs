@@ -319,3 +319,135 @@ test("BrowserCanvasPointerRouter forwards ordinary frozen clicks without stealin
   }, harness.owner), false);
   assert.equal(overrideDown.prevented(), false);
 });
+
+function snapshotHarness(t) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const { controller, contents, trace, setViewport } = gestureHarness();
+  t.after(() => controller.clear());
+  const viewport = { x: 0, y: 0, width: 800, height: 600, canvasScale: 0.5, cardOcclusion: "partial" };
+  setViewport(viewport);
+  const region = { viewport, visible: viewport, covered: [], displayScale: 2 };
+  const calls = { captures: 0, subscriptions: [], stops: 0, sizes: [], value: 1 };
+  const image = (width, height) => ({
+    isEmpty: () => false,
+    getSize: () => ({ width, height }),
+    resize: size => image(size.width, size.height),
+    toBitmap: () => Buffer.alloc(width * height * 4, calls.value),
+    toJPEG: () => {
+      calls.sizes.push([width, height]);
+      return Buffer.of(calls.value);
+    }
+  });
+  contents.capturePage = async () => {
+    calls.captures++;
+    return image(2400, 1800);
+  };
+  contents.beginFrameSubscription = (dirty, callback) => {
+    assert.equal(dirty, false);
+    calls.subscriptions.push(callback);
+  };
+  contents.endFrameSubscription = () => calls.stops++;
+  controller.setSnapshotRegion(region);
+  async function advance(ms) {
+    time += ms;
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { controller, contents, trace, region, calls, advance };
+}
+
+test("idle snapshots wake on paint, respect the physical card size and return to polling during motion", async t => {
+  const { controller, trace, region, calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  assert.deepEqual(calls.sizes[0], [1600, 1200], "canvas zoom is already included in the viewport");
+  const paint = calls.subscriptions[0];
+  calls.value++;
+  paint();
+  await advance(40);
+  assert.equal(trace.at(-1)[1].dataUrl, "data:image/jpeg;base64,Ag==", "handoff includes the initial paint");
+  const idleCount = calls.captures;
+  await advance(2000);
+  assert.equal(calls.captures, idleCount);
+  paint();
+  paint();
+  await advance(40);
+  assert.equal(calls.stops, 1);
+  await advance(400);
+  assert.ok(calls.captures > idleCount);
+  controller.setSnapshotRegion({ ...region, displayScale: 1 });
+  await advance(1);
+  assert.deepEqual(calls.sizes.at(-1), [800, 600]);
+});
+
+test("static mode and full cover release subscriptions and ignore late paints", async t => {
+  const { controller, calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  const stale = calls.subscriptions[0];
+  stale();
+  controller.setSnapshotFps(0);
+  stale();
+  await advance(2000);
+  assert.equal(calls.captures, 2);
+  assert.equal(calls.stops, 1);
+  controller.setSnapshotFps(30);
+  await advance(1);
+  controller.setSnapshotRegion(null);
+  await advance(2000);
+  assert.equal(calls.stops, 2);
+  assert.equal(calls.captures, 3);
+});
+
+test("a silent compositor falls back to periodic capture without repeatedly subscribing", async t => {
+  const { calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  await advance(1300);
+  calls.value++;
+  await advance(1200);
+  await advance(1200);
+  assert.equal(calls.stops, 1);
+  assert.equal(calls.subscriptions.length, 1);
+  assert.ok(calls.captures >= 4);
+});
+
+test("slow recurring paints share the idle budget but the first change after silence wakes promptly", async t => {
+  const { calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  const paint = calls.subscriptions[0];
+  paint();
+  await advance(40);
+  const before = calls.captures;
+  for (let i = 0; i < 12; i++) {
+    await advance(350);
+    paint();
+  }
+  assert.ok(calls.captures > before && calls.captures - before <= 5);
+  await advance(2000);
+  await advance(1100);
+  const idle = calls.captures;
+  paint();
+  await advance(40);
+  assert.equal(calls.captures, idle + 1);
+});
+
+test("identical compositor bursts back off until a changed snapshot restores the short idle delay", async t => {
+  const { calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  const paint = calls.subscriptions[0];
+  paint();
+  paint();
+  paint();
+  await advance(1);
+  await advance(400);
+  assert.equal(calls.subscriptions.length, 1);
+  calls.value++;
+  await advance(1200);
+  await advance(1200);
+  assert.equal(calls.subscriptions.length, 2);
+});

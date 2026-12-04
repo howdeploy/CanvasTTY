@@ -5,6 +5,7 @@ const SAMPLE_EDGE = 128;
 const BLOCK = 4;
 
 export interface SnapshotRegion {
+  displayScale: number;
   viewport: BrowserViewportClipBounds;
   visible: BrowserViewportClipBounds;
   covered: readonly BrowserViewportClipBounds[];

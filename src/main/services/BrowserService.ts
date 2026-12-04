@@ -1581,7 +1581,10 @@ export class BrowserService {
     this.previewingTabId = tab.id;
     this.setTabVisible(tab, false);
     this.syncPresenceOverlay(null);
-    if (partial) return { viewport: this.viewport, visible, covered };
+    if (partial) {
+      const displayScale = screen.getDisplayMatching(owner.getContentBounds()).scaleFactor;
+      return { viewport: this.viewport, visible, covered, displayScale };
+    }
   }
 
   private invalidateCanvasSequence(sync = true): void {

@@ -208,8 +208,14 @@ export function browserCanvasNativeWheelSinkLayout(
   };
 }
 
-export function encodeBrowserCanvasFreezeFrame(image: BrowserCanvasFreezeImage): string | null {
+export function encodeBrowserCanvasFreezeFrame(image: BrowserCanvasFreezeImage, target?: Size): string | null {
   let current = image;
+  if (target) {
+    const size = image.getSize();
+    if (size.width > target.width || size.height > target.height) {
+      current = image.resize({ ...target, quality: "good" });
+    }
+  }
   let bytes = current.toJPEG(70);
   for (let attempt = 0; bytes.byteLength > BROWSER_CANVAS_FREEZE_MAX_BYTES && attempt < 4; attempt += 1) {
     const size = current.getSize();

@@ -31,6 +31,19 @@ import {
   type BrowserWheelDecision
 } from "./BrowserCanvasWheel.ts";
 
+const SNAPSHOT_BURST_MS = 220;
+const SNAPSHOT_IDLE_MS = 350;
+const MAX_WATCH_RETRY_MS = 8000;
+const SUBSCRIPTION_START_TIMEOUT_MS = 1200;
+
+interface SnapshotWatch {
+  contents: WebContents;
+  pending?: "immediate" | "paced";
+  lastPaint?: number;
+  wake?: NodeJS.Immediate;
+  timeout?: NodeJS.Timeout;
+}
+
 export interface BrowserCanvasGestureTab {
   id: string;
   documentRevision: number;
@@ -80,6 +93,10 @@ export class BrowserCanvasGestureController {
   private snapshotCadence: SnapshotCadence | null = null;
   private snapshotFps: BrowserOverlapSnapshotFps;
   private lastSnapshotStart = -Infinity;
+  private watchAfter = -Infinity;
+  private watchRetryMs = SNAPSHOT_IDLE_MS;
+  private snapshotWatch?: SnapshotWatch;
+  private watchUnavailable = false;
   private freezeActive = false;
   private freezeTabId: string | null = null;
   private freezeEventGeneration = 0;
@@ -279,7 +296,8 @@ export class BrowserCanvasGestureController {
   }
 
   setSnapshotRegion(region: SnapshotRegion | null): void {
-    const changed = Boolean(this.snapshotRegion) !== Boolean(region);
+    const changed = Boolean(this.snapshotRegion) !== Boolean(region)
+      || this.snapshotRegion?.displayScale !== region?.displayScale;
     this.snapshotRegion = region;
     if (changed) {
       this.frameStore.cancelCapture();
@@ -288,6 +306,10 @@ export class BrowserCanvasGestureController {
   }
 
   private resetSnapshotCadence(): void {
+    this.stopWatching();
+    this.watchUnavailable = false;
+    this.watchAfter = -Infinity;
+    this.watchRetryMs = SNAPSHOT_IDLE_MS;
     clearTimeout(this.snapshotTimer);
     this.snapshotTimer = undefined;
     this.snapshotCadence = this.snapshotRegion && this.snapshotFps ? new SnapshotCadence(this.snapshotFps) : null;
@@ -296,17 +318,78 @@ export class BrowserCanvasGestureController {
   }
 
   mediaStarted(): void {
+    this.resumePolling();
+  }
+
+  private resumePolling(): void {
     if (!this.snapshotCadence) return;
+    this.stopWatching();
     this.snapshotCadence.probe();
     clearTimeout(this.snapshotTimer);
     this.snapshotTimer = undefined;
     this.scheduleSnapshot();
   }
 
+  private stopWatching(): void {
+    const watch = this.snapshotWatch;
+    if (!watch) return;
+    this.snapshotWatch = undefined;
+    clearTimeout(watch.timeout);
+    clearImmediate(watch.wake);
+    if (!watch.contents.isDestroyed()) watch.contents.endFrameSubscription();
+  }
+
+  private watchForChanges(contents: WebContents): void {
+    if (this.watchUnavailable || this.snapshotWatch) return;
+    const watch: SnapshotWatch = { contents };
+    this.snapshotWatch = watch;
+    const fallback = (): void => {
+      if (this.snapshotWatch !== watch) return;
+      this.watchUnavailable = true;
+      this.stopWatching();
+      this.scheduleSnapshot();
+    };
+    // Some hidden compositor surfaces accept a subscription but never supply a frame.
+    watch.timeout = setTimeout(fallback, SUBSCRIPTION_START_TIMEOUT_MS);
+    try {
+      contents.beginFrameSubscription(false, () => {
+        if (this.snapshotWatch !== watch || watch.wake) return;
+        clearTimeout(watch.timeout);
+        const now = performance.now();
+        const gap = now - (watch.lastPaint ?? -Infinity);
+        if (gap < SNAPSHOT_BURST_MS) {
+          // Electron owns the subscriber until this callback returns.
+          watch.wake = setImmediate(() => {
+            if (this.snapshotWatch !== watch) return;
+            // A canvas can repaint identical pixels continuously. Space out
+            // retries until an actual image change restores the normal idle delay.
+            this.watchRetryMs = Math.min(MAX_WATCH_RETRY_MS, this.watchRetryMs * 2);
+            this.watchAfter = performance.now() + this.watchRetryMs;
+            this.resumePolling();
+          });
+          return;
+        }
+        // Wake promptly after a pause, but keep slow recurring paints (e.g. a
+        // blinking caret) on the same adaptive budget as polled frames.
+        watch.pending = gap >= 1000 ? "immediate" : "paced";
+        // Verify the initial compositor frame without counting it as page motion.
+        watch.lastPaint = watch.lastPaint === undefined ? -Infinity : now;
+        this.scheduleSnapshot();
+      });
+    } catch {
+      clearTimeout(watch.timeout);
+      this.snapshotWatch = undefined;
+      this.watchUnavailable = true;
+    }
+  }
+
   private scheduleSnapshot(): void {
+    const watch = this.snapshotWatch;
+    if (watch && !watch.pending) return;
     if (!this.snapshotRegion || this.snapshotTimer || this.capturePromise || this.host.isDisposed()) return;
-    if (!this.snapshotCadence) return;
-    const delay = Math.max(0, this.snapshotCadence.intervalMs - (performance.now() - this.lastSnapshotStart));
+    if (!this.snapshotCadence || !this.snapshotFps) return;
+    const interval = watch?.pending === "immediate" ? 1000 / this.snapshotFps : this.snapshotCadence.intervalMs;
+    const delay = Math.max(0, interval - (performance.now() - this.lastSnapshotStart));
     this.snapshotTimer = setTimeout(() => {
       this.snapshotTimer = undefined;
       this.captureSnapshot(true);
@@ -385,8 +468,11 @@ export class BrowserCanvasGestureController {
     const identity = frameIdentity(tab, viewport);
     if (bounds.width !== identity.width || bounds.height !== identity.height
       || Math.abs(contents.getZoomFactor() - identity.canvasScale) > 0.001) return;
+    const watch = this.snapshotWatch;
+    if (watch) watch.pending = undefined;
     const token = this.frameStore.beginCapture(identity);
     const capture = (async (): Promise<void> => {
+      let committed = false;
       try {
         const image = await contents.capturePage({ x: 0, y: 0, width: bounds.width, height: bounds.height }, {
           stayHidden: !cadence,
@@ -401,14 +487,27 @@ export class BrowserCanvasGestureController {
           const sample = sampleSnapshot(image, this.snapshotRegion);
           if (sample) cadence.observe(sample, performance.now());
         }
-        const dataUrl = encodeBrowserCanvasFreezeFrame(image);
+        // The renderer reports the transformed card bounds. They already include
+        // canvas zoom, and BrowserViewport converts the owner zoom to screen DIPs.
+        const scale = this.snapshotRegion?.displayScale;
+        const dataUrl = encodeBrowserCanvasFreezeFrame(image, scale ? {
+          width: Math.ceil(current.width * scale),
+          height: Math.ceil(current.height * scale)
+        } : undefined);
         const previous = this.frameStore.frameFor(current);
-        if (dataUrl && this.frameStore.commitCapture(token, current, dataUrl) && previous !== dataUrl) {
+        if (!dataUrl || !this.frameStore.commitCapture(token, current, dataUrl)) return;
+        committed = true;
+        if (previous !== dataUrl) {
+          this.watchRetryMs = SNAPSHOT_IDLE_MS;
+          this.watchAfter = performance.now() + SNAPSHOT_IDLE_MS;
           this.sendFreezeFrame(tab.id);
+        } else if (cadence && performance.now() >= this.watchAfter) {
+          this.watchForChanges(contents);
         }
       } catch {
         // Hidden compositor surfaces can be unavailable between layout and capture.
       } finally {
+        if (!committed && watch && this.snapshotWatch === watch) this.stopWatching();
         this.frameStore.failCapture(token);
       }
     })();

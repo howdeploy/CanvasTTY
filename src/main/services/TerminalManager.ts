@@ -2943,7 +2943,8 @@ export function launchSearchPath(
 }
 
 export function terminalEnvironment(
-  source: Readonly<Record<string, string | undefined>> = process.env
+  source: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform
 ): Record<string, string> {
   const reserved = new Set<string>([
     ...Object.values(AGENT_BROWSER_ENV),
@@ -2967,7 +2968,15 @@ export function terminalEnvironment(
       && entry[0] !== "ELECTRON_RUN_AS_NODE"
     ))
   );
-  return connectedLaunchEnvironment({ ...environment, TERM: "xterm-256color", COLORTERM: "truecolor" });
+  if (
+    platform !== "win32"
+    && !environment.LANG?.trim()
+    && !environment.LC_ALL?.trim()
+    && !environment.LC_CTYPE?.trim()
+  ) {
+    environment.LANG = platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
+  }
+  return connectedLaunchEnvironment({ ...environment, TERM: "xterm-256color", COLORTERM: "truecolor" }, platform);
 }
 
 function defaultTitle(provider: ProviderId, cwd: string): string {

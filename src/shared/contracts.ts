@@ -1626,7 +1626,7 @@ export interface BrowserTabSnapshot {
 
 export type BrowserTabLifecycleState = "paused" | "sleeping";
 
-export type BrowserTabAction = "new" | "close" | "reopen" | "next" | "previous" | "back" | "forward";
+export type BrowserTabAction = "new" | "close" | "reopen" | "next" | "previous";
 
 export interface BrowserSnapshot {
   tabs: BrowserTabSnapshot[];

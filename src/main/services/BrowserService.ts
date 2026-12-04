@@ -648,11 +648,6 @@ export class BrowserService {
         const step = action === "next" ? 1 : -1;
         return this.selectTab(tabs[(index + step + tabs.length) % tabs.length].id);
       }
-      if (action === "back" || action === "forward") {
-        const active = current.tabs.find(tab => tab.id === current.activeTabId);
-        if (action === "back") return active?.canGoBack ? this.back(active.id) : current;
-        return active?.canGoForward ? this.forward(active.id) : current;
-      }
       if (action !== "close") throw Error("Invalid browser tab action.");
       const tabId = id ?? current.activeTabId;
       if (!tabId) return current;

@@ -43,11 +43,10 @@ test("tab shortcuts use physical keys and only the platform modifier", () => {
     assert.equal(browserTabShortcut({ ...tab, shift: true }, mac), "previous");
     assert.equal(browserTabShortcut({ ...tab, meta: true, control: false }, mac), null);
     assert.equal(browserTabShortcut({ ...tab, control: false }, mac), null);
-    const arrow = { ...input, code: "ArrowLeft", control: false, alt: !mac };
-    assert.equal(browserTabShortcut(arrow, mac), "back");
-    assert.equal(browserTabShortcut({ ...arrow, code: "ArrowRight" }, mac), "forward");
-    assert.equal(browserTabShortcut(arrow, !mac), null);
-    assert.equal(browserTabShortcut({ ...arrow, shift: true }, mac), null);
+    for (const code of ["ArrowLeft", "ArrowRight"]) {
+      const arrow = { ...input, code, control: false, alt: !mac };
+      assert.equal(browserTabShortcut(arrow, mac), null, "leave caret movement and canvas focus to their owners");
+    }
   }
 });
 
@@ -64,22 +63,6 @@ test("tab switching follows strip order, wraps both ways and tolerates empty and
   assert.equal((await browser.tabAction("previous")).activeTabId, null);
   const only = (await browser.newTab()).activeTabId;
   assert.equal((await browser.tabAction("next")).activeTabId, only);
-});
-
-test("history shortcuts follow the active page and stop at history boundaries", async t => {
-  const { browser } = await savedBrowser(t);
-  await browser.open();
-  const page = browser.tabs.get(saved.activeTabId).view.webContents;
-  const moves = [];
-  page.navigationHistory = {
-    canGoBack: () => moves.length === 0,
-    canGoForward: () => moves.length === 1,
-    goBack: () => moves.push("back"),
-    goForward: () => moves.push("forward")
-  };
-  for (const action of ["forward", "back", "back", "forward"]) await browser.tabAction(action);
-  assert.deepEqual(moves, ["back", "forward"]);
-  assert.equal(browser.getState().activeTabId, saved.activeTabId);
 });
 
 test("focused native pages consume repeats and forward one tab command per press", async t => {

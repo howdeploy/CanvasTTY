@@ -81,8 +81,16 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
   assert.ok(originalPage.scrollY > 0, "fixture starts at a nonzero scroll offset");
   const originalGeometry = surface()?.pageBounds;
   assert.ok(originalGeometry);
-  service.focus();
-  await until("the page owns key focus before overlap", () => page.isFocused());
+  const focusPage = (label: string) => until(label, () => {
+    // BrowserService only forwards focus while the test window owns keyboard input.
+    if (!owner.isFocused()) {
+      app.focus({ steal: true });
+      owner.focus();
+    }
+    service.focus();
+    return page.isFocused();
+  });
+  await focusPage("the page owns key focus before overlap");
 
   const pageCapture = page.capturePage;
   const captureTimes: number[] = [];
@@ -108,7 +116,7 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
   );
   const snapshotSource = (): Promise<string | null> => render(`(() => {
     const image = document.querySelector('[data-browser-page-presentation="snapshot"] img.browser-card__freeze-frame');
-    return image?.complete && image.naturalWidth > 0 ? image.currentSrc : null;
+    return image?.complete && image.naturalWidth > 0 && image.currentSrc === image.src ? image.currentSrc : null;
   })()`);
   try {
     // Resize an existing HUD slot to exercise the real observer and native clip
@@ -186,10 +194,7 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     await expectColor(BASE);
     await render("document.querySelector('.browser-card__downloads').click()");
     await until("closing downloads restores the page", () => surface()?.clip.getVisible());
-    await until("page focus is restored before overlap", () => {
-      service.focus();
-      return page.isFocused();
-    });
+    await focusPage("page focus is restored before overlap");
 
     const position = await render<{ x: number; y: number }>(`(() => {
       const card = document.querySelector('.browser-card');
@@ -231,10 +236,10 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     const motionTailMs = observations[4] - observations[2];
     assert.ok(motionTailMs < 1600, `successive major paints should resume a faster cadence, took ${Math.round(motionTailMs)} ms`);
 
-    const staticSource = await until("the last dynamic snapshot is decoded before switching to 0 FPS", snapshotSource);
     const staticSettings = await updateSettings({ browserOverlapSnapshotFps: 0 });
     assert.equal(staticSettings.browserOverlapSnapshotFps, 0);
     const staticCaptureStart = captureTimes.length;
+    const staticSource = await until("the retained 0 FPS snapshot is decoded", snapshotSource);
     for (const rgb of [...COLORS.slice(0, 3), BASE]) {
       await paintPage(rgb);
       await delay(600);

@@ -4,7 +4,8 @@ import { bindHudInputWindows } from "./browserHudInputWindows";
 import { hudContentForSlot } from "./CanvasHudPanel";
 
 const dialogOrigins = new WeakMap<HTMLElement, HTMLElement>();
-const preparingDialog = new WeakSet<HTMLElement>();
+let pendingDialogTransfers = 0;
+const dialogReturnSlots = new WeakSet<HTMLElement>();
 let pendingActionFocus: AbortController | null = null;
 
 export function takeHudDialogOrigin(slot: HTMLElement): HTMLElement | undefined {
@@ -14,7 +15,7 @@ export function takeHudDialogOrigin(slot: HTMLElement): HTMLElement | undefined 
 }
 
 export function isPreparingHudDialog(slot: HTMLElement): boolean {
-  return preparingDialog.has(slot);
+  return pendingDialogTransfers > 0 || dialogReturnSlots.has(slot);
 }
 
 function hudPanelForElement(element: HTMLElement) {
@@ -30,11 +31,26 @@ export function ownerHudSlot(element: HTMLElement): HTMLElement | null {
 /** Give a modal an owner-document return target even when its trigger lives in a native HUD view. */
 export async function openHudDialog(trigger: HTMLElement, open: () => void): Promise<void> {
   const slot = ownerHudSlot(trigger);
-  if (slot && await window.canvasTTY.browser.focusHudPanel(null).catch(() => false) && slot.isConnected) {
-    dialogOrigins.set(slot, trigger);
-    preparingDialog.add(slot);
-    slot.focus({ preventScroll: true });
-    preparingDialog.delete(slot);
+  if (slot) {
+    // Native focus can restore any previous owner slot before the IPC reply arrives.
+    pendingDialogTransfers++;
+    try {
+      if (await window.canvasTTY.browser.focusHudPanel(null).catch(() => false) && slot.isConnected) {
+        dialogOrigins.set(slot, trigger);
+        // The owner can also receive native focus after the reply, while this slot
+        // is still the return target. Allow entry again once focus moves into the dialog.
+        dialogReturnSlots.add(slot);
+        const release = () => dialogReturnSlots.delete(slot);
+        slot.addEventListener("blur", release, { once: true });
+        slot.focus({ preventScroll: true });
+        if (document.activeElement !== slot) {
+          slot.removeEventListener("blur", release);
+          release();
+        }
+      }
+    } finally {
+      pendingDialogTransfers--;
+    }
   }
   open();
 }

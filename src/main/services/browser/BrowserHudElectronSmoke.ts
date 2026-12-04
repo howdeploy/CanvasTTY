@@ -95,6 +95,11 @@ export async function runBrowserHudElectronSmoke(
   };
   const useTitlebarAction = async (trigger: string, dialog: string, ready = dialog): Promise<void> => {
     const view = await panel("titlebar");
+    await until("the titlebar viewport reflects the owner zoom", async () => {
+      const zoom = window.webContents.getZoomFactor();
+      const width = await view.webContents.executeJavaScript("window.innerWidth");
+      return view.webContents.getZoomFactor() === zoom && Math.abs(width * zoom - view.getBounds().width) <= 1;
+    });
     await until(`${trigger} is styled in the native titlebar`, () => view.webContents.executeJavaScript(`(() => {
       const button = document.querySelector(${JSON.stringify(trigger)});
       const actions = button?.closest(".titlebar__actions");
@@ -135,6 +140,12 @@ export async function runBrowserHudElectronSmoke(
   await step("titlebar actions with no browser surface", async () => {
     assert.equal(await render("Boolean(document.querySelector('.browser-card'))"), false);
     await useTitlebarAction(".usage-history-trigger", ".usage-history[role=dialog]", ".usage-history__close");
+    // Electron can restore the previous slot before the native focus request resolves.
+    await render(`window.addEventListener("focus", () => {
+      if (!document.querySelector(".duo-panel")) {
+        document.querySelector('[data-browser-hud-slot="titlebar"]').focus({ preventScroll: true });
+      }
+    }, { once: true })`);
     await useTitlebarAction(".duo-launch", ".duo-panel[role=dialog]");
   });
   await service.open(url);

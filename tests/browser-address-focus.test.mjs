@@ -12,7 +12,8 @@ async function fixture(t) {
   let pageFocus = 0;
   globalThis.requestAnimationFrame = (callback) => { frames.set(++nextFrame, callback); return nextFrame; };
   globalThis.cancelAnimationFrame = (id) => frames.delete(id);
-  globalThis.window = { canvasTTY: { window: { isMacOS: true }, browser: {
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, canvasTTY: { window: { isMacOS: true }, browser: {
+    onTabShortcut: () => () => {},
     setViewport() {}, setInputFocused() {}, onCanvasPointer: () => () => {},
     onCanvasFreezeFrame: () => () => {}, focus() { pageFocus++; }
   } } };

@@ -113,7 +113,8 @@ export class DuoDocumentService implements DuoDocumentPort {
       const reader=response.body?.getReader(),parts:Uint8Array[]=[];let size=0;
       if(reader)try{while(true){const p=await reader.read();if(p.done)break;size+=p.value.byteLength;if(size>MAX_RESULT)throw Error('Shared asset is too large.');parts.push(p.value);}}finally{await reader.cancel().catch(()=>undefined);}
       result={status:response.status,headers:Object.fromEntries(response.headers),body:Buffer.concat(parts).toString('base64')};
-    }else if(channel==='browser-frame'||channel==='browser-input'){
+    }else if(channel==='browser-frame'||channel==='browser-input'
+        ||channel===IPC.browserCloseTab||channel===IPC.browserTabAction){
       result=await this.browserResource(channel,args,authorized);
     }else{
       if(channel.startsWith('plugins:')){
@@ -150,6 +151,7 @@ export class DuoDocumentService implements DuoDocumentPort {
 
   clear(): void {
     this.chunks.clear();
+    void this.browserResource("browser-disconnect", [], () => true).catch(() => undefined);
     this.revokeControl();
     for (const id of this.fileRoots.keys()) void this.invoke(IPC.filesCloseRoot, [id]).catch(() => undefined);
     this.fileRoots.clear();

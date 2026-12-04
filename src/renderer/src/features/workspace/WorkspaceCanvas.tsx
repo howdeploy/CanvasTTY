@@ -738,7 +738,8 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     () => (popoverRect ? [...overlayRects, popoverRect] : overlayRects),
     [overlayRects, popoverRect]
   );
-  const nativeContentVisible = browserViewVisible && fullscreenSessionId === null && !homeEditing
+  const browserPreviewAllowed = browserViewVisible && fullscreenSessionId === null && !homeEditing;
+  const nativeContentVisible = browserPreviewAllowed
     && contextMenu === null && regionEditor === null && !commandPaletteOpen && radialLauncher === null;
   const wheelNavigation = useCanvasWheelNavigation({
     viewport,
@@ -1389,7 +1390,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               locale={settings.locale}
               camera={camera}
               visible={nativeContentVisible}
-              previewAllowed={browserViewVisible && fullscreenSessionId === null}
+              previewAllowed={browserPreviewAllowed}
               overlayObstacles={browserOverlayObstacles}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
               higherLayers={higherBrowserLayers}

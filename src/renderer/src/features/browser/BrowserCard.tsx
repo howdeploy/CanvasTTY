@@ -21,6 +21,7 @@ import { t } from "../../lib/i18n";
 import { shouldActivateCanvasFromClick } from "../workspace/focus";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
 import { browserCanvasWidgetId } from "../workspace/canvasWidgetFocus";
+import { clipBrowserAroundOverlays } from "./browserOverlayClip";
 
 interface BrowserCardProps {
   browser: BrowserSnapshot;
@@ -29,6 +30,8 @@ interface BrowserCardProps {
   /** The canvas camera: drags read its zoom when they move; rendering subscribes to what it needs. */
   camera: CameraStore;
   visible: boolean;
+  /** Workspace-relative HUD rectangles that the native Browser clip avoids so the exposed page stays live. */
+  overlayObstacles?: readonly SessionBounds[];
   stackIndex: number;
   uiScale: number;
   snapEnabled: boolean;
@@ -71,6 +74,7 @@ export function BrowserCard({
   locale,
   camera: cameraStore,
   visible,
+  overlayObstacles = [],
   stackIndex,
   uiScale,
   snapEnabled,
@@ -148,8 +152,8 @@ export function BrowserCard({
     setDialogPrompt(browser.pendingDialog?.defaultPrompt ?? "");
   }, [browser.pendingDialog?.defaultPrompt, browser.pendingDialog?.openedAt]);
 
-  const viewportState = useRef({ surface, zoom, showAgentPresence });
-  viewportState.current = { surface, zoom, showAgentPresence };
+  const viewportState = useRef({ surface, zoom, showAgentPresence, overlayObstacles });
+  viewportState.current = { surface, zoom, showAgentPresence, overlayObstacles };
 
   const reportViewport = useCallback((): void => {
     const element = viewport.current;
@@ -157,20 +161,27 @@ export function BrowserCard({
     const rect = element.getBoundingClientRect();
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
     const state = viewportState.current;
+    const baseClip = clipRect
+      ? { x: clipRect.left, y: clipRect.top, width: clipRect.width, height: clipRect.height }
+      : undefined;
+    const effectiveClip = baseClip && state.surface === "native" && state.overlayObstacles.length > 0
+      ? clipBrowserAroundOverlays(
+          { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
+          baseClip,
+          { x: baseClip.x, y: baseClip.y },
+          state.overlayObstacles
+        )
+      : baseClip;
+    const effectiveSurface: BrowserViewportSurface = state.surface === "native" && effectiveClip === null
+      ? "hidden"
+      : state.surface;
     window.canvasTTY.browser.setViewport({
       x: rect.left,
       y: rect.top,
       width: rect.width,
       height: rect.height,
-      surface: state.surface,
-      ...(clipRect ? {
-        clipBounds: {
-          x: clipRect.left,
-          y: clipRect.top,
-          width: clipRect.width,
-          height: clipRect.height
-        }
-      } : {}),
+      surface: effectiveSurface,
+      ...(effectiveClip ? { clipBounds: effectiveClip } : {}),
       canvasScale: state.zoom,
       showAgentPresence: state.showAgentPresence
     });
@@ -178,7 +189,7 @@ export function BrowserCard({
 
   useLayoutEffect(() => {
     reportViewport();
-  }, [camera.x, camera.y, position, reportViewport, showAgentPresence, size, surface, zoom]);
+  }, [camera.x, camera.y, overlayObstacles, position, reportViewport, showAgentPresence, size, surface, zoom]);
 
   useLayoutEffect(() => {
     const element = viewport.current;

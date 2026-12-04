@@ -82,11 +82,9 @@ import {
 } from "./canvasRegions";
 import {
   boundsEqual,
-  boundsOverlap,
   bringCanvasLayerToFront,
   canvasLayerIsOccluded,
   canvasLayerZIndex,
-  canvasScreenRect,
   keepLiveIds,
   pruneToLive,
   reconcileCanvasLayerOrder,
@@ -737,13 +735,10 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     viewport,
     settings.uiScale
   );
-  // A boolean derived from the camera: the workspace renders only when it flips.
-  const browserUnderOverlay = useCameraSelector(camera, (current) => {
-    if (renderedBrowserCanvas === null) return false;
-    const browserScreenRect = canvasScreenRect(renderedBrowserCanvas, current);
-    return overlayRects.some((rect) => boundsOverlap(browserScreenRect, rect))
-      || (popoverRect !== null && boundsOverlap(browserScreenRect, popoverRect));
-  });
+  const browserOverlayObstacles = useMemo(
+    () => (popoverRect ? [...overlayRects, popoverRect] : overlayRects),
+    [overlayRects, popoverRect]
+  );
   const nativeContentVisible = browserViewVisible && fullscreenSessionId === null && !homeEditing
     && contextMenu === null && regionEditor === null && !commandPaletteOpen && radialLauncher === null;
   const wheelNavigation = useCanvasWheelNavigation({
@@ -1394,7 +1389,8 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               bounds={withGroupNudge(browserLayerId, renderedBrowserCanvas)}
               locale={settings.locale}
               camera={camera}
-              visible={nativeContentVisible && !browserOccluded && !browserUnderOverlay}
+              visible={nativeContentVisible && !browserOccluded}
+              overlayObstacles={browserOverlayObstacles}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
               uiScale={settings.uiScale}
               snapEnabled={settings.snapToGrid}

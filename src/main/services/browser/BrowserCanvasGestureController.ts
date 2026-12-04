@@ -70,6 +70,7 @@ export class BrowserCanvasGestureController {
   private capturePromise: Promise<void> | null = null;
   private captureQueued = false;
   private captureAfterSequence = false;
+  private captureOnFreeze = false;
   private freezeActive = false;
   private freezeTabId: string | null = null;
   private freezeEventGeneration = 0;
@@ -220,7 +221,8 @@ export class BrowserCanvasGestureController {
       this.nativeSink = proposedSink && sinkTab?.canvasSinkViewport.preserve(proposedSink.viewport)
         ? proposedSink
         : null;
-      if (!this.host.hudOwnsPoint(point)) this.refreshFrame();
+      this.captureOnFreeze = this.host.hudOwnsPoint(point);
+      if (!this.captureOnFreeze) this.refreshFrame();
     }
     // Viewport reports already recheck collision as the card moves under a stationary pointer.
     if (transition.started || transition.pointerChanged) this.host.requestSurfaceSync();
@@ -236,6 +238,7 @@ export class BrowserCanvasGestureController {
     const wasFrozen = this.freezeActive;
     const nativeSinkTabId = this.nativeSink?.tabId ?? null;
     this.hudCollisionAnchor = null;
+    this.captureOnFreeze = false;
     this.ownerSequence.end();
     this.pageSequence.reset();
     this.nativeSink = null;
@@ -360,6 +363,11 @@ export class BrowserCanvasGestureController {
 
   private activateFreezeFrame(tabId: string): void {
     if (this.freezeActive && this.freezeTabId === tabId) return;
+    // A gesture that started on the HUD skipped its initial capture. Refresh before hiding the page.
+    if (this.captureOnFreeze) {
+      this.captureOnFreeze = false;
+      this.refreshFrame();
+    }
     this.freezeActive = true;
     this.freezeTabId = tabId;
     this.sendFreezeFrame(tabId, true, this.frameStore.frameFor(tabId));

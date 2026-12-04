@@ -177,11 +177,22 @@ test("BrowserCanvasGestureController owns freeze, sink, relay, and restoration o
   assert.equal(harness.controller.isFreezeActive, false);
 });
 
-test("wheel over the native HUD freezes the underlying page only when its anchor is exposed", () => {
-  let captures = 0;
+test("wheel over the native HUD refreshes the frozen page only when its anchor is exposed", async (t) => {
   const harness = gestureHarness();
-  harness.contents.capturePage = async () => { captures++; };
   const { controller, trace } = harness;
+  let captures = 0;
+  t.after(() => controller.endSequence(false));
+  let page = "cached";
+  const frameUrl = (value) => `data:image/jpeg;base64,${Buffer.from(value).toString("base64")}`;
+  harness.contents.capturePage = async () => {
+    captures++;
+    const bytes = Buffer.from(page);
+    return { toJPEG: () => bytes };
+  };
+  controller.refreshFrame();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(trace.at(-1)[1].dataUrl, frameUrl("cached"));
+  trace.length = 0;
   const hud = { x: 130, y: 160, width: 70, height: 60 };
   const browser = { x: 100, y: 100, width: 800, height: 600 };
   const owner = { width: 1_200, height: 900 };
@@ -190,20 +201,26 @@ test("wheel over the native HUD freezes the underlying page only when its anchor
   harness.setHudBounds(hud);
   controller.beginOwnerSequence(anchor);
   assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "normal");
-  assert.equal(captures, 0);
+  assert.equal(captures, 1, "the covered anchor needs no new frame");
   assert.equal(trace.some((entry) => Array.isArray(entry) && entry[0] === "freeze"), false);
   trace.length = 0;
 
+  page = "updated";
   harness.setHudBounds({ ...hud, x: 140 });
   assert.deepEqual(trace, [], "moving the panel without exposing the anchor keeps the page live");
+  assert.equal(captures, 1);
   harness.setHudBounds(null);
   assert.deepEqual(trace, ["surface:sync"], "panel removal rechecks the anchor before another wheel event");
   assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "frozen");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(trace.at(-1)[1].dataUrl, frameUrl("updated"), "replace the cached frame during the gesture");
+  assert.equal(trace.at(-1)[1].active, true);
 
   trace.length = 0;
   harness.setHudBounds(hud);
   assert.deepEqual(trace, []);
   assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "frozen");
+  assert.equal(captures, 2, "a latched freeze needs only one refresh");
   controller.endSequence(false);
   assert.equal(controller.surfaceDecision("tab-1", browser, owner).kind, "normal");
 });

@@ -291,6 +291,33 @@ function TerminalCardView({
   captureCanvasWheelRef.current = captureCanvasWheelOverWidgets;
   const dragState = useRef<DragState | null>(null);
   const resizeState = useRef<ResizeState | null>(null);
+  const remoteDrag = useDuoStore(duoWorkspace.subscribe, () => {
+    const view = duoWorkspace.get();
+    if (!view.connected) return undefined;
+    const myRole = view.reply?.state.role;
+    if (!myRole || myRole === "idle") return undefined;
+    const active = view.reply?.snapshot?.drags?.find((entry) => entry.cardId === session.id);
+    return active && active.author !== myRole ? active : undefined;
+  });
+  const remoteDragRef = useRef(remoteDrag);
+  remoteDragRef.current = remoteDrag;
+  const remoteDragMotion = useRef<{ x: number; y: number; tx: number; ty: number; frame: number; lastTime: number; active: boolean }>({
+    x: session.position.x,
+    y: session.position.y,
+    tx: session.position.x,
+    ty: session.position.y,
+    frame: 0,
+    lastTime: 0,
+    active: false
+  });
+  const duoDragStream = useRef<{
+    active: boolean;
+    inFlight: boolean;
+    lastSentAt: number;
+    lastSentPos: { x: number; y: number } | null;
+    latestPos: { x: number; y: number } | null;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({ active: false, inFlight: false, lastSentAt: 0, lastSentPos: null, latestPos: null, timer: null });
   const [position, setPosition] = useState(session.position);
   const [size, setSize] = useState(session.size);
   const [fullscreenSize, setFullscreenSize] = useState<Size | null>(null);
@@ -488,12 +515,82 @@ function TerminalCardView({
   };
 
   useEffect(() => {
-    if ((dragState.current || resizeState.current)) return;
+    if (dragState.current || resizeState.current || remoteDragRef.current) return;
     const bounds = { position: session.position, size: session.size };
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
   }, [session.position, session.size]);
+
+  useEffect(() => {
+    const motion = remoteDragMotion.current;
+    if (!remoteDrag || dragState.current || resizeState.current) {
+      if (motion.frame) {
+        cancelAnimationFrame(motion.frame);
+        motion.frame = 0;
+      }
+      if (motion.active) {
+        motion.active = false;
+        const settled = { x: motion.tx, y: motion.ty };
+        liveBounds.current = { position: settled, size: liveBounds.current.size };
+        setPosition(settled);
+      }
+      return;
+    }
+    if (!motion.active) {
+      motion.x = liveBounds.current.position.x;
+      motion.y = liveBounds.current.position.y;
+      motion.active = true;
+      motion.lastTime = performance.now();
+    }
+    motion.tx = remoteDrag.x;
+    motion.ty = remoteDrag.y;
+    if (Math.hypot(motion.tx - motion.x, motion.ty - motion.y) > 1600) {
+      motion.x = motion.tx;
+      motion.y = motion.ty;
+    }
+    const tick = (now: number): void => {
+      motion.frame = 0;
+      if (!motion.active) return;
+      const dt = Math.min(64, Math.max(1, now - motion.lastTime));
+      motion.lastTime = now;
+      const alpha = 1 - Math.exp(-dt / 60);
+      const dx = motion.tx - motion.x;
+      const dy = motion.ty - motion.y;
+      if (Math.hypot(dx, dy) < 0.35) {
+        motion.x = motion.tx;
+        motion.y = motion.ty;
+      } else {
+        motion.x += dx * alpha;
+        motion.y += dy * alpha;
+        motion.frame = requestAnimationFrame(tick);
+      }
+      const el = card.current;
+      if (el && !fullscreen) {
+        el.style.transform = `translate3d(${motion.x}px, ${motion.y}px, 0)`;
+      }
+    };
+    if (!motion.frame) {
+      motion.lastTime = performance.now();
+      motion.frame = requestAnimationFrame(tick);
+    }
+  }, [remoteDrag, fullscreen]);
+
+  useEffect(() => {
+    return () => {
+      const motion = remoteDragMotion.current;
+      if (motion.frame) cancelAnimationFrame(motion.frame);
+      const stream = duoDragStream.current;
+      if (stream.timer) clearTimeout(stream.timer);
+      if (stream.active) {
+        stream.active = false;
+        const view = duoWorkspace.get();
+        if (view.connected && view.reply?.state.role && view.reply.state.role !== "idle") {
+          void duoWorkspace.command({ action: "drag", cardId: session.id, active: false }).catch(() => undefined);
+        }
+      }
+    };
+  }, [session.id]);
 
   useEffect(() => {
     const host = terminalHost.current;
@@ -1501,8 +1598,52 @@ function TerminalCardView({
     input.select();
   }, []);
 
+  const flushDuoDrag = (): void => {
+    const stream = duoDragStream.current;
+    if (!stream.active || stream.inFlight || stream.timer || !stream.latestPos) return;
+    const wait = 65 - (performance.now() - stream.lastSentAt);
+    if (wait > 0) {
+      stream.timer = setTimeout(() => {
+        stream.timer = null;
+        flushDuoDrag();
+      }, wait);
+      return;
+    }
+    const point = stream.latestPos;
+    stream.latestPos = null;
+    if (stream.lastSentPos && Math.hypot(point.x - stream.lastSentPos.x, point.y - stream.lastSentPos.y) < 1) return;
+    const view = duoWorkspace.get();
+    if (!view.connected || !view.reply?.state.role || view.reply.state.role === "idle") return;
+    stream.inFlight = true;
+    stream.lastSentAt = performance.now();
+    stream.lastSentPos = point;
+    void duoWorkspace.command({ action: "drag", cardId: session.id, active: true, x: point.x, y: point.y })
+      .catch(() => undefined)
+      .finally(() => {
+        stream.inFlight = false;
+        flushDuoDrag();
+      });
+  };
+
+  const stopDuoDragStream = (): void => {
+    const stream = duoDragStream.current;
+    if (stream.timer) {
+      clearTimeout(stream.timer);
+      stream.timer = null;
+    }
+    stream.latestPos = null;
+    stream.lastSentPos = null;
+    if (!stream.active) return;
+    stream.active = false;
+    const view = duoWorkspace.get();
+    if (view.connected && view.reply?.state.role && view.reply.state.role !== "idle") {
+      void duoWorkspace.command({ action: "drag", cardId: session.id, active: false }).catch(() => undefined);
+    }
+  };
+
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if ((event.target as HTMLElement).closest("button, input")) return;
+    if (remoteDragRef.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     dragState.current = {
       pointerId: event.pointerId,
@@ -1510,6 +1651,15 @@ function TerminalCardView({
       startBounds: liveBounds.current,
       snapTargets: snapEnabled ? getSnapTargets() : []
     };
+    const view = duoWorkspace.get();
+    if (view.connected && view.reply?.state.role && view.reply.state.role !== "idle") {
+      const stream = duoDragStream.current;
+      stream.active = true;
+      stream.lastSentAt = 0;
+      stream.lastSentPos = null;
+      stream.latestPos = liveBounds.current.position;
+      flushDuoDrag();
+    }
   };
 
   const drag = (event: React.PointerEvent<HTMLElement>, final = false): void => {
@@ -1525,6 +1675,10 @@ function TerminalCardView({
       ? snapMove(rawPosition, state.startBounds.size, state.snapTargets)
       : rawPosition;
     applyLiveBounds({ position: nextPosition, size: state.startBounds.size });
+    if (!final && duoDragStream.current.active) {
+      duoDragStream.current.latestPos = nextPosition;
+      flushDuoDrag();
+    }
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
@@ -1535,6 +1689,7 @@ function TerminalCardView({
     }
     drag(event, true);
     dragState.current = null;
+    stopDuoDragStream();
     onBoundsChange(session.id, liveBounds.current);
   };
 
@@ -1545,6 +1700,7 @@ function TerminalCardView({
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
     if (!dragState.current || (event && dragState.current.pointerId !== event.pointerId)) return;
     dragState.current = null;
+    stopDuoDragStream();
     applyLiveBounds({ position: session.position, size: session.size });
   };
 
@@ -1555,6 +1711,7 @@ function TerminalCardView({
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
+    if (remoteDragRef.current) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -1766,7 +1923,8 @@ function TerminalCardView({
   return (
     <article
       ref={card}
-      className={`terminal-card terminal-card--${session.provider} ${summaryMode ? "terminal-card--summary" : ""} ${selected || groupSelected ? "terminal-card--selected" : ""} ${session.status === "needs_approval" || session.status === "failed" ? "terminal-card--attention" : ""} ${fullscreen ? "terminal-card--fullscreen" : ""}`}
+      className={`terminal-card terminal-card--${session.provider} ${summaryMode ? "terminal-card--summary" : ""} ${selected || groupSelected ? "terminal-card--selected" : ""} ${session.status === "needs_approval" || session.status === "failed" ? "terminal-card--attention" : ""} ${fullscreen ? "terminal-card--fullscreen" : ""} ${remoteDrag ? "terminal-card--duo-remote-drag" : ""}`}
+      data-duo-drag-design={remoteDrag ? (remoteDrag.design ?? (remoteDrag.author === "host" ? "blob" : "circle")) : undefined}
       data-interactive="true"
       data-canvas-layer-id={`terminal:${session.id}`}
       data-canvas-widget-id={terminalCanvasWidgetId(session.id)}
@@ -1836,8 +1994,8 @@ function TerminalCardView({
           : Math.max(0, size.height - 54);
         const maxSummaryScale = Math.min(
           2.5,
-          Math.max(0.55, (summaryBoxWidth - 36) / 260),
-          Math.max(0.55, (summaryBoxHeight - 28) / 116)
+          Math.max(0.55, (summaryBoxWidth - 44) / 310),
+          Math.max(0.55, (summaryBoxHeight - 32) / 136)
         );
         const clampedSummaryScale = `min(var(--terminal-summary-scale, 1), ${maxSummaryScale.toFixed(3)})`;
         return {
@@ -1846,7 +2004,7 @@ function TerminalCardView({
           zIndex: stackIndex,
           transform: `translate(${position.x}px, ${position.y}px)`,
           "--summary-scale": clampedSummaryScale,
-          "--summary-content-width": `max(0px, calc(${Math.max(0, summaryBoxWidth - 36)}px / ${clampedSummaryScale}))`,
+          "--summary-content-width": `max(0px, calc(${Math.max(0, summaryBoxWidth - 44)}px / ${clampedSummaryScale}))`,
           "--terminal-background": terminalBackground,
           "--terminal-text-backdrop-strength": backgroundReadabilityStrength / 100,
           "--terminal-foreground": terminalForeground,
@@ -1857,6 +2015,16 @@ function TerminalCardView({
         } as React.CSSProperties;
       })()}
     >
+      {remoteDrag && !fullscreen && (
+        <div className="terminal-card__duo-drag-badge" aria-live="polite">
+          <span className="terminal-card__duo-drag-dot" aria-hidden="true" />
+          <span>
+            {(remoteDrag.nickname || (remoteDrag.author === "host" ? (locale === "ru" ? "Хост" : "Host") : (locale === "ru" ? "Гость" : "Guest")))}
+            {" "}
+            {locale === "ru" ? "двигает…" : "moving…"}
+          </span>
+        </div>
+      )}
       {fullscreen && !pixelSkinTheme && (
         <button
           className="terminal-card__exit-fullscreen"
@@ -2128,8 +2296,8 @@ function TerminalCardView({
           <ProviderIcon provider={session.provider} size="large" />
           <div className="terminal-card__summary-copy">
             <strong>{visibleTitle}</strong>
-            {summaryMode && <DuoTerminalParticipants sessionId={session.id} locale={locale} />}
-            <span>{sessionStatusLabel(locale, session.status, session.provider)}</span>
+            {summaryMode && <DuoTerminalParticipants sessionId={session.id} locale={locale} inSummary />}
+            <span className="terminal-card__summary-status">{sessionStatusLabel(locale, session.status, session.provider)}</span>
           </div>
         </div>
       </button>
@@ -2164,7 +2332,7 @@ function isCardControl(target: EventTarget): boolean {
 }
 
 
-function DuoTerminalParticipants({ sessionId, locale }: { sessionId: string; locale: string }) {
+function DuoTerminalParticipants({ sessionId, locale, inSummary = false }: { sessionId: string; locale: string; inSummary?: boolean }) {
   const viewer = useDuoStore(duoWorkspace.subscribe, () => duoWorkspace.get().reply?.state.role);
   const participant = useDuoStore(duoWorkspace.subscribe, () => {
     const view = duoWorkspace.get();
@@ -2176,13 +2344,15 @@ function DuoTerminalParticipants({ sessionId, locale }: { sessionId: string; loc
     const names = view.connected && view.reply?.snapshot?.cards.find(card => card.id === sessionId)?.focusedBy;
     return names ? names.map(name => name === "host" ? (locale === "ru" ? "Хост" : "Host") : name === "guest" ? (locale === "ru" ? "Гость" : "Guest") : name).join(", ") : "";
   });
+  if (!participant && !focusedBy) return null;
   const ru = locale === "ru";
   const ownerLabel = participant === viewer ? (ru ? "Мой терминал" : "My terminal")
     : participant === "previous-guest" ? (ru ? "Терминал предыдущего гостя" : "Previous guest’s terminal")
     : participant === "guest" ? (ru ? "Терминал гостя" : "Guest terminal") : (ru ? "Терминал хоста" : "Host terminal");
-  return <>
+  const badges = <>
     {participant && <span className="terminal-card__role duo-terminal-owner" data-duo-participant={participant}
-      title={ru ? "Кто создал терминал" : "Terminal creator"}>{ownerLabel}</span>}
-    {focusedBy && <span className="terminal-card__role">{focusedBy}</span>}
+      title={ru ? "Кто создал терминал" : "Terminal creator"}><span className="duo-terminal-owner__label">{ownerLabel}</span></span>}
+    {focusedBy && <span className="terminal-card__role duo-terminal-focus" title={focusedBy}>{focusedBy}</span>}
   </>;
+  return inSummary ? <div className="terminal-card__summary-badges">{badges}</div> : badges;
 }

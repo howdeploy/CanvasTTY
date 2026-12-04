@@ -112,7 +112,15 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
       }
     }
     if(!document)return raw(channel,...args);
-    if(channel===IPC.authorThemesApply)throw new Error("Only the host can apply a theme in a shared Canvas.");
+    if(channel===IPC.authorThemesApply){
+      const active=workspace;
+      await resource(IPC.authorThemesApply,args);
+      if(workspace!==active)throw Error('Duo workspace changed.');
+      hostWallpapers=null;
+      await command({action:'snapshot'});
+      if(workspace!==active)throw Error('Duo workspace changed.');
+      return {...localSettings,...document?.settings};
+    }
     if(channel===IPC.settingsGet)return {...localSettings,...document.settings};
     if(channel===IPC.settingsUpdate){
       const active=workspace,patch=args[0] as Partial<AppSettings>,base=document.settings;

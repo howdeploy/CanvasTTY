@@ -38,6 +38,7 @@ export interface DuoCard {
 }
 export interface DuoComment { id: string; cardId: string; author: string; text: string; at: number }
 export interface DuoCursor { cardId: string; x: number; y: number; at: number; author: string; design?: DuoCursorDesign; nickname?: string }
+export interface DuoDrag { cardId: string; author: "host" | "guest"; x: number; y: number; at: number; design?: DuoCursorDesign; nickname?: string }
 export interface DuoSnapshot {
   /** Partial acknowledgements never replace the visible workspace. */
   partial?: boolean;
@@ -53,6 +54,8 @@ export interface DuoSnapshot {
   participants?: DuoParticipants;
   latencyMs?: number;
   demo?: boolean;
+  dragUpdate?: boolean;
+  drags?: DuoDrag[];
   cursorUpdate?: boolean; surface?: DuoSurfaceFrame; fullCanvas?: boolean; sequence?: number; cards: DuoCard[]; comments: DuoComment[]; cursors: DuoCursor[]; expiresAt: number; workspaceId?: string; manage?: boolean; createdId?: string }
 export interface DuoState {
   role: "idle" | "host" | "guest";
@@ -99,6 +102,7 @@ export type DuoCommand =
   | { action: "rename"; cardId: string; text: string }
   | { action: "close"; cardId: string }
   | { action: "resize"; cardId: string; cols: number; rows: number }
+  | { action: "drag"; cardId: string; active: boolean; x?: number; y?: number; design?: DuoCursorDesign; nickname?: string }
   | { action: "cursor"; cardId: string; x: number; y: number; design?: DuoCursorDesign; nickname?: string };
 export interface DuoReply { state: DuoState; snapshot?: DuoSnapshot; invitation?: string; error?: string }
 
@@ -117,6 +121,7 @@ export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSna
       ? previous.cards.map(card => ({ ...card, control: next.manage === true }))
       : previous.cards;
     return { ...previous, cards, cursors: next.cursorUpdate ? next.cursors : previous.cursors,
+      drags: next.dragUpdate ? (next.drags ?? []) : (next.drags !== undefined ? next.drags : previous.drags),
       manage: next.manage, expiresAt: next.expiresAt,
       ...(next.sharedFolders !== undefined ? { sharedFolders: next.sharedFolders } : {}),
       ...(next.availableProviders !== undefined ? { availableProviders: next.availableProviders } : {}),
@@ -140,6 +145,7 @@ export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSna
     return { ...card, ...(output ? { output } : {}) };
   });
   return { ...next, cards, document: next.document ?? previous.document, documentVersion: next.documentVersion ?? previous.documentVersion,
+    drags: next.drags ?? previous.drags,
     sharedFolders: next.sharedFolders ?? previous.sharedFolders,
     availableProviders: next.availableProviders ?? previous.availableProviders,
     participants: next.participants ?? previous.participants,

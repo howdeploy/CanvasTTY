@@ -345,12 +345,31 @@ function createWindow(): BrowserWindow {
   // Both handlers are registered before the first load: a close landing inside
   // that load has to be visible to the load's own failure handling, and the dead
   // window must not stay in `mainWindow` until the load settles.
+  let hidingAfterFullScreen = false;
   window.on("close", (event) => {
     // macOS keeps the application and its PTYs alive after the red close button.
     // Keep their parser/renderer too: destroying it stalls output at backpressure
     // and rebuilds every terminal and skin when the Dock reopens the window.
     if (process.platform === "darwin" && !shutdownRunning && !shutdownComplete) {
       event.preventDefault();
+      // Hiding a BrowserWindow while macOS native fullscreen is active leaves
+      // the user stranded on an empty black fullscreen Space. Exit fullscreen first.
+      if (window.isFullScreen()) {
+        if (!hidingAfterFullScreen) {
+          hidingAfterFullScreen = true;
+          window.once("leave-full-screen", () => {
+            hidingAfterFullScreen = false;
+            if (!window.isDestroyed() && !shutdownRunning && !shutdownComplete) {
+              window.hide();
+            }
+          });
+          window.setFullScreen(false);
+        }
+        return;
+      }
+      if (window.isSimpleFullScreen()) {
+        window.setSimpleFullScreen(false);
+      }
       window.hide();
       return;
     }

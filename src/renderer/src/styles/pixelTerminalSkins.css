@@ -184,20 +184,56 @@
   touch-action: none;
 }
 .terminal-card[data-pixel-skin="true"] .terminal-card__skin-drag--top {
-  inset: 0 0 auto;
-  height: var(--pixel-skin-top-inset);
+  inset: var(--pixel-frame-top, 0px) var(--pixel-frame-right, 0px) auto var(--pixel-frame-left, 0px);
+  height: max(0px, calc(var(--pixel-skin-top-inset) - var(--pixel-frame-top, 0px)));
 }
 .terminal-card[data-pixel-skin="true"] .terminal-card__skin-drag--right {
-  inset: var(--pixel-skin-top-inset) 0 var(--pixel-skin-bottom-inset) auto;
-  width: var(--pixel-skin-right-inset);
+  inset: var(--pixel-skin-top-inset) var(--pixel-frame-right, 0px) var(--pixel-skin-bottom-inset) auto;
+  width: max(0px, calc(var(--pixel-skin-right-inset) - var(--pixel-frame-right, 0px)));
 }
 .terminal-card[data-pixel-skin="true"] .terminal-card__skin-drag--bottom {
-  inset: auto 0 0;
-  height: var(--pixel-skin-bottom-inset);
+  inset: auto var(--pixel-frame-right, 0px) var(--pixel-frame-bottom, 0px) var(--pixel-frame-left, 0px);
+  height: max(0px, calc(var(--pixel-skin-bottom-inset) - var(--pixel-frame-bottom, 0px)));
 }
 .terminal-card[data-pixel-skin="true"] .terminal-card__skin-drag--left {
-  inset: var(--pixel-skin-top-inset) auto var(--pixel-skin-bottom-inset) 0;
-  width: var(--pixel-skin-left-inset);
+  inset: var(--pixel-skin-top-inset) auto var(--pixel-skin-bottom-inset) var(--pixel-frame-left, 0px);
+  width: max(0px, calc(var(--pixel-skin-left-inset) - var(--pixel-frame-left, 0px)));
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--n {
+  top: var(--pixel-frame-top, 0px);
+  left: calc(var(--pixel-frame-left, 0px) + 10px);
+  right: calc(var(--pixel-frame-right, 0px) + 10px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--e {
+  top: calc(var(--pixel-frame-top, 0px) + 10px);
+  right: var(--pixel-frame-right, 0px);
+  bottom: calc(var(--pixel-frame-bottom, 0px) + 10px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--s {
+  right: calc(var(--pixel-frame-right, 0px) + 10px);
+  bottom: var(--pixel-frame-bottom, 0px);
+  left: calc(var(--pixel-frame-left, 0px) + 10px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--w {
+  top: calc(var(--pixel-frame-top, 0px) + 10px);
+  bottom: calc(var(--pixel-frame-bottom, 0px) + 10px);
+  left: var(--pixel-frame-left, 0px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--ne {
+  top: var(--pixel-frame-top, 0px);
+  right: var(--pixel-frame-right, 0px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--se {
+  right: var(--pixel-frame-right, 0px);
+  bottom: var(--pixel-frame-bottom, 0px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--sw {
+  bottom: var(--pixel-frame-bottom, 0px);
+  left: var(--pixel-frame-left, 0px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__resize-handle--nw {
+  top: var(--pixel-frame-top, 0px);
+  left: var(--pixel-frame-left, 0px);
 }
 .terminal-card--summary[data-pixel-skin="true"] .terminal-card__header {
   display: none;

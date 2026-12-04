@@ -709,10 +709,12 @@ button { border: 0; }
 .terminal-card__summary { position: absolute; inset: var(--card-header-height) 0 0; width: 100%; height: calc(100% - var(--card-header-height)); display: none; align-items: center; justify-content: center; overflow: hidden; padding: 0; color: white; background: var(--terminal-background, #202430); cursor: zoom-in; text-align: left; }
 .terminal-card__summary[data-focus-activation="off"] { cursor: pointer; }
 .terminal-card__summary:hover { background: #242936; }
-.terminal-card__summary-content { width: var(--summary-content-width); max-width: var(--summary-content-width); display: flex; align-items: center; justify-content: center; gap: 22px; transform: scale(var(--summary-scale, 1)); transform-origin: center; }
-.terminal-card__summary-copy { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
-.terminal-card__summary strong { overflow: hidden; font-size: 36px; font-weight: 850; line-height: 1.05; letter-spacing: -.025em; text-overflow: ellipsis; white-space: nowrap; }
-.terminal-card__summary span { overflow: hidden; color: rgba(255,255,255,.58); font-size: 21px; font-weight: 750; line-height: 1; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-card__summary-content { width: var(--summary-content-width); max-width: var(--summary-content-width); display: flex; align-items: center; justify-content: center; gap: 18px; padding-inline: 4px; box-sizing: border-box; transform: scale(var(--summary-scale, 1)); transform-origin: center; }
+.terminal-card__summary-content > .provider-icon { flex: none; }
+.terminal-card__summary-copy { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 76px); display: flex; flex-direction: column; gap: 6px; }
+.terminal-card__summary strong { overflow: hidden; font-size: 32px; font-weight: 850; line-height: 1.08; letter-spacing: -.025em; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-card__summary-status { overflow: hidden; color: rgba(255,255,255,.58); font-size: 19px; font-weight: 750; line-height: 1.1; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-card__summary-badges { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
 .terminal-card--summary .terminal-card__surface { visibility: hidden; }
 .terminal-card--summary .terminal-card__summary { display: flex; }
 /* Fullscreen mode: full viewport overlay */

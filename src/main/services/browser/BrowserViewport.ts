@@ -14,7 +14,8 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
   if (!value || typeof value !== "object") return null;
   const bounds = value as BrowserViewportBounds;
   if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return null;
-  if (bounds.surface !== "native" && bounds.surface !== "placeholder" && bounds.surface !== "hidden") {
+  if (bounds.surface !== "native" && bounds.surface !== "snapshot"
+    && bounds.surface !== "placeholder" && bounds.surface !== "hidden") {
     return null;
   }
   const clipBounds = normalizeClipBounds(bounds.clipBounds, rendererZoomFactor);

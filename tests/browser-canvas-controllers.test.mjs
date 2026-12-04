@@ -355,8 +355,31 @@ function snapshotHarness(t) {
     t.mock.timers.tick(ms);
     await new Promise(resolve => setImmediate(resolve));
   }
-  return { controller, contents, trace, region, calls, advance };
+  return { controller, contents, trace, region, calls, advance, setViewport };
 }
+
+test("an overlay without card overlap refreshes until overview or hide releases the paint subscription", async t => {
+  const { controller, calls, advance, region, setViewport } = snapshotHarness(t);
+  for (const surface of ["placeholder", "hidden"]) {
+    setViewport({ surface: "snapshot", cardOcclusion: undefined });
+    controller.setSnapshotRegion(region);
+    await advance(1);
+    await advance(400);
+    const paint = calls.subscriptions.at(-1);
+    const before = calls.captures;
+    calls.value++;
+    paint();
+    await advance(1000);
+    assert.ok(calls.captures > before);
+    setViewport({ surface });
+    const stopped = calls.captures;
+    paint();
+    controller.refreshFrame();
+    await advance(2000);
+    assert.equal(calls.captures, stopped);
+    assert.equal(calls.stops, calls.subscriptions.length);
+  }
+});
 
 test("idle snapshots wake on paint, respect the physical card size and return to polling during motion", async t => {
   const { controller, trace, region, calls, advance } = snapshotHarness(t);

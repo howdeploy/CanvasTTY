@@ -1511,7 +1511,8 @@ export class BrowserService {
     const right = left + (visibleRectangle?.width ?? 0);
     const bottom = top + (visibleRectangle?.height ?? 0);
     const active = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
-    if (active?.sleeping && this.visible && this.viewport.surface === "native" && visibleRectangle !== null) {
+    const drawable = this.visible && (this.viewport.surface === "native" || this.viewport.surface === "snapshot");
+    if (active?.sleeping && drawable && visibleRectangle !== null && this.viewport.cardOcclusion !== "full") {
       this.wakeForShow(active.id);
     }
     if (!active || active.view.webContents.isDestroyed()) {
@@ -1520,39 +1521,35 @@ export class BrowserService {
       return;
     }
 
-    if (this.viewport.cardOcclusion && active.view.webContents.isFocused()) owner.webContents.focus();
+    const covered = Boolean(this.viewport.cardOcclusion) || this.viewport.surface === "snapshot";
+    if (covered) {
+      if (active.view.webContents.isFocused()) owner.webContents.focus();
+      this.releaseDuoDocumentInput();
+      this.pointerTabId = null;
+    }
     const canvasSurface = this.canvasGestures.surfaceDecision(active.id, visibleRectangle, content);
-    if (canvasSurface.kind !== "normal" && !(canvasSurface.kind === "frozen" && this.viewport.cardOcclusion)) {
-      if (this.presenceWindow && !this.presenceWindow.isDestroyed()) this.presenceWindow.hide();
-      if (canvasSurface.kind === "sink") {
-        this.mountClipTab(owner, active);
-        this.native.setBounds(this.clipView, canvasSurface.layout.clip);
-        this.native.setBounds(active.view, canvasSurface.layout.view);
-        // The sink is a 4 DIP wheel receiver; rounding it would be a visual regression and could
-        // break the wheel-continuity invariant (docs/adr/ADR-20260808-native-browser-wheel-continuity.md).
-        this.native.setBorderRadius(active.view, 0);
-        if (this.viewport.cardOcclusion) {
-          // Keep the latched native wheel receiver mounted without presenting it as a live page to Duo.
-          this.previewingTabId = active.id;
-          this.setTabVisible(active, false);
-          this.native.setVisible(active.view, true);
-        } else {
-          this.setTabVisible(active, true);
-        }
-        this.native.setVisible(this.clipView, true);
-      } else {
-        this.native.setVisible(this.clipView, false);
-      }
+    if (canvasSurface.kind === "sink") {
+      this.mountClipTab(owner, active);
+      this.native.setBounds(this.clipView, canvasSurface.layout.clip);
+      this.native.setBounds(active.view, canvasSurface.layout.view);
+      this.native.setBorderRadius(active.view, 0);
+      // A full-size child can paint outside its clip on macOS. Keep the physical wheel receiver tiny.
+      if (drawable && visibleRectangle) this.previewingTabId = active.id;
+      this.setTabVisible(active, false, true);
+      this.native.setVisible(this.clipView, true);
+      this.syncPresenceOverlay(null);
       return;
     }
 
-    const show = this.visible && this.viewport.surface === "native" && visibleRectangle !== null;
-    if (!show) {
+    if (!drawable || !visibleRectangle) {
       this.hideClipView();
       this.syncPresenceOverlay(null);
       return;
     }
 
+    const preview = covered || canvasSurface.kind === "frozen";
+    // Remove the native hit target before moving it under the pointer.
+    if (preview) this.native.setVisible(this.clipView, false);
     this.mountClipTab(owner, active);
     this.native.setBounds(this.clipView, { x: left, y: top, width: right - left, height: bottom - top });
     this.applyPageScale(active);
@@ -1563,28 +1560,25 @@ export class BrowserService {
       height: this.viewport.height
     });
     this.native.setBorderRadius(active.view, pageCornerRadius(this.viewport.canvasScale));
-    if (this.viewport.cardOcclusion) return this.hidePageBehindCard(owner, active, visibleRectangle);
+    if (preview) {
+      const region = this.visibleSnapshotRegion(owner, visibleRectangle);
+      if (region) this.previewingTabId = active.id;
+      this.setTabVisible(active, false);
+      this.syncPresenceOverlay(null);
+      return region;
+    }
     this.setTabVisible(active, true);
     this.native.setVisible(this.clipView, true);
     this.syncPresenceOverlay({ owner, tabId: active.id, left, top, right, bottom });
     if (!this.canvasGestures.isFreezeActive) this.canvasGestures.ensureFrame();
   }
 
-  private hidePageBehindCard(owner: BrowserWindow, tab: BrowserTab, visible: Electron.Rectangle): SnapshotRegion | void {
-    this.native.setVisible(this.clipView, false);
-    if (tab.view.webContents.isFocused()) owner.webContents.focus();
-    this.releaseDuoDocumentInput();
-    this.pointerTabId = null;
+  private visibleSnapshotRegion(owner: BrowserWindow, visible: Electron.Rectangle): SnapshotRegion | undefined {
     const covered = this.viewport.cardOcclusions ?? [];
-    const partial = this.viewport.cardOcclusion === "partial"
-      && !browserViewportCovered(browserViewportEdges(visible), covered.map(browserViewportEdges));
-    this.previewingTabId = tab.id;
-    this.setTabVisible(tab, false);
-    this.syncPresenceOverlay(null);
-    if (partial) {
-      const displayScale = screen.getDisplayMatching(owner.getContentBounds()).scaleFactor;
-      return { viewport: this.viewport, visible, covered, displayScale };
-    }
+    if (this.viewport.cardOcclusion === "full"
+      || browserViewportCovered(browserViewportEdges(visible), covered.map(browserViewportEdges))) return;
+    const displayScale = screen.getDisplayMatching(owner.getContentBounds()).scaleFactor;
+    return { viewport: this.viewport, visible, covered, displayScale };
   }
 
   private invalidateCanvasSequence(sync = true): void {
@@ -1629,15 +1623,15 @@ export class BrowserService {
     this.native.setVisible(this.clipView, false);
   }
 
-  /** Mirrors `view.setVisible` into `tab.visible` and recomputes background throttling for it. */
-  private setTabVisible(tab: BrowserTab, visible: boolean): void {
+  /** A mounted wheel receiver is an input target, not a visible page. */
+  private setTabVisible(tab: BrowserTab, visible: boolean, wheelReceiver = false): void {
     // A sleeping tab has no page to show; syncViews wakes it first.
     if (tab.sleeping) {
       tab.visible = false;
       return;
     }
     // A tab lent a surface for a screenshot stays painted until the capture gives it back.
-    if (visible || !this.lentTabs.has(tab.id)) this.native.setVisible(tab.view, visible);
+    if (visible || wheelReceiver || !this.lentTabs.has(tab.id)) this.native.setVisible(tab.view, visible || wheelReceiver);
     tab.visible = visible;
     this.applyBackgroundThrottling(tab);
     if (this.tabs.get(tab.id) === tab) this.lifecycle.setVisible(tab.id, visible || this.previewingTabId === tab.id);
@@ -1779,7 +1773,7 @@ export class BrowserService {
   private applyBackgroundThrottling(tab: BrowserTab): void {
     if (tab.view.webContents.isDestroyed()) return;
     const keepUnthrottled = tab.visible || this.busyAutomationTabs.has(tab.id)
-      || (this.previewingTabId === tab.id && (tab.mediaPlaying || (this.viewport.cardOcclusion === "partial" && this.snapshotFps > 0)));
+      || (this.previewingTabId === tab.id && (tab.mediaPlaying || this.snapshotFps > 0));
     this.native.setBackgroundThrottling(tab.view.webContents, !keepUnthrottled);
   }
 

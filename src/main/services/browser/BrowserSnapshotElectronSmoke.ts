@@ -111,6 +111,34 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     return image?.complete && image.naturalWidth > 0 ? image.currentSrc : null;
   })()`);
   try {
+    const pointer = { clientX: originalGeometry.x + 40, clientY: originalGeometry.y + 40 };
+    const hold = setInterval(() => service.beginRendererWheelSequence(pointer), 60);
+    try {
+      service.beginRendererWheelSequence(pointer);
+      await until("canvas gesture shows a snapshot", snapshotSource);
+      assert.equal(surface()?.clip.getVisible(), false);
+      await paintPage(COLORS[0]);
+      await expectColor(COLORS[0]);
+      await paintPage(BASE);
+      await expectColor(BASE);
+    } finally {
+      clearInterval(hold);
+    }
+    await until("the native page returns after the gesture", () => surface()?.clip.getVisible());
+
+    await click(".browser-card__downloads");
+    await until("downloads panel shows a snapshot", snapshotSource);
+    await paintPage(COLORS[1]);
+    await expectColor(COLORS[1]);
+    await paintPage(BASE);
+    await expectColor(BASE);
+    await render("document.querySelector('.browser-card__downloads').click()");
+    await until("closing downloads restores the page", () => surface()?.clip.getVisible());
+    await until("page focus is restored before overlap", () => {
+      service.focus();
+      return page.isFocused();
+    });
+
     const position = await render<{ x: number; y: number }>(`(() => {
       const card = document.querySelector('.browser-card');
       const matrix = new DOMMatrix(getComputedStyle(card).transform);
@@ -179,6 +207,24 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     assert.equal(await page.executeJavaScript("getComputedStyle(document.documentElement).backgroundColor"),
       `rgb(${BASE.join(", ")})`, "the live page lost the document changes made during static overlap");
     assert.equal(page.isDestroyed(), false);
+    await updateSettings({ browserOverlapSnapshotFps: 30, stickyNotes: [] });
+    const zoom = (direction: "in" | "out") => render<void>(`
+      document.querySelector('.canvas-controls button:has(.ui-icon--zoom-${direction})').click()
+    `);
+    for (let i = 0; i < 5; i++) {
+      await zoom("out");
+      await delay(180);
+    }
+    await until("zooming out shows the overview", () => render("Boolean(document.querySelector('.browser-card--summary'))"));
+    const beforeOverview = captureTimes.length;
+    await paintPage(COLORS[0]);
+    await delay(1200);
+    assert.equal(captureTimes.length, beforeOverview, "the title and URL overview must not capture the page");
+    for (let i = 0; i < 5; i++) {
+      await zoom("in");
+      await delay(180);
+    }
+    await until("zooming back restores the native page", () => surface()?.clip.getVisible());
     console.log("CANVASTTY_BROWSER_SNAPSHOT_SMOKE_READY", JSON.stringify({
       quietSamples, motionTailMs: Math.round(motionTailMs), staticCaptures
     }));

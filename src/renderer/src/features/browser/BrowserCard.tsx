@@ -32,6 +32,7 @@ interface BrowserCardProps {
   /** The canvas camera: drags read its zoom when they move; rendering subscribes to what it needs. */
   camera: CameraStore;
   visible: boolean;
+  previewAllowed?: boolean;
   stackIndex: number;
   higherLayers: readonly string[];
   uiScale: number;
@@ -76,6 +77,7 @@ export function BrowserCard({
   locale,
   camera: cameraStore,
   visible,
+  previewAllowed = visible,
   stackIndex,
   higherLayers,
   uiScale,
@@ -130,13 +132,11 @@ export function BrowserCard({
     download.status === "pending" || download.status === "progressing"
   )).length;
   const pageUnavailable = activeTab?.status === "crashed";
-  const nativeViewVisible = visible
-    && !summaryMode
-    && panel === null
-    && browser.pendingDialog === null
-    && !pageUnavailable
-    && activeTab !== null;
-  const surface: BrowserViewportSurface = !visible ? "hidden" : nativeViewVisible ? "native" : "placeholder";
+  const surface: BrowserViewportSurface = !previewAllowed ? "hidden"
+    : summaryMode || pageUnavailable || !activeTab ? "placeholder"
+    : !visible || panel !== null || browser.pendingDialog !== null ? "snapshot"
+    : "native";
+  const nativeViewVisible = surface === "native";
   const presentation = browserCardPresentation({
     tab: activeTab,
     frame: freezeFrame,
@@ -177,7 +177,7 @@ export function BrowserCard({
       height: Math.round(bounds.height * 256) / 256
     };
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
-    const coverage = viewportState.current.surface === "native" && clipRect
+    const coverage = (viewportState.current.surface === "native" || viewportState.current.surface === "snapshot") && clipRect
       ? canvasCardOcclusions(rect, clipRect, higherCards.current.map((card) => card.getBoundingClientRect()))
       : {};
     const { width, height } = rect;

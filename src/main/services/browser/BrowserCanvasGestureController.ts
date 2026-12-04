@@ -398,7 +398,7 @@ export class BrowserCanvasGestureController {
   }
 
   viewportChanged(previous: BrowserViewportBounds, next: BrowserViewportBounds): void {
-    if (next.surface !== "native") {
+    if (next.surface !== "native" && next.surface !== "snapshot") {
       this.setSnapshotRegion(null);
       this.frameStore.cancelCapture();
     }
@@ -434,7 +434,7 @@ export class BrowserCanvasGestureController {
   }
 
   refreshFrame(): void {
-    if (this.freezeActive) {
+    if (this.freezeActive && !this.snapshotRegion) {
       this.captureAfterSequence = true;
       return;
     }
@@ -444,7 +444,7 @@ export class BrowserCanvasGestureController {
     }
     const tab = this.host.getActiveTab();
     const viewport = this.host.getViewport();
-    const hasStaticFrame = viewport.cardOcclusion === "partial" && tab
+    const hasStaticFrame = this.snapshotRegion && tab
       && this.frameStore.frameFor(frameIdentity(tab, viewport));
     if (!hasStaticFrame) this.captureSnapshot(false);
   }
@@ -454,9 +454,10 @@ export class BrowserCanvasGestureController {
     const tab = this.host.getActiveTab();
     const cadence = periodic ? this.snapshotCadence : null;
     if (periodic) this.lastSnapshotStart = performance.now();
-    if (this.host.isDisposed() || !this.host.isVisible() || viewport.surface !== "native"
+    if (this.host.isDisposed() || !this.host.isVisible()
+      || (viewport.surface !== "native" && viewport.surface !== "snapshot")
       || !tab || tab.loading || viewport.cardOcclusion === "full" || this.nativeSink
-      || (viewport.cardOcclusion === "partial" && !this.snapshotRegion)
+      || (!this.snapshotRegion && (viewport.surface === "snapshot" || viewport.cardOcclusion || this.freezeActive))
       || (periodic && !cadence)) return;
     const contents = tab.view.webContents;
     if (contents.isDestroyed() || viewport.width <= 0 || viewport.height <= 0) return;
@@ -480,7 +481,7 @@ export class BrowserCanvasGestureController {
         });
         const next = this.host.getViewport();
         if (this.host.isDisposed() || !this.host.isVisible() || this.host.getActiveTab() !== tab
-          || next.surface !== "native" || tab.loading || (cadence && cadence !== this.snapshotCadence)) return;
+          || (next.surface !== "native" && next.surface !== "snapshot") || tab.loading || (cadence && cadence !== this.snapshotCadence)) return;
         const current = frameIdentity(tab, next);
         if (!this.frameStore.isCapturing(current) || contents.isDestroyed() || image.isEmpty()) return;
         if (cadence && this.snapshotRegion) {

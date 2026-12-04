@@ -1389,6 +1389,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               locale={settings.locale}
               camera={camera}
               visible={nativeContentVisible && !browserUnderOverlay}
+              previewAllowed={browserViewVisible && fullscreenSessionId === null}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
               higherLayers={higherBrowserLayers}
               uiScale={settings.uiScale}

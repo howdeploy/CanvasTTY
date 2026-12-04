@@ -6,6 +6,26 @@ interface HudWindowBinding {
 const guestWindows = new Map<Window, () => void>();
 const inputBindings = new Set<HudWindowBinding>();
 
+/** Explicit widget navigation must leave the native panel before the widget requests focus. */
+export function returnHudFocusToCanvas(): void {
+  for (const panel of guestWindows.keys()) {
+    if (!panel.closed && panel.document.hasFocus()) {
+      void window.canvasTTY.browser.focusHudPanel(null);
+      return;
+    }
+  }
+}
+
+/** A reparented control may lose focus while its native window takes focus asynchronously. */
+export async function restoreHudControlFocus(target: HTMLElement, nativeFocus: Promise<boolean>): Promise<void> {
+  const destination = target.ownerDocument;
+  const active = destination.activeElement;
+  if (await nativeFocus && target.isConnected && target.ownerDocument === destination
+    && destination.hasFocus() && destination.activeElement === active) {
+    target.focus({ preventScroll: true });
+  }
+}
+
 /** Install one input policy on the owner and each present or future trusted HUD document. */
 export function bindHudInputWindows(bind: (target: Window) => () => void): () => void {
   const cleanup = new Map<Window, () => void>();

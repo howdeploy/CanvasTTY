@@ -16,6 +16,7 @@ import {
   setBrowserCanvasHudLayout,
   syncBrowserCanvasHud
 } from "../src/main/services/browser/BrowserCanvasHud.ts";
+import { restoreHudControlFocus } from "../src/renderer/src/features/workspace/browserHudInputWindows.ts";
 import { IPC } from "../src/shared/contracts.ts";
 import { BROWSER_CANVAS_HUD_PANEL_IDS } from "../src/shared/browserCanvasHud.ts";
 
@@ -366,4 +367,26 @@ test("native panels can reconnect after a crashed or replaced renderer", () => {
   owner.webContents.emit("did-start-navigation", {}, "file:///index.html", false, true);
   assert.equal(restored.webContents.isDestroyed(), true);
   assert.equal(owner.contentView.children.length, 0);
+});
+
+test("a delayed HUD restore respects a newer control or native focus change", async () => {
+  const destination = { activeElement: null, hasFocus: () => true };
+  const target = {
+    ownerDocument: destination, isConnected: true,
+    focus() { destination.activeElement = this; }
+  };
+  const pending = restoreHudControlFocus(target, Promise.resolve(true));
+  const newer = {};
+  destination.activeElement = newer;
+  await pending;
+  assert.equal(destination.activeElement, newer);
+
+  destination.activeElement = null;
+  destination.hasFocus = () => false;
+  await restoreHudControlFocus(target, Promise.resolve(true));
+  assert.equal(destination.activeElement, null);
+
+  destination.hasFocus = () => true;
+  await restoreHudControlFocus(target, Promise.resolve(true));
+  assert.equal(destination.activeElement, target);
 });

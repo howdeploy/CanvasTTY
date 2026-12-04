@@ -4,6 +4,7 @@ import { normalizeCanvasWheelDeltas } from "../../../../shared/canvasNavigation"
 import type { BrowserCanvasHudPanelBounds, BrowserViewportClipBounds } from "../../../../shared/contracts";
 import { hudContentForSlot } from "./CanvasHudPanel";
 import { applyHudAppearance, closeHudDocument, openHudDocument } from "./browserHudDocument";
+import { restoreHudControlFocus } from "./browserHudInputWindows";
 import { bindHudFocus } from "./bindBrowserHudFocus";
 import type { CanvasWheelInput } from "./useCanvasWheelNavigation";
 
@@ -223,9 +224,7 @@ export default function BrowserCanvasHud({
         const { nativeId, target } = restore;
         const ownerTarget = document.activeElement;
         if (nativeId !== null || !ownerTarget || ownerTarget === document.body || ownerTarget.hasAttribute("data-browser-hud-slot")) {
-          void api.focusHudPanel(nativeId).then((ok) => {
-            if (ok && target.isConnected) target.focus({ preventScroll: true });
-          });
+          void restoreHudControlFocus(target, api.focusHudPanel(nativeId));
         }
       }
       if (canvas) {

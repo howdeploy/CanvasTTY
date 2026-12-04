@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, WebContentsView, webContents } from "electron";
-import { IPC, type AppSettings } from "../../../shared/contracts.ts";
+import { IPC, type AppSettings, type SessionMetadata } from "../../../shared/contracts.ts";
 import type { BrowserService } from "../BrowserService.ts";
 import { createBrowserHudSmokeInput } from "./BrowserHudSmokeInput.ts";
 import { findBrowserSmokeNativeSurface } from "./BrowserSmokeNativeViews.ts";
@@ -580,6 +580,53 @@ export async function runBrowserHudElectronSmoke(
     assert.ok(Math.abs((await geometry()).viewport.x - initial.viewport.x) > 10, "minimap drag did not navigate the canvas");
     assert.equal((await page()).clicks, before.clicks, "minimap drag clicked the exposed page");
     await alignPanels();
+  });
+
+  await step("explicit widget selection transfers native keyboard focus out of the HUD", async () => {
+    await updateSettings({ attentionQueueVisible: true, attentionQueuePlacement: "top-left", hoverFocus: false });
+    const browser = await render<AppSettings["browserCanvas"]>("window.canvasTTY.settings.get().then(s => s.browserCanvas)");
+    assert.ok(browser);
+    // Render a real terminal card with a pending approval without launching a shell or agent.
+    const session: SessionMetadata = {
+      id: "hud-focus", revision: 1, provider: "terminal", profile: "normal", title: "HUD focus",
+      titleCustomized: false, cwd: app.getPath("userData"), role: "agent", status: "needs_approval",
+      startedAt: Date.now(), exitCode: null, failureDetails: null,
+      position: { x: browser.position.x - 930, y: browser.position.y }, size: { width: 840, height: 600 }
+    };
+    window.webContents.ipc.handle(IPC.terminalReadBuffer, (_event, id) => {
+      assert.equal(id, session.id);
+      return { buffer: "", outputOffset: 0 };
+    });
+    try {
+      window.webContents.send(IPC.terminalSession, { session });
+      const queue = await panel("attention-queue");
+      for (const action of ["selecting", "reselecting"]) {
+        await click(await panelPoint(queue, ".attention-queue__item"));
+        await until(`${action} an attention item focuses the terminal input`, () =>
+          render("document.hasFocus() && document.activeElement?.matches('.xterm-helper-textarea')"));
+      }
+      await render(`document.addEventListener("keydown", event => {
+        globalThis.hudTerminalKey = event.target.matches(".xterm-helper-textarea");
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, { capture: true, once: true })`);
+      await key("a");
+      await until("the next native key reaches the terminal", () => render("globalThis.hudTerminalKey"));
+      const controls = (await panel("controls")).webContents;
+      controls.focus();
+      await controls.executeJavaScript("document.querySelector('.canvas-controls button').focus()");
+      await until("directional navigation starts in the HUD", () =>
+        controls.executeJavaScript("document.hasFocus() && document.activeElement.matches('button')"));
+      controls.sendInputEvent({ type: "keyDown", keyCode: "Right", modifiers: ["alt"] });
+      controls.sendInputEvent({ type: "keyUp", keyCode: "Right", modifiers: ["alt"] });
+      await until("directional navigation focuses the live browser", async () => live() && contents.isFocused());
+      await contents.executeJavaScript("document.addEventListener('keydown', () => { globalThis.hudPageKey = true; }, { once: true })");
+      await key("a");
+      await until("the next native key reaches the browser", () => contents.executeJavaScript("globalThis.hudPageKey"));
+    } finally {
+      window.webContents.send(IPC.terminalRemoved, { id: session.id });
+      window.webContents.ipc.removeHandler(IPC.terminalReadBuffer);
+    }
   });
 
   if (failures.length) throw new AggregateError(failures, "Browser HUD smoke failed");

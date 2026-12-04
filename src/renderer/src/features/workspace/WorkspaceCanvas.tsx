@@ -64,7 +64,7 @@ import { CanvasMinimap } from "./CanvasMinimap";
 import type { BrowserCanvasHudPanelId } from "../../../../shared/browserCanvasHud";
 import { openHudDialog } from "./browserHudFocus";
 import { CanvasHudPanel, HudPointerNavigation } from "./CanvasHudPanel";
-import { bindHudInputWindows } from "./browserHudInputWindows";
+import { bindHudInputWindows, returnHudFocusToCanvas } from "./browserHudInputWindows";
 import type { WorkspaceBrowserHud } from "./BrowserCanvasHud";
 import { AgentChatHistoryHud } from "./AgentChatHistoryHud";
 import { CanvasRegionCard } from "./CanvasRegionCard";
@@ -688,6 +688,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   // One owner for "bring this session to the front": HOME rows, attention and chat history
   // must both raise the card's layer, focus it, and apply the layer raise through onFocusSession.
   const focusSessionFromHome = useCallback((session: SessionSnapshot): void => {
+    returnHudFocusToCanvas();
     raiseLayer(terminalLayerId(session.id));
     focusController.focus(terminalCanvasWidgetId(session.id), "explicit");
     onFocusSession(session);
@@ -1005,11 +1006,10 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     if (target === null) return;
     const session = renderedSessions.find((candidate) => terminalCanvasWidgetId(candidate.id) === target);
     if (session) {
-      raiseLayer(terminalLayerId(session.id));
-      focusController.focus(target, "explicit");
-      onFocusSession(session);
+      focusSessionFromHome(session);
       return;
     }
+    returnHudFocusToCanvas();
     const instance = renderedPluginCanvas.find((candidate) => pluginCanvasWidgetId(candidate.id) === target);
     if (instance) {
       raiseLayer(pluginLayerId(instance.id));
@@ -1029,7 +1029,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       focusController.focus(target, "explicit");
       onFocusFileCard(fileCard.id);
     }
-  }, [focusCandidates, focusController, onFocusBrowser, onFocusFileCard, onFocusPluginCanvas, onFocusSession,
+  }, [focusCandidates, focusController, focusSessionFromHome, onFocusBrowser, onFocusFileCard, onFocusPluginCanvas,
     renderedBrowserCanvas, renderedFileCards, renderedPluginCanvas, renderedSessions, raiseLayer, viewportCenterWorldPoint]);
 
   const fitCanvasRef = useRef(fitCanvas);

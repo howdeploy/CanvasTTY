@@ -305,9 +305,8 @@ export class BrowserCanvasGestureController {
 
   private scheduleSnapshot(): void {
     if (!this.snapshotRegion || this.snapshotTimer || this.capturePromise || this.host.isDisposed()) return;
-    const fps = this.snapshotCadence?.fps;
-    if (!fps) return;
-    const delay = Math.max(0, 1000 / fps - (performance.now() - this.lastSnapshotStart));
+    if (!this.snapshotCadence) return;
+    const delay = Math.max(0, this.snapshotCadence.intervalMs - (performance.now() - this.lastSnapshotStart));
     this.snapshotTimer = setTimeout(() => {
       this.snapshotTimer = undefined;
       this.captureSnapshot(true);

@@ -111,7 +111,7 @@ test("duplicate frames limit polling at slow sources and leave room for accelera
         captures++;
         seen.add(index);
       }
-      now += Math.ceil(1000 / cadence.fps);
+      now += Math.ceil(cadence.intervalMs);
     }
     assert.ok(captures / 6 <= upper, `${hz} Hz caused ${captures / 6} captures/s`);
     assert.ok(seen.size / 6 >= hz * 0.9, `${hz} Hz delivered ${seen.size / 6} updates/s`);
@@ -130,6 +130,62 @@ test("a larger animation immediately outgrows a slow indicator's sampling rate",
   }
   assert.ok(cadence.fps <= 2);
   cadence.observe(full, 8000);
-  cadence.observe(still, 8000 + 1000 / cadence.fps);
+  cadence.observe(still, 8000 + cadence.intervalMs);
   assert.ok(cadence.fps > 20);
+});
+
+function periodicUpdates(colorAt, maximum = 30) {
+  const cadence = new SnapshotCadence(maximum);
+  const frames = new Map();
+  let previous;
+  let captures = 0;
+  let updates = 0;
+  // Start the animation after the page has gone idle and follow the actual timer.
+  for (let now = 0; now < 23000; now += Math.ceil(cadence.intervalMs)) {
+    const color = now < 3000 ? 0 : colorAt(now - 3000);
+    if (!frames.has(color)) frames.set(color, frame(() => color));
+    cadence.observe(frames.get(color), now);
+    assert.ok(cadence.intervalMs >= 1000 / maximum);
+    if (now >= 13000) {
+      captures++;
+      if (color !== previous) updates++;
+    }
+    previous = color;
+  }
+  return { captures, updates };
+}
+
+test("idle checks discover a twice-per-second switch at different starting phases", () => {
+  for (const offset of [0, 125, 375, 625, 875]) {
+    const { captures, updates } = periodicUpdates((ms) => (ms + offset) % 1000 < 500 ? 180 : 0);
+    assert.ok(updates >= 16, `phase ${offset} delivered only ${updates} switches in ten seconds`);
+    assert.ok(captures <= 25, `phase ${offset} caused ${captures} captures in ten seconds`);
+  }
+  const quiet = periodicUpdates(() => 0);
+  assert.ok(quiet.captures >= 9 && quiet.captures <= 11);
+  assert.equal(quiet.updates, 0);
+  const limited = periodicUpdates((ms) => ms % 1000 < 500 ? 180 : 0, 1);
+  assert.ok(limited.updates > 0);
+});
+
+test("a smooth color fade keeps updating through direction changes", () => {
+  for (const period of [1000, 500]) {
+    const { updates } = periodicUpdates((ms) => Math.round(127 + 120 * Math.cos(ms * 2 * Math.PI / period)));
+    assert.ok(updates >= 100, `period ${period} delivered only ${updates} updates in ten seconds`);
+  }
+});
+
+test("tiny isolated color changes do not trigger fast probes", () => {
+  const cadence = new SnapshotCadence(30);
+  alternate(cadence, still, still);
+  const cursor = frame((x, y) => x < 2 && y < 4 ? 255 : 0);
+  cadence.observe(cursor, 3000);
+  assert.ok(cadence.intervalMs >= 500);
+  cadence.observe(cursor, 4000);
+  assert.equal(cadence.fps, 1);
+});
+
+test("a flat background fluctuating by two color levels stays near idle", () => {
+  const { captures } = periodicUpdates((ms) => Math.floor(ms / 500) % 3);
+  assert.ok(captures <= 11, `noise caused ${captures} captures in ten seconds`);
 });

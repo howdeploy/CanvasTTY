@@ -44,6 +44,13 @@ interface Tint {
   blue: number;
 }
 
+// A switch back to the previous color nearly cancels the entire RGB delta.
+// A fade can reverse direction while still passing through intermediate colors.
+function cancelsTint(previous: Tint, next: Tint): boolean {
+  const residual = Math.hypot(previous.red + next.red, previous.green + next.green, previous.blue + next.blue);
+  return residual <= 0.05 * Math.hypot(previous.red, previous.green, previous.blue);
+}
+
 function measureMotion(previous: SnapshotSample, next: SnapshotSample, elapsed: number) {
   const { width, pixels, visible } = next;
   if (width !== previous.width || pixels.length !== previous.pixels.length) return;
@@ -102,8 +109,13 @@ function measureMotion(previous: SnapshotSample, next: SnapshotSample, elapsed: 
   if (!compared) return;
   const compact = 60 * Math.sqrt(connectedArea(motion, stride, compared));
   const scattered = 23 * Math.sqrt(Math.max(0, activePixels / compared - 0.006));
+  if (tinted) {
+    tint.red /= tinted;
+    tint.green /= tinted;
+    tint.blue /= tinted;
+  }
   // Normalize by elapsed time so sampling faster does not make a fade look slower.
-  const speed = tinted ? Math.hypot(tint.red, tint.green, tint.blue) * 1000 / (tinted * elapsed) : 0;
+  const speed = Math.hypot(tint.red, tint.green, tint.blue) * 1000 / elapsed;
   const fade = 14 * Math.sqrt(tinted / compared * Math.min(1, speed / 90));
   return { detail: Math.max(compact, scattered), tint, fade };
 }
@@ -139,8 +151,10 @@ export class SnapshotCadence {
   private readonly maximum: number;
   private rate: number;
   private probing = false;
+  private idleStep = 0;
   private previousTarget = 1;
   private previousTint?: Tint;
+  private readonly drift: Tint = { red: 0, green: 0, blue: 0 };
   private previous?: SnapshotSample;
   private observedAt = 0;
   private changedAt = -Infinity;
@@ -155,6 +169,14 @@ export class SnapshotCadence {
 
   get fps(): number {
     return this.probing ? Math.min(this.maximum, Math.max(10, this.rate)) : this.rate;
+  }
+
+  get intervalMs(): number {
+    const fps = this.fps;
+    if (fps !== 1) return 1000 / fps;
+    // Four shorter checks shift the sample by more than half a second, exposing
+    // both halves of a one-second blink. Four longer checks balance the cost.
+    return Math.max(1000 / this.maximum, this.idleStep < 4 ? 860 : 1140);
   }
 
   probe(): void {
@@ -181,6 +203,21 @@ export class SnapshotCadence {
     return Math.min(this.maximum, ceiling, 1 + demand);
   }
 
+  // A slow fade can move by just one color level per frame. Accumulate signed
+  // changes so sustained movement passes the noise floor while jitter cancels.
+  private visibleTint(tint: Tint, elapsed: number): boolean {
+    const peak = Math.max(Math.abs(tint.red), Math.abs(tint.green), Math.abs(tint.blue));
+    if (peak > 2) {
+      this.drift.red = this.drift.green = this.drift.blue = 0;
+      return true;
+    }
+    const retain = Math.exp(-elapsed / 1000);
+    this.drift.red = retain * this.drift.red + tint.red;
+    this.drift.green = retain * this.drift.green + tint.green;
+    this.drift.blue = retain * this.drift.blue + tint.blue;
+    return Math.max(Math.abs(this.drift.red), Math.abs(this.drift.green), Math.abs(this.drift.blue)) > 2;
+  }
+
   observe(sample: SnapshotSample, now: number): void {
     const previous = this.previous;
     const elapsed = Math.max(1, now - this.observedAt);
@@ -189,18 +226,20 @@ export class SnapshotCadence {
     if (!previous) return;
 
     const motion = measureMotion(previous, sample, elapsed);
-    const last = this.previousTint;
-    this.previousTint = motion?.fade ? motion.tint : undefined;
-    // The first color change gets a probe. Reversing the same jump repeatedly
-    // (e.g. blinking) should not sustain the rate of a continuous transition.
-    const reversing = last && motion &&
-      last.red * motion.tint.red + last.green * motion.tint.green + last.blue * motion.tint.blue < 0;
-    const demand = motion ? Math.max(motion.detail, reversing ? 0 : motion.fade) : 0;
-    // A reversal is still a distinct frame when estimating the source period.
-    const distinct = !!motion && (motion.detail > 0 || motion.fade > 0);
+    const fade = motion && this.visibleTint(motion.tint, elapsed) ? motion.fade : 0;
+    const distinct = !!motion && (motion.detail > 0 || fade > 0);
+    const tint = fade ? motion?.tint : undefined;
+    const blink = tint && this.previousTint && cancelsTint(this.previousTint, tint);
+    // Keep the last tint across duplicate frames between switches.
+    if (!motion || distinct) this.previousTint = tint;
+    // Follow slow switches at up to 2 FPS. Rapid alternating flashes can stay idle.
+    let colorDemand = fade;
+    if (blink) colorDemand = elapsed >= 250 ? Math.min(colorDemand, 1) : 0;
+    const demand = Math.max(motion?.detail ?? 0, colorDemand);
     const requested = this.sourceLimitedRate(demand, distinct, now, elapsed);
-    // Confirm increases across two intervals so a scene cut costs at most one extra probe.
-    const target = this.previousTarget === 1 ? Math.min(this.rate, requested) : requested;
+    // Confirm substantial increases from idle. Tiny changes need no fast probe.
+    const confirm = this.previousTarget === 1 && !blink && requested >= 2;
+    const target = confirm ? Math.min(this.rate, requested) : requested;
     // If every capture changes, occasionally sample early to escape a stale
     // estimate even when the same region starts animating faster.
     const checkSource = this.sourceInterval > 0 && this.consecutiveChanges >= 4 && 1 + demand > requested;
@@ -210,5 +249,6 @@ export class SnapshotCadence {
     const timeConstant = target > this.rate ? 70 : 220;
     this.rate = target + (this.rate - target) * Math.exp(-elapsed / timeConstant);
     if (Math.abs(this.rate - target) < 0.25) this.rate = target;
+    if (this.fps === 1) this.idleStep = (this.idleStep + 1) % 8;
   }
 }

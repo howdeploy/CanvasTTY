@@ -9,8 +9,16 @@ interface ShortcutInput {
 }
 
 export function browserTabShortcut(input: ShortcutInput, mac: boolean): BrowserTabAction | null {
-  if (input.alt || input.meta !== mac || input.control === mac) return null;
-  if (input.code === "KeyW" && !input.shift) return "close";
-  if (input.code === "KeyT") return input.shift ? "reopen" : "new";
+  const { code, meta, control, shift, alt } = input;
+  if (code === "Tab" && control && !meta && !alt) return shift ? "previous" : "next";
+  const historyModifier = mac ? meta && !alt : alt && !meta;
+  if (historyModifier && !control && !shift) {
+    if (code === "ArrowLeft") return "back";
+    if (code === "ArrowRight") return "forward";
+  }
+  const primaryModifier = mac ? meta && !control : control && !meta;
+  if (!primaryModifier || alt) return null;
+  if (code === "KeyW" && !shift) return "close";
+  if (code === "KeyT") return shift ? "reopen" : "new";
   return null;
 }

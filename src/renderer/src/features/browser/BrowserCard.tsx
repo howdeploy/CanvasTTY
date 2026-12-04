@@ -362,6 +362,9 @@ export function BrowserCard({
         code: event.code, meta: event.metaKey, control: event.ctrlKey, shift: event.shiftKey, alt: event.altKey
       }, window.canvasTTY.window.isMacOS);
       if (!action) return;
+      // Command+Left/Right move the caret to the edges of the address field on macOS.
+      if (window.canvasTTY.window.isMacOS && target instanceof HTMLInputElement
+        && (action === "back" || action === "forward")) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if (!event.repeat) dispatch(action);

@@ -640,8 +640,20 @@ export class BrowserService {
         history.pop();
         return snapshot;
       }
-      if (action !== "close") throw Error("Invalid browser tab action.");
       const current = this.getState();
+      if (action === "next" || action === "previous") {
+        const { tabs, activeTabId } = current;
+        const index = tabs.findIndex(tab => tab.id === activeTabId);
+        if (index < 0 || tabs.length < 2) return current;
+        const step = action === "next" ? 1 : -1;
+        return this.selectTab(tabs[(index + step + tabs.length) % tabs.length].id);
+      }
+      if (action === "back" || action === "forward") {
+        const active = current.tabs.find(tab => tab.id === current.activeTabId);
+        if (action === "back") return active?.canGoBack ? this.back(active.id) : current;
+        return active?.canGoForward ? this.forward(active.id) : current;
+      }
+      if (action !== "close") throw Error("Invalid browser tab action.");
       const tabId = id ?? current.activeTabId;
       if (!tabId) return current;
       const url = current.tabs.find(tab => tab.id === tabId)?.url;

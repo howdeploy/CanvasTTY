@@ -106,7 +106,8 @@ export class BrowserCanvasGestureController {
   // Keep the source page stable while the canvas scales its preview. Resizing a
   // hidden Chromium view can leave its compositor at the previous dimensions.
   private relay: { tabId: string; source: BrowserViewportBounds; awaitingFrame: boolean } | null = null;
-  private nativeSink: BrowserCanvasNativeWheelSink | null = null;
+  private nativeSink: (BrowserCanvasNativeWheelSink & { source: BrowserViewportBounds }) | null = null;
+  private resizeSource?: BrowserViewportBounds;
 
   constructor(
     host: BrowserCanvasGestureHost,
@@ -284,7 +285,7 @@ export class BrowserCanvasGestureController {
         : null;
       const sinkTab = proposedSink ? this.host.getTab(proposedSink.tabId) : undefined;
       this.nativeSink = proposedSink && sinkTab?.canvasSinkViewport.preserve(proposedSink.viewport)
-        ? proposedSink
+        ? { ...proposedSink, source: viewport }
         : null;
       this.refreshFrame();
       // Keep the native page on screen until the first capture settles. Otherwise
@@ -305,8 +306,8 @@ export class BrowserCanvasGestureController {
     const nativeSinkTabId = this.nativeSink?.tabId ?? null;
     this.ownerSequence.end();
     this.pageSequence.reset();
+    const previousSource = this.relay?.source ?? this.nativeSink?.source;
     this.nativeSink = null;
-    const previousSource = this.relay?.source;
     if (previousSource && !sameBrowserCanvasFrameViewport(previousSource, this.host.getViewport())) {
       this.frameStore.cancelCapture();
       this.resetSnapshotCadence();
@@ -329,6 +330,7 @@ export class BrowserCanvasGestureController {
   }
 
   invalidateCapture(): void {
+    this.resizeSource = undefined;
     this.frameStore.clear();
     this.resetSnapshotCadence();
     this.sendFreezeFrame();
@@ -350,13 +352,17 @@ export class BrowserCanvasGestureController {
     const changed = Boolean(this.snapshotRegion) !== Boolean(region)
       || this.snapshotRegion?.displayScale !== region?.displayScale;
     this.snapshotRegion = region;
+    if (!region && this.resizeSource) {
+      this.resizeSource = undefined;
+      this.sendFreezeFrame();
+    }
     if (changed) {
       this.frameStore.cancelCapture();
       this.resetSnapshotCadence();
     }
   }
 
-  private resetSnapshotCadence(): void {
+  private resetSnapshotCadence(lastStart = -Infinity): void {
     this.stopWatching();
     this.watchUnavailable = false;
     this.watchAfter = -Infinity;
@@ -364,7 +370,7 @@ export class BrowserCanvasGestureController {
     clearTimeout(this.snapshotTimer);
     this.snapshotTimer = undefined;
     this.snapshotCadence = this.snapshotRegion && this.snapshotFps ? new SnapshotCadence(this.snapshotFps) : null;
-    this.lastSnapshotStart = -Infinity;
+    this.lastSnapshotStart = lastStart;
     this.scheduleSnapshot();
   }
 
@@ -457,9 +463,20 @@ export class BrowserCanvasGestureController {
       this.inputFocused = false;
       this.endSequence(false);
     }
-    if (!this.relay && !sameBrowserCanvasFrameViewport(previous, next)) {
-      this.invalidateCapture();
-    } else if (previous.cardOcclusion !== next.cardOcclusion) {
+    const priorSource = this.resizeSource;
+    if (!this.relay && !this.nativeSink && !sameBrowserCanvasFrameViewport(previous, next)) {
+      if (!this.snapshotRegion) {
+        this.invalidateCapture();
+        return;
+      }
+      // Keep the last image visible while the next capture waits for its FPS budget.
+      // Only send it once during a continuous resize.
+      this.frameStore.cancelCapture();
+      this.resetSnapshotCadence(this.lastSnapshotStart);
+      const source = priorSource ?? previous;
+      this.resizeSource = sameBrowserCanvasFrameViewport(source, next) ? undefined : source;
+    }
+    if (priorSource !== this.resizeSource || previous.cardOcclusion !== next.cardOcclusion) {
       this.sendFreezeFrame();
     }
   }
@@ -552,6 +569,7 @@ export class BrowserCanvasGestureController {
         const previous = this.frameStore.frameFor(current);
         if (!dataUrl || !this.frameStore.commitCapture(token, current, dataUrl)) return;
         committed = true;
+        this.resizeSource = undefined;
         if (previous !== dataUrl) {
           this.watchRetryMs = SNAPSHOT_IDLE_MS;
           this.watchAfter = performance.now() + SNAPSHOT_IDLE_MS;
@@ -613,7 +631,7 @@ export class BrowserCanvasGestureController {
     const tab = this.host.getActiveTab();
     if (!tab || (tabId && tab.id !== tabId)) return;
     const viewport = this.host.getViewport();
-    const pinned = this.relay?.source ?? previousSource;
+    const pinned = this.relay?.source ?? this.nativeSink?.source ?? this.resizeSource ?? previousSource;
     const identity = frameIdentity(tab, pinned ?? viewport);
     this.host.sendFreezeFrame({
       ...identity,

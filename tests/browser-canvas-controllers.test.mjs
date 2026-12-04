@@ -539,3 +539,97 @@ test("a native resize during capture queues the latest viewport exactly once", a
   assert.equal(trace.at(-1)[1].width, 600);
   assert.ok(trace.at(-1)[1].dataUrl);
 });
+
+test("fallback zoom keeps the original document frame until the native sink is released", async t => {
+  const { controller, contents, trace, setViewport } = gestureHarness();
+  t.after(() => controller.endSequence(false));
+  let captures = 0;
+  contents.capturePage = async () => {
+    captures++;
+    return { isEmpty: () => false, getSize: () => ({ width: 800, height: 600 }), toJPEG: () => Buffer.of(1) };
+  };
+  setViewport({ canvasScale: 1.25, frameViewportGeneration: 4 });
+  controller.ensureFrame();
+  await new Promise(resolve => setImmediate(resolve));
+  const original = trace.at(-1)[1].dataUrl;
+  assert.ok(original);
+  controller.decidePageWheel(contents, wheelInput({ ctrlKey: true }));
+  assert.equal(controller.surfaceDecision("tab-1", { x: 100, y: 100, width: 800, height: 600 },
+    { width: 1200, height: 900 }).kind, "sink");
+  for (const width of [600, 500]) {
+    setViewport({ width, canvasScale: width / 640, frameViewportGeneration: width });
+    const frame = trace.filter(entry => entry[0] === "freeze").at(-1)[1];
+    assert.equal(frame.dataUrl, original);
+    assert.equal(frame.pinnedSource, true);
+    assert.equal(frame.frameViewportGeneration, 4);
+  }
+  assert.equal(captures, 1);
+  controller.endSequence(false);
+  assert.equal(trace.at(-1)[1].active, false);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
+});
+
+test("pan, pinch and momentum stay on the canvas until a fresh scroll or idle expiry", () => {
+  for (const end of ["scroll", "idle"]) {
+    const h = gestureHarness(true);
+    const c = h.controller;
+    assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "canvas");
+    const pan = { x: 140, y: 160, deltaX: 4, deltaY: 0, ctrlKey: false, metaKey: false, phase: 4, momentumPhase: 0 };
+    const pinch = { ...pan, magnify: true, ctrlKey: true, deltaX: 0, deltaY: -3 };
+    assert.equal(c.relayNativeWheel(pan), true);
+    h.setNow(1200);
+    assert.equal(c.relayNativeWheel({ ...pinch, phase: 1, deltaY: 0 }), false);
+    assert.equal(c.relayNativeWheel(pinch), true);
+    h.setNow(1400);
+    const momentum = { ...pan, phase: 0, momentumPhase: 1 };
+    assert.equal(c.relayNativeWheel(momentum), true);
+    if (end === "scroll") {
+      assert.equal(c.relayNativeWheel({ ...pan, phase: 1 }), false);
+      h.setFocused(true);
+      assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "page");
+    } else {
+      h.setNow(1700);
+    }
+    assert.equal(c.relayNativeWheel(momentum), false);
+    assert.deepEqual(h.trace.filter(entry => entry[0] === "wheel").map(([, e]) => [e.deltaX, e.deltaY, e.ctrlKey]),
+      [[4, 0, false], [0, -3, true], [4, 0, false]]);
+    c.endSequence(false);
+  }
+});
+
+test("continuous preview resize retains the image and spends one capture budget on the latest size", async t => {
+  const { controller, trace, calls, region, advance, setViewport } = snapshotHarness(t);
+  controller.setSnapshotFps(1);
+  await advance(1);
+  const original = trace.at(-1)[1].dataUrl;
+  assert.ok(original);
+  for (let i = 1; i <= 60; i++) {
+    const viewport = { ...region.viewport, width: 800 + i, frameViewportGeneration: i };
+    setViewport(viewport);
+    controller.setSnapshotRegion({ ...region, viewport, visible: viewport });
+    controller.refreshFrame();
+    await advance(16);
+  }
+  assert.equal(calls.captures, 1);
+  assert.equal(trace.at(-1)[1].dataUrl, original);
+  assert.equal(trace.at(-1)[1].pinnedSource, true);
+  await advance(40);
+  assert.equal(calls.captures, 2);
+  assert.equal(trace.at(-1)[1].width, 860);
+  assert.equal(trace.at(-1)[1].frameViewportGeneration, 60);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
+});
+
+test("leaving preview during a throttled resize releases the retained frame and timer", async t => {
+  const { controller, trace, calls, advance, setViewport } = snapshotHarness(t);
+  controller.setSnapshotFps(1);
+  await advance(1);
+  setViewport({ width: 640 });
+  assert.equal(trace.at(-1)[1].pinnedSource, true);
+  setViewport({ cardOcclusion: undefined });
+  controller.setSnapshotRegion(null);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
+  assert.equal(trace.at(-1)[1].active, false);
+  await advance(1500);
+  assert.equal(calls.captures, 1);
+});

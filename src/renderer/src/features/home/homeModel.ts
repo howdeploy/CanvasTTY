@@ -193,12 +193,12 @@ function selectProviderBuckets(windows: readonly LimitWindow[], currentTime: num
     ));
     if (usable.length === 0) continue;
     usable.sort((left, right) => {
-      const leftPrimary = left.slot === "primary" ? 0 : 1;
-      const rightPrimary = right.slot === "primary" ? 0 : 1;
-      if (leftPrimary !== rightPrimary) return leftPrimary - rightPrimary;
-      const leftMinutes = left.windowMinutes ?? Number.MAX_SAFE_INTEGER;
-      const rightMinutes = right.windowMinutes ?? Number.MAX_SAFE_INTEGER;
-      if (leftMinutes !== rightMinutes) return leftMinutes - rightMinutes;
+      const leftMinutes = left.windowMinutes ?? -1;
+      const rightMinutes = right.windowMinutes ?? -1;
+      if (leftMinutes !== rightMinutes) return rightMinutes - leftMinutes;
+      const leftHasReset = left.resetsAt !== null && Number.isFinite(left.resetsAt) && left.resetsAt > currentTime ? 0 : 1;
+      const rightHasReset = right.resetsAt !== null && Number.isFinite(right.resetsAt) && right.resetsAt > currentTime ? 0 : 1;
+      if (leftHasReset !== rightHasReset) return leftHasReset - rightHasReset;
       return left.id.localeCompare(right.id);
     });
     const best = usable[0]!;

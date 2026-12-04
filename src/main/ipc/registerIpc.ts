@@ -1149,7 +1149,12 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   });
   ipcMain.handle(IPC.browserCloseTab, (event, id: string) => {
     assertMainRenderer(event, getMainWindow);
-    return browser.closeTab(id);
+    if (typeof id !== "string" || !id) throw Error("Missing browser tab ID.");
+    return browser.tabAction("close", id);
+  });
+  ipcMain.handle(IPC.browserTabAction, (event, action: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    return browser.tabAction(action);
   });
   ipcMain.handle(IPC.browserNavigate, (event, id: string, value: string) => {
     assertMainRenderer(event, getMainWindow);

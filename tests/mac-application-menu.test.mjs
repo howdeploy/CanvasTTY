@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { macApplicationMenuTemplate } from "../src/main/macApplicationMenu.ts";
+import { macApplicationMenuTemplate, startupMenuTemplate } from "../src/main/macApplicationMenu.ts";
 
 test("macOS app menu keeps native roles and dispatches the update command", () => {
   let checks = 0;
@@ -16,6 +16,24 @@ test("macOS app menu keeps native roles and dispatches the update command", () =
     ["about", "services", "hide", "hideOthers", "unhide", "quit"]);
   assert.deepEqual(template.slice(1).map(item => item.role),
     ["fileMenu", "editMenu", "viewMenu", "windowMenu", "help"]);
+  checkManualClose(template[1].submenu[0]);
+});
+
+function checkManualClose(item) {
+  assert.equal(item.role, undefined);
+  assert.equal(item.accelerator, undefined);
+  let closed = false;
+  item.click(item, { close: () => { closed = true; } });
+  assert.equal(closed, true);
+}
+
+test("startup strips the close accelerator from File on Mac and Window elsewhere", () => {
+  for (const role of ["filemenu", "windowmenu"]) {
+    const items = [{ role: "minimize" }, { role: "close", label: "Close" }];
+    const [menu] = startupMenuTemplate({ items: [{ role, submenu: { items } }] });
+    assert.equal(menu.submenu[0].role, "minimize");
+    checkManualClose(menu.submenu[1]);
+  }
 });
 
 test("macOS update menu label follows the selected language", () => {

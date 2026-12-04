@@ -7,7 +7,8 @@ async function fixture(t) {
   const component = await importWithFakeReact("src/renderer/src/features/browser/BrowserCard.tsx", "BrowserCard");
   component.__reset();
   const previous = { window: globalThis.window };
-  globalThis.window = { canvasTTY: { window: { isMacOS: true }, browser: {
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, canvasTTY: { window: { isMacOS: true }, browser: {
+    onTabShortcut: () => () => {},
     setViewport() {}, setInputFocused() {}, onCanvasPointer: () => () => {},
     onCanvasFreezeFrame: () => () => {}
   } } };

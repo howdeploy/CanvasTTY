@@ -85,6 +85,7 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
       this.emit("destroyed");
     }
     focus() {}
+    isFocused() { return false; }
     isCurrentlyAudible() { return false; }
     isBeingCaptured() { return false; }
     isDevToolsOpened() { return false; }

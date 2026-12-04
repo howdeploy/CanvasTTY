@@ -103,6 +103,7 @@ test("privileged browser IPC validates the trusted main renderer", async () => {
     "browserNewTab",
     "browserSelectTab",
     "browserCloseTab",
+    "browserTabAction",
     "browserNavigate",
     "browserBack",
     "browserForward",

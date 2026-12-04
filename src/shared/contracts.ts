@@ -1649,6 +1649,8 @@ export interface BrowserTabSnapshot {
 
 export type BrowserTabLifecycleState = "paused" | "sleeping";
 
+export type BrowserTabAction = "new" | "close" | "reopen" | "next" | "previous";
+
 export interface BrowserSnapshot {
   tabs: BrowserTabSnapshot[];
   activeTabId: string | null;
@@ -2176,6 +2178,8 @@ export interface CanvasTTYApi {
     newTab(url?: string): Promise<BrowserSnapshot>;
     selectTab(id: string): Promise<BrowserSnapshot>;
     closeTab(id: string): Promise<BrowserSnapshot>;
+    tabAction(action: BrowserTabAction): Promise<BrowserSnapshot>;
+    onTabShortcut(listener: (action: BrowserTabAction) => void): () => void;
     navigate(id: string, value: string): Promise<BrowserSnapshot>;
     back(id: string): Promise<BrowserSnapshot>;
     forward(id: string): Promise<BrowserSnapshot>;
@@ -2399,6 +2403,8 @@ export const IPC = {
   browserNewTab: "browser:new-tab",
   browserSelectTab: "browser:select-tab",
   browserCloseTab: "browser:close-tab",
+  browserTabAction: "browser:tab-action",
+  browserTabShortcut: "browser:tab-shortcut",
   browserNavigate: "browser:navigate",
   browserBack: "browser:back",
   browserForward: "browser:forward",

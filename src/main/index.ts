@@ -105,7 +105,7 @@ import { startupPageUrl } from "./startupPage";
 import { mainWindowChromeOptions } from "./windowChrome";
 import { markMainBoot, mainBootMarks } from "./bootMarks";
 import { attachEditContextMenu } from "./editContextMenu";
-import { macApplicationMenuTemplate } from "./macApplicationMenu";
+import { macApplicationMenuTemplate, startupMenuTemplate } from "./macApplicationMenu";
 import { configureCanvasLinkStartup, installCanvasLink } from "./services/canvasLink";
 import { connectedLaunchEnvironment } from "../agent-runtime/launch-environment.mjs";
 
@@ -1361,6 +1361,8 @@ if (hasSingleInstanceLock) {
   void app.whenReady()
     .then(() => {
       markMainBoot("appReady");
+      const menu = Menu.getApplicationMenu();
+      if (menu) Menu.setApplicationMenu(Menu.buildFromTemplate(startupMenuTemplate(menu)));
       // Register before creating/loading any renderer: its URLLoaderFactory snapshots
       // custom handlers. Registering after service startup yields UNKNOWN_URL_SCHEME.
       protocol.handle("canvastty-preview", request => proxyDuoAsset(request,()=>filePreviewService?.protocolResponse(request)

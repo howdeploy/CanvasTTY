@@ -1060,7 +1060,14 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       const locale = settings.get().locale;
       if (locale === installedLocale) return;
       Menu.setApplicationMenu(Menu.buildFromTemplate(
-        macApplicationMenuTemplate("CanvasTTY", locale, () => checkUpdatesFromMenu?.())
+        macApplicationMenuTemplate(
+          "CanvasTTY", locale, () => checkUpdatesFromMenu?.(),
+          options => {
+            const parent = BrowserWindow.getFocusedWindow();
+            return parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+          },
+          () => app.quit()
+        )
       ));
       installedLocale = locale;
     };

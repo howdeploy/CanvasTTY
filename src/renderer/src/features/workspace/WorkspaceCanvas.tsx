@@ -59,7 +59,7 @@ import { TerminalCard } from "../terminal/TerminalCard";
 import { PersistentTerminalCardHost } from "../terminal/PersistentTerminalCardHost";
 import { shouldTogglePixelSkinMasterView } from "../terminal/terminalShortcuts";
 import { isPixelSkinThemeId } from "../skins/skinCatalog";
-import { isPixelSkinPackId, usePixelSkinPackAssets } from "../skins/SkinAssets";
+import { isPixelSkinPackId, usePixelSkinPackAsset } from "../skins/SkinAssets";
 import { CanvasMinimap } from "./CanvasMinimap";
 import type { BrowserCanvasHudPanelId } from "../../../../shared/browserCanvasHud";
 import { openHudDialog } from "./browserHudFocus";
@@ -1124,11 +1124,11 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
 
   const themeBackground = (BUNDLED_CANVAS_BACKGROUND_IDS as readonly string[]).includes(settings.canvasBackground)
     ? settings.canvasBackground : undefined;
-  const backgroundPack = usePixelSkinPackAssets(
-    isPixelSkinPackId(settings.canvasBackground) ? settings.canvasBackground : null
+  const backgroundPack = usePixelSkinPackAsset(
+    isPixelSkinPackId(settings.canvasBackground) ? settings.canvasBackground : null, "background"
   );
-  const packBackground = backgroundPack?.background;
-  const backgroundMedia = backgroundPack?.media.background;
+  const packBackground = backgroundPack?.url;
+  const backgroundMedia = backgroundPack?.media;
 
   const getTerminalBackground = (sessionId: string) => {
     const o = settings.terminalBackgroundOverrides[sessionId];
@@ -1296,7 +1296,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     <div
       ref={viewport}
       data-theme-background={themeBackground ?? (packBackground || isWallpaperId(settings.canvasBackground) ? "custom" : undefined)}
-      style={themeBackground || packBackground ? { backgroundImage: packBackground && !backgroundMedia?.animated ? `url("${packBackground}")` : undefined, backgroundSize: settings.canvasBackgroundFit ?? "contain" } : undefined}
+      style={themeBackground || packBackground ? { backgroundImage: packBackground && !backgroundMedia?.animated ? `url("${packBackground}")` : undefined, backgroundSize: settings.canvasBackgroundFit ?? "cover" } : undefined}
       className={`workspace pattern-${settings.pattern} ${pointerNavigation.panning ? "workspace--panning" : ""} ${wheelNavigation.zooming ? "workspace--zooming" : ""} ${wheelNavigation.wheelPanning ? "workspace--wheel-panning" : ""} ${canvasOverrideActive ? "workspace--canvas-override" : ""} ${autoSortMarked.size > 0 ? "workspace--auto-sorting" : ""}`}
       onPointerDownCapture={(event) => {
         if (openRadialLauncher(event)) return;
@@ -1396,7 +1396,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
         media={backgroundMedia} className="workspace__live-background"
         errorLabel={settings.locale === "ru" ? "Не удалось воспроизвести фон. Выберите другой файл в настройках оформления." : "Background playback failed. Choose another file in Appearance settings."}
         paused={settings.canvasBackgroundPaused}
-        style={{ "--skin-background-fit": settings.canvasBackgroundFit ?? "contain" } as React.CSSProperties} />}
+        style={{ "--skin-background-fit": settings.canvasBackgroundFit ?? "cover" } as React.CSSProperties} />}
       <div ref={scene} className="workspace__scene">
         <div className={`workspace__regions ${homeEditing ? "workspace__windows--hidden" : ""}`} aria-hidden={homeEditing}>
           {renderedCanvasRegions.map((region) => (

@@ -61,7 +61,7 @@ export function MascotsSettings({ locale, projects, onCreate, onOpen, onRetry, o
   };
 
   return <>
-    <section className="setting-group mascot-settings">
+    <section data-setting-label={ru ? "Ваши маскоты" : "Your mascots"} tabIndex={-1} className="setting-group mascot-settings">
       <h3>{ru ? "Ваши маскоты" : "Your mascots"}</h3>
       <p className="setting-group__description">{ru
         ? "Создавайте анимированных персонажей из PNG или JPG и размещайте их на канвасе."

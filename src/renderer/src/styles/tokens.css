@@ -1,6 +1,16 @@
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("../assets/vendor/sl-ui/text-input/instrument-sans-variable.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
-  font-family: "Trebuchet MS", "Segoe UI", sans-serif;
+  --font-sans: "Instrument Sans", "Trebuchet MS", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", monospace;
+  font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
 }
@@ -43,7 +53,7 @@
   --radius-md: 14px;
   --radius-lg: 20px;
   --radius-xl: 27px;
-  --font-mono: "JetBrains Mono", "Cascadia Code", monospace;
+  font-family: var(--font-sans);
 }
 
 .app--lilac {

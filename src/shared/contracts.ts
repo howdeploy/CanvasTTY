@@ -54,7 +54,7 @@ export const DEFAULT_PIXEL_SKIN_APERTURES: PixelSkinApertures = {
   detailed: { left: 14, right: 14, top: 18, bottom: 19 },
   master: { left: 15, right: 15, top: 21, bottom: 22 }
 };
-export interface PixelSkinPackSummary { media?: Partial<Record<PixelSkinSlot, SkinMediaInfo>>; id: PixelTerminalBorderSkinId; name: string; aperture: PixelSkinAperture; apertures: PixelSkinApertures; controls?: PixelSkinControls }
+export interface PixelSkinPackSummary { bundledSha256?: string; media?: Partial<Record<PixelSkinSlot, SkinMediaInfo>>; id: PixelTerminalBorderSkinId; name: string; aperture: PixelSkinAperture; apertures: PixelSkinApertures; controls?: PixelSkinControls }
 export interface PixelSkinPackInstallRequest { name: string; files: Record<PixelSkinSlot, Uint8Array>; aperture?: PixelSkinAperture; apertures?: PixelSkinApertures; controls?: PixelSkinControls }
 export interface PixelSkinZipInstallRequest { name: string; archive: Uint8Array; apertures?: PixelSkinApertures }
 export type TerminalBorderSkinId = "classic" | "minimal" | "glass" | "cyber" | "nord" | "gradient" | "cybercore" | "titanium" | "retro" | "sakura" | "matrix" | "forest-cabin" | "gold-black" | "cat" | "gothic-eclipse" | CustomTerminalBorderSkinId | PixelTerminalBorderSkinId;
@@ -526,6 +526,8 @@ export interface AppSettings {
   /** Base protection: deny-only hard rules for agents' tool calls (writes outside the folder, sudo, …). */
   baseProtectionEnabled: boolean;
   uiScale: number;
+  uiFont: string;
+  monoFont: string;
   canvasColor: CanvasColorId;
   canvasBackground: CanvasBackgroundId;
   homeAvatarWallpaper?: WallpaperId | null;
@@ -1990,6 +1992,7 @@ export interface CanvasTTYApi {
   evenG2: import('./evenG2.ts').EvenG2Api;
   canvasLink: import('./canvasLink.ts').CanvasLinkApi;
   appVersion(): Promise<string>;
+  systemFonts(): Promise<string[]>;
   clipboard: {
     readText(): Promise<string>;
     hasImage(): Promise<boolean>;
@@ -2026,7 +2029,7 @@ export interface CanvasTTYApi {
     list(): Promise<PixelSkinPackSummary[]>;
     install(request: PixelSkinPackInstallRequest): Promise<PixelSkinPackSummary>;
     installZip(request: PixelSkinZipInstallRequest): Promise<PixelSkinPackSummary>;
-    readAsset(id: PixelTerminalBorderSkinId, slot: PixelSkinSlot): Promise<Uint8Array | null>;
+    readAsset(id: PixelTerminalBorderSkinId, slot: PixelSkinSlot, source?: string): Promise<Uint8Array | null>;
     onChanged(listener: () => void): () => void;
   };
   agents: {
@@ -2407,6 +2410,7 @@ export const IPC = {
   canvasNavigationPointerGesture: "canvas-navigation:pointer-gesture",
   canvasNavigationOverrideState: "canvas-navigation:override-state",
   appVersion: "app:version",
+  systemFontsList: "system:fonts:list",
   updateStatus: "update:status",
   updateCheck: "update:check",
   updateDownload: "update:download",

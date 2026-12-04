@@ -480,9 +480,11 @@ export class BrowserCanvasGestureController {
 
   ensureFrame(): void {
     const tab = this.host.getActiveTab();
-    if (!tab || this.capturePromise) return;
-    const identity = frameIdentity(tab, this.host.getViewport());
-    if (!this.frameStore.frameFor(identity)) this.refreshFrame();
+    if (!tab) return;
+    const identity = frameIdentity(tab, this.relay?.source ?? this.host.getViewport());
+    // A resize can invalidate an in-flight capture. Queue its replacement unless
+    // the current capture already targets this viewport.
+    if (!this.frameStore.frameFor(identity) && !this.frameStore.isCapturing(identity)) this.refreshFrame();
   }
 
   refreshFrame(): void {

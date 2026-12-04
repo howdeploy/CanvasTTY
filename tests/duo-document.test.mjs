@@ -143,13 +143,13 @@ test('asset capability rejects arbitrary URLs, private media, non-shared plugins
  await assert.rejects(p.doc.resource('protocol',['canvastty-preview://root/file',null],()=>false,false),/not shared/);
 });
 test('large resource chunks are bounded, revocable and removed on disconnect',async()=>{
- const doc=new DuoDocumentService({get:()=>({...initial(),pluginCanvas:[{pluginId:'shared'}]}),update:async()=>initial()},async()=>({data:'x'.repeat(160000)}),async()=>new Response(''),()=>{},async()=>null);
+ const doc=new DuoDocumentService({get:()=>({...initial(),pluginCanvas:[{pluginId:'shared'}]}),update:async()=>initial()},async()=>({data:'x'.repeat(600000)}),async()=>new Response(''),()=>{},async()=>null);
  let allowed = true;
  const authorized = () => allowed;
- const first=await doc.resource(IPC.pluginsPlaylistsWrite,['shared'],authorized,true);assert.equal(first.data.length,128000);
+ const first=await doc.resource(IPC.pluginsPlaylistsWrite,['shared'],authorized,true);assert.equal(first.data.length,512000);
  allowed = false;
- await assert.rejects(doc.resource('chunk',[first.chunk,128000],authorized,false),/revoked/);
- doc.clear();await assert.rejects(doc.resource('chunk',[first.chunk,128000],()=>true,true),/expired/);
+ await assert.rejects(doc.resource('chunk',[first.chunk,512000],authorized,false),/revoked/);
+ doc.clear();await assert.rejects(doc.resource('chunk',[first.chunk,512000],()=>true,true),/expired/);
 });
 
 test('preload keeps rapid note edits pending across old polls, preserves guest profile and restores it on disconnect',async t=>{
@@ -336,7 +336,7 @@ test('discard an in-flight local skin read when the guest changes rooms', async 
 });
 
 test('a failed chunk releases only its host slot before the next read', async () => {
-  const bytes = new Uint8Array(310000).fill(11);
+  const bytes = new Uint8Array(600000).fill(11);
   const service = new DuoDocumentService({get:initial}, async () => bytes);
   const read = (channel, args) => service.resource(channel, args, () => false, false);
   const other = await Promise.all(Array.from({length:7}, () => read(IPC.pixelSkinsReadAsset, ['other','background'])));

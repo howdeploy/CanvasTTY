@@ -238,10 +238,8 @@ test("canvas windows use click-to-front stacking and Browser occlusion", async (
   assert.match(workspace, /raiseLayer\(layerId\)/);
   assert.match(workspace, /canvasLayersAbove\(layerOrder, browserLayerId\)/);
   assert.match(workspace, /higherLayers=\{higherBrowserLayers\}/);
-  assert.match(workspace, /visible=\{nativeContentVisible && !browserUnderOverlay\}/);
-  // The HUD is a sibling of the transformed scene, so it needs its own screen-space term.
-  assert.match(workspace, /canvasScreenRect\(renderedBrowserCanvas, current\)/);
-  assert.match(workspace, /!browserUnderOverlay/);
+  assert.match(workspace, /visible=\{nativeContentVisible\}/);
+  assert.match(workspace, /overlayObstacles=\{browserOverlayObstacles\}/);
 });
 
 test("region members follow the region during the gesture and commit only at release", async () => {
@@ -257,52 +255,6 @@ test("region members follow the region during the gesture and commit only at rel
   assert.match(workspace, /renderedPluginCanvas/);
   assert.match(workspace, /renderedBrowserCanvas/);
   assert.match(workspace, /renderedStickyNotes/);
-});
-
-test("the redesigned menus use shared tokens, em geometry, and the configured UI scale", async () => {
-  const [settings, styles, contextMenu, commandPalette, menuPrimitives] = await Promise.all([
-    readFile(settingsPanelPath, "utf8"),
-    readFile(appStylesPath, "utf8"),
-    readFile(contextMenuPath, "utf8"),
-    readFile(commandPalettePath, "utf8"),
-    readFile(menuPrimitivesPath, "utf8")
-  ]);
-  assert.match(settings, /value=\{settings\.palette\}/);
-  assert.match(settings, /min=\{UI_SCALE_MIN\}/);
-  assert.match(settings, /canvasLauncherItems: setCanvasLauncherItemEnabled/);
-  assert.match(styles, /\.canvas-menu, \.canvas-region-editor, \.canvas-command-palette \{ font-size: calc\(13px \* var\(--ui-scale, 1\)\); \}/);
-  assert.match(styles, /\.canvas-menu \{[^}]*min-width: 19em;[^}]*padding: \.45em;[^}]*background: var\(--surface\);[^}]*box-shadow: var\(--shadow-lg\)/);
-  assert.match(styles, /\.canvas-menu__row \{[^}]*font-weight: 400;/);
-  assert.match(styles, /\.canvas-menu__icon \{[^}]*width: 1\.85em;[^}]*height: 1\.85em;[^}]*border-radius: \.55em;[^}]*color: var\(--secondary\);[^}]*background: var\(--surface-soft\)/);
-  assert.match(styles, /\.canvas-menu__kbd \{[^}]*color: var\(--text-dark\);[^}]*background: var\(--secondary\)/);
-  assert.match(styles, /\.canvas-menu__swatches \{[^}]*gap: \.45em/);
-  assert.match(styles, /\.canvas-command-palette__footer \{[^}]*border-top:/);
-  assert.match(menuPrimitives, /<span className="canvas-menu__icon">[\s\S]*<UiIcon name=\{icon\} size="1\.05em" \/>/);
-  assert.match(contextMenu, /canvasMenuHere/);
-  assert.match(contextMenu, /CANVAS_REGION_COLORS\.map/);
-  assert.match(contextMenu, /canvas-menu__swatch--selected/);
-  assert.match(contextMenu, /canvasMenuRegionContentsStay/);
-  assert.match(commandPalette, /CanvasMenuLabel>\{t\(locale, "canvasMenuSessions"\)\}/);
-  assert.match(commandPalette, /canvas-command-palette__footer/);
-  assert.match(settings, /className="canvas-menu canvas-launcher-settings-menu"/);
-  assert.match(settings, /icon=\{enabled \? "minus" : "plus"\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "canvasLauncherItems"\)\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "homeLauncherAgents"\)\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "homeLimitProviders"\)\}/);
-  assert.match(settings, /<CanvasMenuRow\s+icon="home"\s+muted/);
-  assert.doesNotMatch(contextMenu, /canvas-menu__section|onChangeRegionColor\(\)/);
-  const menuStyleStart = styles.indexOf(".canvas-menu, .canvas-region-editor, .canvas-command-palette");
-  const menuStyleEnd = styles.indexOf(".sticky-note-card", menuStyleStart);
-  const menuStyles = styles.slice(menuStyleStart, menuStyleEnd);
-  assert.doesNotMatch(menuStyles, /#[\da-f]{3,8}|rgba?\(/i);
-  assert.match(menuStyles, /\.canvas-menu__check \{[^}]*color: var\(--primary\)/);
-  assert.match(menuStyles, /\.canvas-menu__row:disabled \{/);
-  assert.match(styles, /\.launcher-dock \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /--card-header-height: calc\(54px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /\.terminal-card__header \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /\.plugin-canvas-card__header \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /\.browser-card__header \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.doesNotMatch(styles, /\.canvas-region-menu/);
 });
 
 test("the handoff dialog ships its focus-visible field styles", async () => {

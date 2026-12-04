@@ -1,4 +1,4 @@
-.settings-tabs { overflow-y: auto; scrollbar-width: thin; }
+.settings-tabs { overflow: clip; }
 .mascot-settings { padding-top: 1.1em; }
 .mascot-settings > .setting-group__description { margin-bottom: 1.3em; }
 .mascot-settings__list { display: grid; gap: 9px; margin-bottom: 16px; }

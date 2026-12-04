@@ -105,7 +105,7 @@ import { startupPageUrl } from "./startupPage";
 import { mainWindowChromeOptions } from "./windowChrome";
 import { markMainBoot, mainBootMarks } from "./bootMarks";
 import { attachEditContextMenu } from "./editContextMenu";
-import { macApplicationMenuTemplate } from "./macApplicationMenu";
+import { macApplicationMenuTemplate, startupMenuTemplate } from "./macApplicationMenu";
 import { configureCanvasLinkStartup, installCanvasLink } from "./services/canvasLink";
 import { connectedLaunchEnvironment } from "../agent-runtime/launch-environment.mjs";
 
@@ -127,7 +127,11 @@ if (process.env.CANVASTTY_USER_DATA_DIR) {
   if (!isAbsolute(process.env.CANVASTTY_USER_DATA_DIR)) throw new Error("CANVASTTY_USER_DATA_DIR must be absolute");
   app.setPath("userData", process.env.CANVASTTY_USER_DATA_DIR);
   delete process.env.CANVASTTY_USER_DATA_DIR;
+} else if (!app.isPackaged) {
+  // Keep unpackaged dev builds in a dedicated persistent profile separate from release CanvasTTY.
+  app.setPath("userData", join(app.getPath("appData"), "CanvasTTY-Dev"));
 }
+const skipSessionReopen = process.argv.includes("--no-reopen") || process.env.CANVASTTY_NO_REOPEN === "1";
 
 const diagnostics = new DiagnosticLog(join(app.getPath("userData"), "logs"));
 diagnostics.captureConsole();
@@ -341,12 +345,31 @@ function createWindow(): BrowserWindow {
   // Both handlers are registered before the first load: a close landing inside
   // that load has to be visible to the load's own failure handling, and the dead
   // window must not stay in `mainWindow` until the load settles.
+  let hidingAfterFullScreen = false;
   window.on("close", (event) => {
     // macOS keeps the application and its PTYs alive after the red close button.
     // Keep their parser/renderer too: destroying it stalls output at backpressure
     // and rebuilds every terminal and skin when the Dock reopens the window.
     if (process.platform === "darwin" && !shutdownRunning && !shutdownComplete) {
       event.preventDefault();
+      // Hiding a BrowserWindow while macOS native fullscreen is active leaves
+      // the user stranded on an empty black fullscreen Space. Exit fullscreen first.
+      if (typeof window.isFullScreen === "function" && window.isFullScreen()) {
+        if (!hidingAfterFullScreen) {
+          hidingAfterFullScreen = true;
+          window.once("leave-full-screen", () => {
+            hidingAfterFullScreen = false;
+            if (!window.isDestroyed() && !shutdownRunning && !shutdownComplete) {
+              window.hide();
+            }
+          });
+          window.setFullScreen(false);
+        }
+        return;
+      }
+      if (typeof window.isSimpleFullScreen === "function" && window.isSimpleFullScreen()) {
+        window.setSimpleFullScreen(false);
+      }
       window.hide();
       return;
     }
@@ -412,6 +435,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     wallpapers.initialize(),
     pluginManager.load()
   ]);
+  providerClis.setOverrides(settings.get().providerCliOverrides);
   // The renderer is already loading: what its first frame reads (settings, appearance, CLI availability, installed
   // plugins, window chrome) answers from here on; every other call waits in the gate for its own service group.
   protocol.handle("canvastty-plugin", (request) => proxyDuoAsset(request,()=>pluginManager!.protocolResponse(request.url)));
@@ -726,7 +750,9 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // OpenCode's auto profile runs shell commands without asking only while base protection guards them.
   terminalManager.configureBaseProtection(() => settings.get().baseProtectionEnabled);
   const terminalSessionStore = new TerminalSessionStore(userDataPath);
-  terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode);
+  if (!skipSessionReopen) {
+    terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode);
+  }
   agentChatHistory = new AgentChatHistoryService(settings, providerClis, terminalManager, hermesHomeDirectory);
 
   // Plugin services see card events and control only the cards they start (EP-4).
@@ -870,16 +896,30 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   };
   await applyAgentControlSetting(settings.get().agentControlEnabled);
   // Restored orchestrators need their private control grant at PTY launch, just like new cards.
-  await terminalManager.restorePersistedSessions();
+  if (!skipSessionReopen) {
+    await terminalManager.restorePersistedSessions();
+  }
   limitsService = new LimitsService(providerClis, app.getVersion(), {
     ...(process.platform === "win32"
       ? { resolveCodexProxy: (url: string) => session.defaultSession.resolveProxy(url) }
       : {})
   });
   // Read-only accounting collection; history is stored in the normal app userData directory.
+  // Only poll quota providers that the user has enabled for HOME limits so disabled CLIs
+  // (e.g. codex app-server) are never spawned in the background.
   usageHistory = new UsageHistoryService({
     directory: userDataPath,
-    limits: limitsService,
+    limits: {
+      getProviders: (providers) => {
+        const currentSettings = settings!.get();
+        const widgetEnabled = currentSettings.homeLayout.some((placement) => placement.widgetId === "core.limits");
+        if (!widgetEnabled || currentSettings.homeLimitProviders.length === 0) {
+          return Promise.resolve({ fetchedAt: Date.now(), providers: [] });
+        }
+        const enabled = new Set(currentSettings.homeLimitProviders);
+        return limitsService!.getProviders(providers.filter((provider) => enabled.has(provider)));
+      }
+    },
     createCollector: (state) => new LocalUsageCollector(homedir(), state, process.env)
   });
   await usageHistory.load();
@@ -936,7 +976,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     mascots: mascotManager,
     settings,
     recheckProviderClis: async () => {
-      providerClis!.refresh();
+      providerClis!.setOverrides(settings.get().providerCliOverrides);
       agentBrowserBridge?.providerClisRefreshed();
       void agentBrowserBridge?.warmProviderProbes().catch(() => undefined);
       await limitsService!.providerClisRefreshed();
@@ -1329,6 +1369,8 @@ if (hasSingleInstanceLock) {
   void app.whenReady()
     .then(() => {
       markMainBoot("appReady");
+      const menu = Menu.getApplicationMenu();
+      if (menu) Menu.setApplicationMenu(Menu.buildFromTemplate(startupMenuTemplate(menu)));
       // Register before creating/loading any renderer: its URLLoaderFactory snapshots
       // custom handlers. Registering after service startup yields UNKNOWN_URL_SCHEME.
       protocol.handle("canvastty-preview", request => proxyDuoAsset(request,()=>filePreviewService?.protocolResponse(request)

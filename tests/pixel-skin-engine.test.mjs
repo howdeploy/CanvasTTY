@@ -167,7 +167,7 @@ test("master terminal openings keep output within the themed frame", async () =>
   assert.match(css, /\.terminal-card\[data-pixel-skin="true"\] \.terminal-card__header\s*\{[^}]*z-index:\s*4;/s);
   assert.match(css, /--pixel-skin-top-inset/);
   assert.match(css, /--pixel-skin-bottom-inset/);
-  assert.match(css, /\.terminal-card__skin-drag--top\s*\{[^}]*height:\s*var\(--pixel-skin-top-inset\);/s);
+  assert.match(css, /\.terminal-card__skin-drag--top\s*\{[^}]*height:\s*[^;]*var\(--pixel-skin-top-inset\)/s);
   assert.match(css, /\.terminal-card\[data-pixel-skin="true"\]\s*\{[^}]*outline:\s*none;/s);
   assert.match(css, /\.terminal-card\[data-pixel-skin="true"\] \.terminal-card__summary\s*\{[^}]*inset:\s*var\(--pixel-skin-top-inset\)/s);
   assert.match(card, /skinDetailLevel\(skinDetail, forceMasterDetail \|\| session\.role === "orchestrator"\)/);

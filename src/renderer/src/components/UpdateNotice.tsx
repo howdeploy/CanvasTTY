@@ -1,4 +1,5 @@
 import type { LocaleId } from "../../../shared/contracts";
+import { UiIcon } from "./UiIcon";
 import { updateNoticeAction, type UpdateNotice as UpdateNoticeStatus, type UpdateNoticeAction } from "../lib/updateNotice";
 
 interface UpdateNoticeProps {
@@ -32,7 +33,7 @@ export function UpdateNotice({ status, locale, pending, onOpen, onAction, onDism
         {status.type === "downloading" && <progress max={100} value={status.percent} aria-label={ru ? "Прогресс загрузки обновления" : "Update download progress"} />}
       </div>
       {action && <button type="button" className="update-notice__action" disabled={pending} onClick={() => onAction(action)} aria-label={action === "install" ? (ru ? "Установить обновление и перезапустить CanvasTTY" : "Install update and restart CanvasTTY") : undefined}>{actionLabel}</button>}
-      {status.type !== "downloading" && <button type="button" className="update-notice__dismiss" onClick={onDismiss} aria-label={ru ? "Закрыть уведомление об обновлении" : "Dismiss update notification"}>×</button>}
+      {status.type !== "downloading" && <button type="button" className="update-notice__dismiss" onClick={onDismiss} aria-label={ru ? "Закрыть уведомление об обновлении" : "Dismiss update notification"}><UiIcon name="close" size="0.9em" /></button>}
     </aside>
   );
 }

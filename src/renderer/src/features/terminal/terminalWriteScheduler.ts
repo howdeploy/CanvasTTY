@@ -9,6 +9,7 @@ interface PendingWrite {
 interface Writer {
   write(data: string, parsed: () => void): void;
   onError(error: unknown): void;
+  chunkSize: number;
   queue: PendingWrite[];
   parsing: boolean;
   disposed: boolean;
@@ -24,8 +25,13 @@ export class TerminalWriteScheduler {
     this.schedule = schedule;
   }
 
-  create(write: Writer["write"], onError: Writer["onError"]): { write(data: string, parsed?: () => void): void; dispose(): void } {
-    const writer: Writer = { write, onError, queue: [], parsing: false, disposed: false };
+  create(
+    write: Writer["write"],
+    onError: Writer["onError"],
+    options?: { chunkSize?: number }
+  ): { write(data: string, parsed?: () => void): void; dispose(): void } {
+    const chunkSize = Math.max(WRITE_CHUNK_CHARS, Math.floor(options?.chunkSize ?? WRITE_CHUNK_CHARS));
+    const writer: Writer = { write, onError, chunkSize, queue: [], parsing: false, disposed: false };
     return {
       write: (data, parsed) => {
         if (writer.disposed) return;
@@ -60,11 +66,15 @@ export class TerminalWriteScheduler {
     const parts: string[] = [];
     const callbacks: Array<() => void> = [];
     let size = 0;
-    while (writer.queue.length && size < WRITE_CHUNK_CHARS) {
+    while (writer.queue.length && size < writer.chunkSize) {
       const next = writer.queue[0];
-      let end = Math.min(next.data.length, next.offset + WRITE_CHUNK_CHARS - size);
-      // xterm retains escape/parser state between writes; keep UTF-16 pairs together as well.
+      let end = Math.min(next.data.length, next.offset + writer.chunkSize - size);
+      // xterm retains escape/parser state between writes; keep UTF-16 pairs and short CSI preambles intact.
       if (end < next.data.length && /[\uD800-\uDBFF]/u.test(next.data[end - 1]) && /[\uDC00-\uDFFF]/u.test(next.data[end])) end--;
+      if (end < next.data.length && end - next.offset > 32) {
+        const escIndex = next.data.indexOf("\x1b[", end - 24);
+        if (escIndex > next.offset && escIndex < end) end = escIndex;
+      }
       if (end === next.offset && end < next.data.length) break;
       parts.push(next.data.slice(next.offset, end));
       size += end - next.offset;

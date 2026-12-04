@@ -35,13 +35,24 @@ interface XtermViewportCore {
 }
 
 /** Keep the viewport across a TUI's clear-and-replay of normal history. */
-export function attachTerminalRedrawViewport(terminal: Terminal): () => void {
+export function attachTerminalRedrawViewport(
+  terminal: Terminal,
+  onPendingChange?: (pending: boolean) => void
+): () => void {
   let pending: number | undefined;
+  const setPending = (next: number | undefined): void => {
+    const wasPending = pending !== undefined;
+    pending = next;
+    const isPending = pending !== undefined;
+    if (wasPending !== isPending) onPendingChange?.(isPending);
+  };
   const erase = terminal.parser.registerCsiHandler({ final: "J" }, (params) => {
     const buffer = terminal.buffer.active;
     if (params[0] === 3 && buffer.type === "normal") {
       // ponytail: replay has no stable line IDs; keep relative position through TUI rewrapping.
-      pending ??= buffer.baseY === 0 ? 1 : buffer.viewportY / buffer.baseY;
+      if (pending === undefined) {
+        setPending(buffer.baseY === 0 ? 1 : buffer.viewportY / buffer.baseY);
+      }
     }
     // Let xterm execute the erase; retaining old rows would duplicate TUI history.
     return false;
@@ -49,20 +60,26 @@ export function attachTerminalRedrawViewport(terminal: Terminal): () => void {
   // Codex clears just before starting its synchronized replay. Keep the anchor
   // across that boundary, but discard it for ordinary output or new input.
   const lineFeed = terminal.onLineFeed(() => {
-    if (!terminal.modes.synchronizedOutputMode) pending = undefined;
+    if (!terminal.modes.synchronizedOutputMode) setPending(undefined);
   });
-  const input = terminal.onData(() => { pending = undefined; });
+  const input = terminal.onData(() => { setPending(undefined); });
   const endFrame = terminal.parser.registerCsiHandler({ prefix: "?", final: "l" }, (params) => {
     if (!params.includes(2026) || pending === undefined) return false;
     const position = pending;
-    pending = undefined;
     const buffer = terminal.buffer.active;
     if (buffer.type === "normal") {
       scrollTerminalToLine(terminal, Math.round(position * buffer.baseY), position === 1);
     }
+    setPending(undefined);
     return false;
   });
-  return () => { erase.dispose(); lineFeed.dispose(); input.dispose(); endFrame.dispose(); };
+  return () => {
+    setPending(undefined);
+    erase.dispose();
+    lineFeed.dispose();
+    input.dispose();
+    endFrame.dispose();
+  };
 }
 
 function scrollTerminalToLine(terminal: TerminalViewport, line: number, pinned: boolean): void {

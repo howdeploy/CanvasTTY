@@ -297,3 +297,11 @@ test("a stale or missing read binding resolves to null so no old content can ren
   assert.equal(resolveActiveFileRead(null, binding), null);
   assert.equal(resolveActiveFileRead("old.txt", null), null);
 });
+
+test("uses only own listings for folder names inherited from Object.prototype", () => {
+  for (const name of ["constructor", "toString", "__proto__"]) {
+    assert.equal(buildFileTree([dir(name)], {})[0].children, null);
+    const child = file("notes.md", name + "/notes.md");
+    assert.deepEqual(buildFileTree([dir(name)], { [name]: [child] })[0].children, [{ entry: child, children: null }]);
+  }
+});

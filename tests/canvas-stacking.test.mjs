@@ -15,6 +15,7 @@ import {
   snapTargetGetters,
   reconcileCanvasLayerOrder
 } from "../src/renderer/src/features/workspace/canvasStacking.ts";
+import { browserViewportLayout } from "../src/renderer/src/features/browser/browserOverlayClip.ts";
 import { canvasWorldRect } from "../src/renderer/src/features/workspace/canvasSelectionGesture.ts";
 import { MAX_BROWSER_CARD_OCCLUSIONS } from "../src/shared/browserViewportCoverage.ts";
 
@@ -142,8 +143,8 @@ test("a drag or resize cancelled by lost pointer capture snaps the card back to 
     const state = { current: { pointerId: 1 } };
     const saved = bounds(10, 20);
     const applied = [];
-    const cancel = new Function("dragState", "resizeState", "session", "applyLiveBounds",
-      `${stripTypeScriptTypes(`${body}};`)} return ${name};`)(state, state, saved, value => applied.push(value));
+    const cancel = new Function("dragState", "resizeState", "session", "applyLiveBounds", "stopDuoDragStream",
+      `${stripTypeScriptTypes(`${body}};`)} return ${name};`)(state, state, saved, value => applied.push(value), () => {});
     cancel({ pointerId: 2 });
     assert.deepEqual(applied, [], `${name}: another pointer cannot cancel`);
     cancel({ pointerId: 1 });
@@ -195,4 +196,24 @@ test("snap targets are built only when a card's drag starts, from the layout of 
     assert.equal((text.match(/snapTargets: snapEnabled \? getSnapTargets\(\) : \[\]/gu) ?? []).length, starts,
       `${card} takes its targets only when header/mascot drag or resize starts`);
   }
+});
+
+test("HUD clipping keeps a usable native page and combines HUD and card coverage for previews", () => {
+  const workspace = { left: 10, top: 50, width: 800, height: 600, right: 810, bottom: 650 };
+  const page = { left: 110, top: 150, width: 400, height: 300, right: 510, bottom: 450 };
+  const hud = [bounds(100, 100, 100, 300)];
+  const layout = (cards, overlays = hud, native = true) => browserViewportLayout(page, workspace, cards, overlays, native);
+  // Clipping an unobstructed page to itself rounds both edges inward at fractional zoom.
+  assert.deepEqual(layout([], [bounds(0, 0, 20, 20)]), {
+    clipBounds: { x: 10, y: 50, width: 800, height: 600 }
+  });
+  assert.deepEqual(layout([]), { clipBounds: { x: 210, y: 150, width: 300, height: 300 } });
+  const right = { left: 210, top: 150, right: 510, bottom: 450 };
+  assert.equal(layout([right]).cardOcclusion, "full");
+  const partial = layout([{ ...right, left: 310 }]);
+  assert.equal(partial.cardOcclusion, "partial");
+  assert.deepEqual(partial.clipBounds, { x: 10, y: 50, width: 800, height: 600 });
+  assert.equal(layout([], hud, false).cardOcclusion, "partial");
+  assert.equal(layout([], [bounds(100, 100, 350, 300)]).cardOcclusion, "partial");
+  assert.equal(layout([], [bounds(100, 100, 400, 300)]).cardOcclusion, "full");
 });

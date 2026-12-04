@@ -79,6 +79,38 @@ export function useSlidingIndicator(
   return state;
 }
 
+export function SlToggleSwitch({
+  checked,
+  ariaLabel,
+  title,
+  disabled = false,
+  onChange
+}: {
+  checked: boolean;
+  ariaLabel: string;
+  title?: string;
+  disabled?: boolean;
+  onChange(checked: boolean): void;
+}): React.JSX.Element {
+  return (
+    <span className="sl-toggle__switch sl-toggle__switch--compact" data-checked={String(checked)}>
+      <input
+        className="sl-toggle__input"
+        type="checkbox"
+        role="switch"
+        checked={checked}
+        disabled={disabled}
+        aria-label={ariaLabel}
+        title={title}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span className="sl-toggle__track" aria-hidden="true">
+        <span className="sl-toggle__thumb" />
+      </span>
+    </span>
+  );
+}
+
 export function SettingGroup({
   label,
   description,
@@ -92,6 +124,17 @@ export function SettingGroup({
   disclosure?: { expand: string; collapse: string };
   children: ReactNode;
 }): React.JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const sectionRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const node = sectionRef.current;
+    if (!disclosure || !node) return;
+    const onExpand = (): void => setExpanded(true);
+    node.addEventListener("canvastty:expand-collapsible", onExpand);
+    return () => node.removeEventListener("canvastty:expand-collapsible", onExpand);
+  }, [disclosure]);
+
   const copy = (
     <div className="setting-group__copy">
       <h3>{label}</h3>
@@ -100,16 +143,35 @@ export function SettingGroup({
   );
   if (disclosure) {
     return (
-      <details data-setting-label={label} tabIndex={-1} className="setting-group setting-group--field setting-group--stacked setting-group--collapsible">
-        <summary>
+      <section
+        ref={sectionRef}
+        data-setting-label={label}
+        data-collapsible="true"
+        data-expanded={expanded ? "true" : "false"}
+        tabIndex={-1}
+        className={`setting-group setting-group--field setting-group--stacked setting-group--collapsible${expanded ? " setting-group--open" : ""}`}
+      >
+        <button
+          type="button"
+          className="setting-group__summary"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+        >
           {copy}
           <span className="setting-inline-action setting-group__disclosure">
             <span className="setting-group__expand">{disclosure.expand}</span>
             <span className="setting-group__collapse">{disclosure.collapse}</span>
+            <span className="setting-group__chevron" aria-hidden="true">
+              <UiIcon name="chevron" size="1em" />
+            </span>
           </span>
-        </summary>
-        <div className="setting-group__control">{children}</div>
-      </details>
+        </button>
+        <div className="setting-group__collapse-shell" aria-hidden={!expanded}>
+          <div className="setting-group__collapse-inner">
+            <div className="setting-group__control">{children}</div>
+          </div>
+        </div>
+      </section>
     );
   }
   return (

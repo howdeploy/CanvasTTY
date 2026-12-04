@@ -9,6 +9,7 @@ import type {
   BrowserCardOcclusion,
   BrowserDownloadSnapshot,
   BrowserSnapshot,
+  BrowserTabAction,
   BrowserTabSnapshot,
   BrowserViewportSurface,
   FocusActivation,
@@ -17,13 +18,14 @@ import type {
   SessionBounds
 } from "../../../../shared/contracts";
 import { BROWSER_PROVIDER_COLORS } from "../../../../shared/contracts";
+import { browserTabShortcut } from "../../../../shared/browserTabShortcut";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { shouldActivateCanvasFromClick } from "../workspace/focus";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
 import { browserCanvasWidgetId } from "../workspace/canvasWidgetFocus";
-import { canvasCardOcclusions } from "../workspace/canvasStacking";
 import { browserCardPresentation } from "./browserCardPresentation";
+import { browserViewportLayout } from "./browserOverlayClip";
 
 interface BrowserCardProps {
   browser: BrowserSnapshot;
@@ -33,6 +35,8 @@ interface BrowserCardProps {
   camera: CameraStore;
   visible: boolean;
   previewAllowed?: boolean;
+  /** Workspace-relative HUD rectangles that the native Browser clip avoids so the exposed page stays live. */
+  overlayObstacles?: readonly SessionBounds[];
   stackIndex: number;
   higherLayers: readonly string[];
   uiScale: number;
@@ -78,6 +82,7 @@ export function BrowserCard({
   camera: cameraStore,
   visible,
   previewAllowed = visible,
+  overlayObstacles = [],
   stackIndex,
   higherLayers,
   uiScale,
@@ -155,16 +160,18 @@ export function BrowserCard({
     setSize(bounds.size);
   }, [bounds]);
 
+  const addressTab = useRef(activeTab?.id);
   useEffect(() => {
-    if (!addressFocused.current) setAddress(activeTab?.url ?? "");
+    if (!addressFocused.current || addressTab.current !== activeTab?.id) setAddress(activeTab?.url ?? "");
+    addressTab.current = activeTab?.id;
   }, [activeTab?.id, activeTab?.url]);
 
   useEffect(() => {
     setDialogPrompt(browser.pendingDialog?.defaultPrompt ?? "");
   }, [browser.pendingDialog?.defaultPrompt, browser.pendingDialog?.openedAt]);
 
-  const viewportState = useRef({ surface, zoom, showAgentPresence });
-  viewportState.current = { surface, zoom, showAgentPresence };
+  const viewportState = useRef({ surface, zoom, showAgentPresence, overlayObstacles });
+  viewportState.current = { surface, zoom, showAgentPresence, overlayObstacles };
 
   const reportViewport = useCallback((): void => {
     const element = viewport.current;
@@ -177,11 +184,15 @@ export function BrowserCard({
       height: Math.round(bounds.height * 256) / 256
     };
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
-    const coverage = (viewportState.current.surface === "native" || viewportState.current.surface === "snapshot") && clipRect
-      ? canvasCardOcclusions(rect, clipRect, higherCards.current.map((card) => card.getBoundingClientRect()))
+    const state = viewportState.current;
+    // On macOS a WebContentsView can paint outside its parent clip and over the HUD.
+    const canClipNative = state.surface === "native" && !window.canvasTTY.window.isMacOS;
+    const coverage = clipRect && (state.surface === "native" || state.surface === "snapshot")
+      ? browserViewportLayout(rect, clipRect, higherCards.current.map((card) => card.getBoundingClientRect()),
+          state.overlayObstacles, canClipNative)
       : {};
     const { width, height } = rect;
-    const { zoom } = viewportState.current;
+    const { zoom } = state;
     const pixelRatio = window.devicePixelRatio;
     const previous = lastFrameViewport.current;
     if (previous.width !== width || previous.height !== height || previous.zoom !== zoom || previous.pixelRatio !== pixelRatio) {
@@ -190,21 +201,12 @@ export function BrowserCard({
     const { generation } = lastFrameViewport.current;
     setComposition((current) => current.cardOcclusion === coverage.cardOcclusion && current.generation === generation
       ? current : { cardOcclusion: coverage.cardOcclusion, generation });
-    const state = viewportState.current;
     window.canvasTTY.browser.setViewport({
       x: rect.left,
       y: rect.top,
       width: rect.width,
       height: rect.height,
       surface: state.surface,
-      ...(clipRect ? {
-        clipBounds: {
-          x: clipRect.left,
-          y: clipRect.top,
-          width: clipRect.width,
-          height: clipRect.height
-        }
-      } : {}),
       canvasScale: state.zoom,
       showAgentPresence: state.showAgentPresence,
       ...coverage,
@@ -222,7 +224,7 @@ export function BrowserCard({
 
   useLayoutEffect(() => {
     reportViewport();
-  }, [camera.x, camera.y, position, reportViewport, showAgentPresence, size, surface, zoom]);
+  }, [camera.x, camera.y, overlayObstacles, position, reportViewport, showAgentPresence, size, surface, zoom]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -422,11 +424,33 @@ export function BrowserCard({
     setSize(next.size);
   };
 
-  const run = (action: () => Promise<unknown>): void => {
+  const run = useCallback((action: () => Promise<unknown>): void => {
     void action().catch((error: unknown) => {
       onError(error instanceof Error ? error.message : t(locale, "browserActionFailed"));
     });
-  };
+  }, [locale, onError]);
+
+  useEffect(() => {
+    const dispatch = (action: BrowserTabAction): void => run(() => window.canvasTTY.browser.tabAction(action));
+    const unsubscribe = remote ? undefined : window.canvasTTY.browser.onTabShortcut(dispatch);
+    const keyDown = (event: KeyboardEvent): void => {
+      const target = event.target;
+      const inCard = target instanceof Element && target.closest(".browser-card");
+      if (!inCard && !(focused && visible && target === document.body)) return;
+      const action = browserTabShortcut({
+        code: event.code, meta: event.metaKey, control: event.ctrlKey, shift: event.shiftKey, alt: event.altKey
+      }, window.canvasTTY.window.isMacOS);
+      if (!action) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) dispatch(action);
+    };
+    window.addEventListener("keydown", keyDown, true);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("keydown", keyDown, true);
+    };
+  }, [focused, visible, remote, run]);
 
   const submitAddress = (event: React.FormEvent<HTMLFormElement>): void => {
     event.preventDefault();

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { CanvasTTYApi, ProviderId, SessionSnapshot, TerminalDataEvent } from "../../../../shared/contracts";
 import type { DuoCard, DuoCommand, DuoReply } from "../../../../shared/canvasDuo";
-import { mergeDuoSnapshot } from '../../../../shared/canvasDuo.ts';
+import { duoInputChunk, mergeDuoSnapshot } from '../../../../shared/canvasDuo.ts';
 
 type View = { reply: DuoReply | null; error: string; connected: boolean };
 let view: View = { reply: null, error: "", connected: false };
@@ -68,7 +68,7 @@ export function duoTerminalTransport(local: CanvasTTYApi["terminal"]): CanvasTTY
       requireConnection();
       if (!guest() || view.reply?.state.workspaceId !== pending.workspaceId || !card(id).control) throw new Error("Duo: input permission changed. Pending input discarded.");
       lastInputAt = performance.now();
-      const text = pending.text.slice(0, 4096);
+      const text = duoInputChunk(pending.text);
       pending.text = pending.text.slice(text.length);
       await duoWorkspace.command({ action: "input", cardId: id, text });
       if (pending.text) { setTimeout(() => void flushInput(id), 8); return; }
@@ -80,10 +80,17 @@ export function duoTerminalTransport(local: CanvasTTYApi["terminal"]): CanvasTTY
     ...local,
     list: () => guest() ? Promise.resolve((view.reply?.snapshot?.cards ?? []).map(duoSession)) : local.list(),
     async create(request) {
-      if (!active() || (view.reply?.state.role==="host" && view.reply.state.fullCanvas)) return local.create(request);
+      if (!active() || (view.reply?.state.role==="host" && view.reply.state.fullCanvas && !view.reply.state.demo)) return local.create(request);
       requireConnection();
-      if (request.provider !== "terminal") throw new Error("В общем столе пока можно создавать только обычные терминалы. Агент запускается хостом и добавляется через Duo.");
-      const reply = await duoWorkspace.command({ action: "create", x: request.position.x, y: request.position.y });
+      const reply = await duoWorkspace.command({
+        action: "create",
+        provider: request.provider,
+        profile: request.profile,
+        cwd: request.cwd,
+        ...(request.role && request.role !== "subagent" ? { role: request.role } : {}),
+        x: request.position.x,
+        y: request.position.y
+      });
       const created = reply.snapshot?.cards.find(c => c.id === reply.snapshot?.createdId);
       if (!created) throw new Error("Shared terminal was not confirmed by the host.");
       return duoSession(created);

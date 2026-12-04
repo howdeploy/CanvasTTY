@@ -59,6 +59,7 @@ import {
   type TerminalBorderSkinStyleController
 } from "./lib/skinStyles";
 import { TitleBar } from "./components/TitleBar";
+import { UiIcon } from "./components/UiIcon";
 import { Toast } from "./components/Toast";
 import { pluginServiceNoticeKind, pluginServiceNoticeSection, pluginServiceNoticeText } from "../../shared/pluginServiceNotice.ts";
 import { environmentOptions } from "./features/launcher/LaunchOptionsSection";
@@ -72,7 +73,6 @@ import {
 } from "./features/files/fileCardRuntime";
 import { fileCardToRootReference, isFileRootUsable } from "./features/files/fileCardRestore";
 import { matchQuickOpen } from "./features/files/fileTree";
-import type { FileSessionOption } from "./features/files/FileBrowserCard";
 import { GitRiskNotice } from "./features/terminal/GitRiskNotice";
 import { UsageHistoryPanel } from "./features/usage/UsageHistoryPanel";
 import { WorkspaceCanvas } from "./features/workspace/WorkspaceCanvas";
@@ -127,7 +127,6 @@ interface HomeEditDraft {
 // Settings and the modal dialogs are not needed for the first paint of the canvas, so their code
 // (and everything they alone pull in, like the plugin browser and shortcut editors) is split into
 // separate chunks instead of shipping in the app's single startup bundle.
-const HostFolderDialog = lazy(() => import("./features/duo/HostFolderDialog").then(m => ({ default: m.HostFolderDialog })));
 const AgentLaunchDialog = lazy(() =>
   import("./features/launcher/AgentLaunchDialog").then((module) => ({ default: module.AgentLaunchDialog })));
 const TerminalLinkDialog = lazy(() =>
@@ -158,6 +157,10 @@ const FALLBACK_SETTINGS: AppSettings = {
   grokAcpEnabled: false,
   kimiAcpEnabled: false,
   baseProtectionEnabled: false,
+  confirmCloseWindow: true,
+  systemWindowPosition: "center",
+  terminalPadding: "comfortable",
+  terminalPaddingPx: 16,
   uiScale: DEFAULT_UI_SCALE,
   uiFont: "",
   monoFont: "",
@@ -191,6 +194,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   appSkin: "classic",
   snapToGrid: true,
   copyOnSelect: false,
+  terminalEngine: "ghostty",
   terminalLinkOpenMode: "ask",
   invertTerminalWheel: false,
   invertCanvasWheel: false,
@@ -214,6 +218,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   homeAvatarWallpaper: null, mediaPath: null,
   mediaFit: "cover",
   lastDirectory: "/",
+  projectHistory: [],
   acknowledgedDangerousProfiles: [],
   homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
   homeLayout: structuredClone(DEFAULT_HOME_LAYOUT),
@@ -240,7 +245,8 @@ const FALLBACK_SETTINGS: AppSettings = {
   orchestrationMaxDepth: 2,
   orchestrationMaxSubagents: 8,
   defaultLaunchProfile: "auto",
-  defaultLaunchProfiles: {}
+  defaultLaunchProfiles: {},
+  providerCliOverrides: {}
 };
 
 const EMPTY_BROWSER_SNAPSHOT: BrowserSnapshot = {
@@ -256,17 +262,36 @@ const DEFAULT_FOCUS_ZOOM = 0.92;
 const PLUGIN_CANVAS_FOCUS_ZOOM = 1;
 const FILE_CARD_FOCUS_ZOOM = 1;
 
+const HOME_MEDIA_RETRY_DELAYS_MS = [900, 2200, 4500] as const;
+
 function startHomeMediaRead(
   path: string,
   read: (path: string) => Promise<string | null>,
   isCurrent: () => boolean,
-  setMediaData: (data: string | null) => void
+  setMediaData: (data: string | null) => void,
+  retryOnFailure = false
 ): () => void {
   let active = true;
-  void read(path).then((data) => {
-    if (active && isCurrent()) setMediaData(data);
-  }).catch(() => undefined);
-  return () => { active = false; };
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const run = (): void => {
+    void read(path).then((data) => {
+      if (!active || !isCurrent()) return;
+      if (data || !retryOnFailure || attempt >= HOME_MEDIA_RETRY_DELAYS_MS.length) {
+        setMediaData(data);
+        return;
+      }
+      timer = setTimeout(run, HOME_MEDIA_RETRY_DELAYS_MS[attempt++]);
+    }).catch(() => {
+      if (!active || !isCurrent() || !retryOnFailure || attempt >= HOME_MEDIA_RETRY_DELAYS_MS.length) return;
+      timer = setTimeout(run, HOME_MEDIA_RETRY_DELAYS_MS[attempt++]);
+    });
+  };
+  run();
+  return () => {
+    active = false;
+    if (timer) clearTimeout(timer);
+  };
 }
 
 function consumeProvidedHomeMediaPath(
@@ -356,6 +381,37 @@ export function App(): React.JSX.Element {
   const duoActive = Boolean(duoView.reply && duoView.reply.state.role !== "idle" && (!duoFullCanvas || duoDocument));
   const duoRestricted = duoActive && !duoDocument;
   const duoGuest = duoView.reply?.state.role === "guest";
+  const duoDemo = Boolean(duoView.reply?.state.demo);
+  const rawDuoSharedFolders = duoActive && duoView.reply?.state.sharedFolders !== undefined
+    ? duoView.reply.state.sharedFolders
+    : undefined;
+  const duoSharedFoldersKey = rawDuoSharedFolders
+    ? rawDuoSharedFolders.map(folder => `${folder.path}\t${folder.label}`).join("\n")
+    : null;
+  const duoSharedFolders = useMemo(
+    () => rawDuoSharedFolders,
+    // Keep a stable reference across Duo cursor/latency updates so open pickers never reset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [duoSharedFoldersKey]
+  );
+  const canManageDuoFolders = Boolean(duoActive && (!duoGuest || duoDemo));
+  const updateDuoSharedFolders = useCallback(async (nextFolders: string[]): Promise<void> => {
+    const current = duoWorkspace.get().reply?.state;
+    if (!current || current.role === "idle") return;
+    if (current.demo) {
+      await duoWorkspace.command({ action: "demo-switch", sharedFolders: nextFolders });
+      return;
+    }
+    if (current.role === "host") {
+      await duoWorkspace.command({
+        action: "select",
+        selected: current.selected,
+        controlled: current.controlled,
+        manage: current.manage === true,
+        sharedFolders: nextFolders
+      });
+    }
+  }, []);
   const [terminalApi] = useState(() => duoTerminalTransport(window.canvasTTY.terminal));
   const sessions = useMemo(() => !duoActive || (duoDocument && !duoGuest) ? localSessions : (duoView.reply?.snapshot?.cards ?? []).map(card =>
     (!duoGuest && localSessions.find(s => s.id === card.id)) || duoSession(card)), [duoActive, duoDocument, duoGuest, duoView.reply, localSessions]);
@@ -420,15 +476,13 @@ export function App(): React.JSX.Element {
   /** Monotonic per-card read sequence, so a slow earlier read cannot overwrite a newer one. */
   const fileReadSequence = useRef<Record<string, number>>({});
   const fileRootRequests = useRef<Record<string, symbol>>({});
+  const fileFolderPickers = useRef<Record<string, symbol>>({});
   const fileRuntimeSpecs = useRef(new Map<string,string>());
   const fileRuntimeWorkspace = useRef('');
-  const [hostFolder, setHostFolder] = useState<{ workspace: string; position?: Point; fileCardId?: string } | null>(null);
-  const hostFolderVisible = hostFolder && duoGuest && duoDocument && duoView.connected && duoView.reply?.state.manage &&
-    hostFolder.workspace === duoView.reply.state.workspaceId;
-  if (hostFolder && !hostFolderVisible) setHostFolder(null);
   const [launchProvider, setLaunchProvider] = useState<ProviderId | null>(null);
   const [launchPosition, setLaunchPosition] = useState<Point | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsDestination | null>(null);
   useEffect(() => {
     if (!settingsOpen) setSettingsTarget(null);
@@ -474,6 +528,13 @@ export function App(): React.JSX.Element {
     setToastAction(null);
     setToast(message);
   }, []);
+  const wasDuoGuestRef = useRef(false);
+  useEffect(() => {
+    if (wasDuoGuestRef.current && !duoGuest && duoView.error) {
+      showToast(duoView.error);
+    }
+    wasDuoGuestRef.current = duoGuest;
+  }, [duoGuest, duoView.error, showToast]);
   const clockDesignOfferShown = useRef(false);
   useEffect(() => {
     if (!ready || duoActive || !settings.isNewProfile || settings.homeClockDesign === "new" || clockDesignOfferShown.current) return;
@@ -509,10 +570,6 @@ export function App(): React.JSX.Element {
       }
     });
   }, [settings.locale, showToast]);
-  const fileSessionOptions = useMemo<FileSessionOption[]>(
-    () => sessions.map((session) => ({ sessionId: session.id, label: session.title })),
-    [sessions]
-  );
   const materials = useMaterials();
   const materialsRef = useRef(materials.materials);
   materialsRef.current = materials.materials;
@@ -660,6 +717,10 @@ export function App(): React.JSX.Element {
     return () => { active = false; };
   }, [showToast, surfacesMounted]);
 
+  const duoMediaSource = duoView.reply?.state.role === "guest" && duoView.reply.state.documentSync
+    ? (duoView.reply.state.workspaceId ?? "guest")
+    : "local";
+
   useEffect(() => {
     // HOME media remains deferred until after the first stable frame, then follows settings changes.
     if (!surfacesMounted) return;
@@ -669,16 +730,17 @@ export function App(): React.JSX.Element {
       return;
     }
 
-    if (consumeProvidedHomeMediaPath(path, providedMediaRef)) return;
+    if (duoMediaSource === "local" && consumeProvidedHomeMediaPath(path, providedMediaRef)) return;
 
     const generation = ++mediaReadGenerationRef.current;
     return startHomeMediaRead(
       path,
       (mediaPath) => window.canvasTTY.media.read(mediaPath),
       () => mediaReadGenerationRef.current === generation && settingsRef.current.mediaPath === path,
-      setMediaData
+      setMediaData,
+      duoMediaSource !== "local"
     );
-  }, [settings.mediaPath, surfacesMounted]);
+  }, [settings.mediaPath, surfacesMounted, duoMediaSource]);
 
   useEffect(() => {
     const browserApi = window.canvasTTY.browser;
@@ -688,10 +750,22 @@ export function App(): React.JSX.Element {
     return unsubscribe;
   }, []);
 
+  const homeLimitsWidgetEnabled = useMemo(
+    () => settings.homeLayout.some((placement) => placement.widgetId === "core.limits"),
+    [settings.homeLayout]
+  );
+  const homeLimitProvidersKey = settings.homeLimitProviders.join(",");
+  const homeLimitsActive = homeLimitsWidgetEnabled && settings.homeLimitProviders.length > 0;
+
   useEffect(() => {
     // Limits are not part of the first frame (HOME shows them as loading) and a read can start provider CLIs in
-    // the main process: they wait for the first stable frame.
+    // the main process: they wait for the first stable frame and skip polling entirely when limits are disabled.
     if (!surfacesMounted) return;
+    if (!homeLimitsActive) {
+      setLimits(null);
+      setLimitsLoadState("ready");
+      return;
+    }
     let active = true;
     let requestRunning = false;
     let timer: number | null = null;
@@ -712,30 +786,45 @@ export function App(): React.JSX.Element {
     };
 
     const refreshAndSchedule = async (): Promise<void> => {
-      // A hidden window reads no limits: nobody sees them, and each Codex read keeps a
-      // `codex app-server` process (about 55-60 MB) alive in the main process. Reading
-      // resumes the moment the window is visible again.
+      // A hidden window reads no limits: nobody sees them, and CLI-backed reads spawn
+      // helper processes in the main process. Reading resumes once the window is visible.
       if (document.visibilityState === "hidden") return;
       await refreshLimits();
       if (active && timer === null) {
         timer = window.setTimeout(() => {
           timer = null;
           void refreshAndSchedule();
-        }, 60_000);
+        }, 180_000);
       }
     };
     const resumeWhenVisible = (): void => {
       if (active && timer === null && document.visibilityState === "visible") void refreshAndSchedule();
     };
 
-    void refreshAndSchedule();
+    const hasMissingProvider = limits !== null
+      && settings.homeLimitProviders.some((provider) => !limits.providers.some((entry) => entry.provider === provider));
+    if (hasMissingProvider) {
+      setLimitsLoadState("loading");
+    }
+
+    // Defer the initial limits poll briefly after startup so provider CLIs do not compete
+    // with the first interactive frame; manual refreshes and newly enabled providers run immediately.
+    const initialDelayMs = limitsRevision > 0 || hasMissingProvider ? 0 : 2_500;
+    if (initialDelayMs > 0) {
+      timer = window.setTimeout(() => {
+        timer = null;
+        void refreshAndSchedule();
+      }, initialDelayMs);
+    } else {
+      void refreshAndSchedule();
+    }
     document.addEventListener("visibilitychange", resumeWhenVisible);
     return () => {
       active = false;
       document.removeEventListener("visibilitychange", resumeWhenVisible);
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [limitsRevision, surfacesMounted]);
+  }, [limitsRevision, surfacesMounted, homeLimitsActive, homeLimitProvidersKey]);
 
   useEffect(() => {
     const recenterHome = (): void => {
@@ -781,10 +870,26 @@ export function App(): React.JSX.Element {
     initial?: { initialPrompt: string; initialImagePath: string }
   ): Promise<SessionSnapshot> => {
     const currentSettings = settingsRef.current;
-    if ((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && duoWorkspace.get().reply?.state.role === "guest")) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
+    if ((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && (duoWorkspace.get().reply?.state.role === "guest" || duoWorkspace.get().reply?.state.demo))) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
       const existing=duoWorkspace.get().reply?.snapshot?.cards ?? [];
-      const position=requestedCenter ?? {x: existing.length ? Math.max(...existing.map(c=>c.position.x+c.size.width))+40 : 80,y:80};
-      const shared=await terminalApi.create({provider,profile,cwd,position});
+      const cardSize = DEFAULT_SESSION_SIZE;
+      const position = requestedCenter
+        ? centeredWindowPosition(requestedCenter, cardSize)
+        : duoWorkspace.get().reply?.state.documentSync
+          ? findNearHomeSessionPosition(
+              { position: { x: 0, y: 0 }, size: homeGridPixelSize(currentSettings.homeGridSize) },
+              [
+                ...existing,
+                ...currentSettings.pluginCanvas,
+                ...currentSettings.stickyNotes,
+                ...currentSettings.fileCards,
+                ...materialsRef.current,
+                ...(currentSettings.browserCanvas ? [currentSettings.browserCanvas] : [])
+              ],
+              cardSize
+            )
+          : { x: existing.length ? Math.max(...existing.map(c=>c.position.x+c.size.width))+40 : 80, y: 80 };
+      const shared=await terminalApi.create({provider,profile,cwd,position,role});
       setActiveSessionId(shared.id);isHomeCamera.current=false;setCamera(focusCamera(shared.position,shared.size));
       return shared;
     }
@@ -822,7 +927,9 @@ export function App(): React.JSX.Element {
       sessionsRef.current = upsertSnapshot(sessionsRef.current, sizedSession);
       setSessions((current) => upsertSnapshot(current, sizedSession));
       setActiveSessionId(session.id);
-      await saveSettings({ lastDirectory: cwd });
+      if (duoWorkspace.get().reply?.state.role !== "guest") {
+        await saveSettings({ lastDirectory: cwd });
+      }
       isHomeCamera.current = false;
       setCamera(focusCamera(position, sizedSession.size));
       return sizedSession;
@@ -835,13 +942,18 @@ export function App(): React.JSX.Element {
 
   const openTerminal = useCallback(async (position?: Point): Promise<void> => {
     const state = duoWorkspace.get().reply?.state;
-    if (state?.role === "guest" && state.documentSync && state.workspaceId) {
-      if (state.manage) setHostFolder({ workspace: state.workspaceId, position });
-      else showToast(settings.locale === 'ru' ? 'Хост должен разрешить управление' : 'Host control is required');
+    if (state && state.role !== "idle" && (state.role === "guest" || state.demo)) {
+      if (state.role === "guest" && !state.manage) {
+        showToast(settings.locale === "ru" ? "Хост должен разрешить управление" : "Host control is required");
+        return;
+      }
+      setLaunchPosition(position ?? null);
+      setLaunchProvider("terminal");
       return;
     }
-    if((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && duoWorkspace.get().reply?.state.role === "guest")) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
-      try{await createSession("terminal","normal",settingsRef.current.lastDirectory,position);}catch(error){showToast(String(error));}
+    if (state && state.role !== "idle" && !state.fullCanvas) {
+      try { await createSession("terminal", "normal", settingsRef.current.lastDirectory, position); }
+      catch (error) { showToast(String(error)); }
       return;
     }
     // With a trusted plugin environment for terminals, ask where it runs; otherwise open at once as always.
@@ -860,6 +972,20 @@ export function App(): React.JSX.Element {
   }, [createSession, plugins, settings.lastDirectory, settings.locale, showToast]);
 
   const openAgent = useCallback((provider: AgentProviderId, position?: Point): void => {
+    const state = duoWorkspace.get().reply?.state;
+    if (state && state.role === "guest") {
+      if (!state.manage) {
+        showToast(settings.locale === "ru" ? "Хост должен разрешить управление" : "Host control is required");
+        return;
+      }
+      if (state.availableProviders && !state.availableProviders.includes(provider)) {
+        showToast(t(settings.locale, "agentCliNotFound"));
+        return;
+      }
+      setLaunchPosition(position ?? null);
+      setLaunchProvider(provider);
+      return;
+    }
     if (!agentAvailability?.[provider]) {
       showToast(t(settings.locale, "agentCliNotFound"));
       return;
@@ -1284,24 +1410,27 @@ export function App(): React.JSX.Element {
 
   const chooseFileFolder = useCallback((id: string): void => {
     const state = duoWorkspace.get().reply?.state;
-    if (state?.role === "guest" && state.workspaceId && state.documentSync) {
-      if (state.manage) setHostFolder({ workspace: state.workspaceId, fileCardId: id });
+    if (state && state.role !== "idle" && (state.role === "guest" || state.demo) && state.sharedFolders !== undefined) {
       return;
     }
     const request = Symbol();
-    fileRootRequests.current[id] = request;
+    // A pending picker leaves the current registration, list and preview owned by the card.
+    fileFolderPickers.current[id] = request;
+    const ownsPicker = (): boolean => fileFolderPickers.current[id] === request
+      && settingsRef.current.fileCards.some(card => card.id === id);
     void (async () => {
       try {
         const descriptor = await window.canvasTTY.files.openFolder();
         if (!descriptor) return;
         // A superseded or closed card no longer owns this newly registered root.
-        if (fileRootRequests.current[id] !== request
-          || !settingsRef.current.fileCards.some((card) => card.id === id)) {
+        if (!ownsPicker()) {
           void window.canvasTTY.files.closeRoot(descriptor.rootId).catch(() => undefined);
           return;
         }
+        fileRootRequests.current[id] = request;
         releaseFileCardRoot(id);
         fileReadSequence.current[id] = (fileReadSequence.current[id] ?? 0) + 1;
+        fileSearchSequence.current[id] = (fileSearchSequence.current[id] ?? 0) + 1;
         updateFileCard(id, {
           root: { rootType: "folder" },
           label: descriptor.label,
@@ -1311,47 +1440,15 @@ export function App(): React.JSX.Element {
         });
         await loadFileRoot(id, descriptor, request);
       } catch (error) {
-        if (fileRootRequests.current[id] !== request
-          || !settingsRef.current.fileCards.some((card) => card.id === id)) return;
-        updateFileCardRuntime(id, () => ({ loading: false, error: fileErrorMessage(error) }));
+        if (ownsPicker()) updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) }));
+      } finally {
+        if (fileFolderPickers.current[id] === request) delete fileFolderPickers.current[id];
       }
     })();
   }, [loadFileRoot, releaseFileCardRoot, updateFileCard, updateFileCardRuntime]);
 
-  const registerFileSession = useCallback((id: string, sessionId: string): void => {
-    const request = Symbol();
-    fileRootRequests.current[id] = request;
-    void (async () => {
-      try {
-        const descriptor = await window.canvasTTY.files.registerRoot({ rootType: "session", sessionId });
-        if (fileRootRequests.current[id] !== request
-          || !settingsRef.current.fileCards.some((card) => card.id === id)) {
-          if (descriptor) void window.canvasTTY.files.closeRoot(descriptor.rootId).catch(() => undefined);
-          return;
-        }
-        if (!descriptor) {
-          updateFileCardRuntime(id, () => ({ rootUnavailable: true, loading: false, error: null }));
-          return;
-        }
-        releaseFileCardRoot(id);
-        fileReadSequence.current[id] = (fileReadSequence.current[id] ?? 0) + 1;
-        updateFileCard(id, {
-          root: { rootType: "session", sessionId },
-          label: descriptor.label,
-          folderPath: null,
-          activeFile: null,
-          expandedFolders: []
-        });
-        await loadFileRoot(id, descriptor, request);
-      } catch (error) {
-        if (fileRootRequests.current[id] !== request
-          || !settingsRef.current.fileCards.some((card) => card.id === id)) return;
-        updateFileCardRuntime(id, () => ({ loading: false, error: fileErrorMessage(error) }));
-      }
-    })();
-  }, [loadFileRoot, releaseFileCardRoot, updateFileCard, updateFileCardRuntime]);
-
-  const navigateFileFolder = useCallback((id: string, path: string): void => {
+  const navigateFileFolder = useCallback((id: string, path: string, initialFolder = false): void => {
+    if (!initialFolder) delete fileFolderPickers.current[id];
     const request = Symbol();
     fileRootRequests.current[id] = request;
     updateFileCardRuntime(id, () => ({ loading: true, error: null }));
@@ -1369,7 +1466,10 @@ export function App(): React.JSX.Element {
         updateFileCard(id, { root: { rootType: "folder" }, label: descriptor.label, folderPath: descriptor.folderPath ?? path, activeFile: null, expandedFolders: [] });
         await loadFileRoot(id, descriptor, request);
       } catch (error) {
-        if (fileRootRequests.current[id] === request) updateFileCardRuntime(id, () => ({ loading: false, error: fileErrorMessage(error) }));
+        if (fileRootRequests.current[id] === request
+          && settingsRef.current.fileCards.some((card) => card.id === id)) {
+          updateFileCardRuntime(id, () => ({ loading: false, error: fileErrorMessage(error) }));
+        }
       }
     })();
   }, [loadFileRoot, releaseFileCardRoot, updateFileCard, updateFileCardRuntime]);
@@ -1460,6 +1560,7 @@ export function App(): React.JSX.Element {
    */
   const restoreFileCard = useCallback(async (card: FileCard): Promise<void> => {
     const request = Symbol();
+    delete fileFolderPickers.current[card.id];
     fileRootRequests.current[card.id] = request;
     const reference = fileCardToRootReference(card);
     if (!reference) {
@@ -1559,7 +1660,7 @@ export function App(): React.JSX.Element {
     if(fileRuntimeWorkspace.current!==workspace){fileRuntimeWorkspace.current=workspace;fileRuntimeSpecs.current.clear();}
     const ids=new Set(settings.fileCards.map(card=>card.id));
     for(const id of fileRuntimeSpecs.current.keys())if(!ids.has(id)){
-      fileRuntimeSpecs.current.delete(id);delete fileRootRequests.current[id];releaseFileCardRoot(id);
+      fileRuntimeSpecs.current.delete(id);delete fileRootRequests.current[id];delete fileFolderPickers.current[id];releaseFileCardRoot(id);
       setFileCardRuntime(current=>{const next={...current};delete next[id];return next;});
     }
     for(const card of settings.fileCards){
@@ -1578,6 +1679,7 @@ export function App(): React.JSX.Element {
     delete fileSearchSequence.current[id];
     delete fileReadSequence.current[id];
     delete fileRootRequests.current[id];
+    delete fileFolderPickers.current[id];
     setFileCardRuntime((current) => {
       if (!(id in current)) return current;
       const next = { ...current };
@@ -1616,10 +1718,16 @@ export function App(): React.JSX.Element {
     };
     writeFileCards([...settingsRef.current.fileCards, card]);
     setFileCardRuntime((current) => ({ ...current, [id]: EMPTY_FILE_CARD_RUNTIME }));
-    void window.canvasTTY.files.locations().then(locations => {
-      const home = locations.find(place => place.kind === "home") ?? locations[0];
-      if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path);
-    }).catch(error => updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) })));
+    const duoState = duoWorkspace.get().reply?.state;
+    if (duoState && duoState.role !== "idle" && (duoState.role === "guest" || duoState.demo) && duoState.sharedFolders !== undefined) {
+      const firstShared = duoState.sharedFolders[0];
+      if (firstShared) navigateFileFolder(id, firstShared.path);
+    } else {
+      void window.canvasTTY.files.locations().then(locations => {
+        const home = locations.find(place => place.kind === "home") ?? locations[0];
+        if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path, true);
+      }).catch(error => updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) })));
+    }
     setActiveSessionId(null);
     setBrowserSelected(false);
     isHomeCamera.current = false;
@@ -2159,7 +2267,7 @@ export function App(): React.JSX.Element {
       }
       const fullscreenBinding = settings.shortcuts.toggleFullscreen;
       if ((fullscreenBinding === "F11" || (window.canvasTTY.window.isMacOS && fullscreenBinding === "Meta+F"
-        && event.target instanceof Element && event.target.closest(".xterm")))
+        && event.target instanceof Element && event.target.closest(".xterm, .ghostty-terminal")))
         && matchesShortcut(event, fullscreenBinding)) {
         event.preventDefault();
         event.stopPropagation();
@@ -2167,9 +2275,9 @@ export function App(): React.JSX.Element {
         return;
       }
       if (event.repeat) return;
-      // A focused xterm textarea still belongs to the selected canvas window.
+      // A focused terminal textarea still belongs to the selected canvas window.
       if (event.target instanceof Element
-        && event.target.closest(".xterm") && matchesShortcut(event, settings.shortcuts.renameWindow)) {
+        && event.target.closest(".xterm, .ghostty-terminal") && matchesShortcut(event, settings.shortcuts.renameWindow)) {
         event.preventDefault();
         event.stopPropagation();
         performShortcut("renameWindow");
@@ -2258,13 +2366,50 @@ export function App(): React.JSX.Element {
     ].filter(Boolean).join(" "),
     [appearance.canvasColor, appearance.homeAccentPreset, settings.palette, windowState.fullscreen, windowState.isMacOS]
   );
+  useEffect(() => {
+    if (!closeConfirmOpen) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setCloseConfirmOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeConfirmOpen]);
+
+  const requestWindowClose = useCallback((): void => {
+    if (settingsRef.current.confirmCloseWindow !== false) {
+      setCloseConfirmOpen(true);
+      return;
+    }
+    window.canvasTTY.window.close();
+  }, []);
+
   const rootStyle = useMemo(
-    () => ({
-      ...(appearance.homeAccentPreset === "custom" ? customHomeAccentStyle(appearance.homeAccentColors) : {}),
-      "--ui-scale": settings.uiScale
-    }) as React.CSSProperties,
-    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.uiScale]
+    () => {
+      const customPx = Math.max(0, Math.min(48, Math.round(settings.terminalPaddingPx ?? 16)));
+      const padding = settings.terminalPadding === "none"
+        ? { y: "0px", x: "0px" }
+        : settings.terminalPadding === "spacious"
+          ? { y: "14px", x: "20px" }
+          : settings.terminalPadding === "custom"
+            ? { y: `${Math.round(customPx * 0.65)}px`, x: `${customPx}px` }
+            : { y: "8px", x: "12px" };
+      return ({
+        ...(appearance.homeAccentPreset === "custom" ? customHomeAccentStyle(appearance.homeAccentColors) : {}),
+        "--ui-scale": settings.uiScale,
+        "--terminal-padding-y": padding.y,
+        "--terminal-padding-x": padding.x
+      }) as React.CSSProperties;
+    },
+    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.terminalPadding, settings.terminalPaddingPx, settings.uiScale]
   );
+
+  useEffect(() => {
+    const position = settings.systemWindowPosition ?? "center";
+    document.documentElement.dataset.systemWindowPosition = position;
+    return () => {
+      delete document.documentElement.dataset.systemWindowPosition;
+    };
+  }, [settings.systemWindowPosition]);
 
   useEffect(() => {
     const uiFontStack = settings.uiFont
@@ -2278,23 +2423,35 @@ export function App(): React.JSX.Element {
     window.dispatchEvent(new CustomEvent("canvastty-fonts-changed", { detail: { uiFontStack, monoFontStack } }));
   }, [settings.uiFont, settings.monoFont]);
   const workspaceSettings = useMemo(() => {
-    const available = new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
+    const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
+    const available = hostProviders
+      ? new Set(hostProviders)
+      : new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
     return {
       ...displaySettings,
       ...(homeEditDraft ? { homeGridSize: homeEditDraft.homeGridSize, homeLayout: homeEditDraft.homeLayout } : {}),
-      homeLauncherProviders: settings.homeLauncherProviders.filter((provider) => available.has(provider)),
+      homeLauncherProviders: hostProviders ?? settings.homeLauncherProviders.filter((provider) => available.has(provider)),
       homeLimitProviders: settings.homeLimitProviders.filter((provider) => available.has(provider)),
       canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || available.has(provider)),
       radialLauncherItems: settings.radialLauncherItems.filter((provider) => (
         provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || available.has(provider)
       ))
     };
-  }, [agentAvailability, homeEditDraft, settings, displaySettings]);
+  }, [agentAvailability, duoGuest, duoView.reply?.state.availableProviders, homeEditDraft, settings, displaySettings]);
+
+  const duoCursorEnabled = duoActive
+    && !duoOpen
+    && !settingsOpen
+    && !usageHistoryOpen
+    && !shortcutReferenceOpen
+    && launchProvider === null
+    && pendingTerminalUrl === null
+    && handoffRemarkIds === null;
 
   return (
-    <div ref={setOverlayHost} className={`${rootClasses}${duoFullCanvas?" app--duo-full":""}`} style={rootStyle} data-app-skin={displaySettings.appSkin} data-appearance-font={displaySettings.appearanceFont}>
+    <div ref={setOverlayHost} className={`${rootClasses}${duoFullCanvas?" app--duo-full":""}`} style={rootStyle} data-app-skin={displaySettings.appSkin} data-appearance-font={displaySettings.appearanceFont} data-system-window-position={settings.systemWindowPosition ?? "center"}>
       <TerminalBorderSkinStyleHost skinId={displaySettings.terminalBorderSkin} />
-      <TitleBar actionsRef={setTitlebarActions} locale={settings.locale} windowState={windowState} onWindowStateChange={setWindowState} />
+      <TitleBar actionsRef={setTitlebarActions} locale={settings.locale} windowState={windowState} onWindowStateChange={setWindowState} onRequestClose={requestWindowClose} />
       <UsageHistoryPanel
         locale={settings.locale}
         open={usageHistoryOpen}
@@ -2303,9 +2460,10 @@ export function App(): React.JSX.Element {
         onOpenChange={changeUsageHistoryOpen}
       />
       {ready && <Suspense fallback={null}><CanvasDuo titlebarSlot={titlebarActions} locale={settings.locale}
+        defaultSharedFolder={settings.lastDirectory}
         cursorDesign={settings.duoCursorDesign} onCursorDesignChange={design => void saveSettings({ duoCursorDesign: design })}
         cursorNickname={settings.duoCursorNickname} onCursorNicknameChange={nickname => void saveSettings({ duoCursorNickname: nickname })}
-        onFocusTerminal={focusSession} onVisibilityChange={setDuoOpen} onCreateShared={() => void openTerminal()} onGoHome={goHome} onCreateNote={() => { const c=cameraStore.get(); const size={width:window.innerWidth,height:window.innerHeight}; createStickyNote({id:crypto.randomUUID(),text:"",position:{x:(size.width/2-c.x)/c.zoom-150,y:(size.height/2-c.y)/c.zoom-110},size:{width:300,height:220}}); }} /></Suspense>}
+        onVisibilityChange={setDuoOpen} /></Suspense>}
       <main className="app__content">
         {!ready && <div className="loading-screen"><span>{t(settings.locale, "loading")}</span></div>}
         {ready && duoFullCanvas && duoGuest && !duoDocument && <Suspense fallback={null}><DuoCanvasSurface locale={settings.locale} /></Suspense>}
@@ -2313,6 +2471,8 @@ export function App(): React.JSX.Element {
           key={duoActive ? `duo-${duoView.reply?.state.workspaceId}` : "local-workspace"}
           sharedWorkspace={duoActive}
           sharedDocument={duoDocument}
+          duoSharedFolders={duoSharedFolders}
+          duoCursorEnabled={duoCursorEnabled}
           terminalRuntime={terminalApi}
           surfacesMounted={surfacesMounted}
           settings={duoRestricted ? { ...workspaceSettings, browserCanvas:null, pluginCanvas:[], fileCards:[], stickyNotes:[], canvasRegions:[], homeLauncherProviders:[], canvasLauncherItems:["terminal"], radialLauncherItems:["terminal","settings"] } : workspaceSettings}
@@ -2323,7 +2483,7 @@ export function App(): React.JSX.Element {
           limitsLoadState={limitsLoadState}
           plugins={plugins}
           browser={browser}
-          browserViewVisible={!hostFolderVisible && !(duoFullCanvas && duoGuest && !duoDocument) && !duoRestricted && !settingsOpen && !usageHistoryOpen && !duoOpen && !shortcutReferenceOpen && launchProvider === null && pendingTerminalUrl === null && handoffRemarkIds === null}
+          browserViewVisible={!(duoFullCanvas && duoGuest && !duoDocument) && !duoRestricted && !settingsOpen && !closeConfirmOpen && !usageHistoryOpen && !duoOpen && !shortcutReferenceOpen && launchProvider === null && pendingTerminalUrl === null && handoffRemarkIds === null}
           homeEditing={homeEditDraft !== null}
           camera={cameraStore}
           onCameraChange={changeCamera}
@@ -2383,13 +2543,11 @@ export function App(): React.JSX.Element {
           onStickyNoteTextChange={changeStickyNoteText}
           onDeleteStickyNote={deleteStickyNote}
           fileCardState={fileCardRuntime}
-          fileSessionOptions={fileSessionOptions}
           onOpenFiles={openFilesCard}
           onFocusFileCard={focusFileCard}
           onFileCardBoundsChange={changeFileCardBounds}
           onCloseFileCard={closeFileCard}
           onChooseFileFolder={chooseFileFolder}
-          onRegisterFileSession={registerFileSession}
           onOpenFileDirectory={openFileDirectory}
           onNavigateFileFolder={navigateFileFolder}
           onPlaceFile={placeFileOnCanvas}
@@ -2421,19 +2579,12 @@ export function App(): React.JSX.Element {
         {shortcutReferenceOpen && <ShortcutReference settings={settings}
           editor={sessions.find(({ id }) => id === (fullscreenSessionId ?? activeSessionId))?.nativeEditor}
           onClose={() => setShortcutReferenceOpen(false)} />}
-        {hostFolderVisible && <HostFolderDialog workspace={hostFolder.workspace}
-            ru={settings.locale === "ru"} onClose={() => setHostFolder(null)} filesOnly={Boolean(hostFolder.fileCardId)} onCreate={async (rootId, path) => {
-              if (hostFolder.fileCardId) { navigateFileFolder(hostFolder.fileCardId, path); return; }
-              const cards = duoWorkspace.get().reply?.snapshot?.cards ?? [];
-              const point = hostFolder.position ?? { x: cards.length ? Math.max(...cards.map(c => c.position.x + c.size.width)) + 40 : 80, y: 80 };
-              const reply = await duoWorkspace.command({ action: "create", rootId, ...point });
-              const card = reply.snapshot?.cards.find(c => c.id === reply.snapshot?.createdId);
-              if (!card) throw Error(settings.locale === "ru" ? "Хост не подтвердил запуск" : "Host did not confirm launch");
-              setActiveSessionId(card.id); isHomeCamera.current = false; setCamera(focusCamera(card.position, card.size));
-            }} />}
         <AgentLaunchDialog
           provider={launchProvider}
           settings={settings}
+          projectsAvailable={!duoView.reply?.state.role || duoView.reply.state.role === "idle"}
+          hostFolders={duoSharedFolders}
+          onUpdateHostFolders={canManageDuoFolders ? updateDuoSharedFolders : undefined}
           onClose={() => {
             setLaunchProvider(null);
             setLaunchPosition(null);
@@ -2467,7 +2618,7 @@ export function App(): React.JSX.Element {
           settings={settings}
           backgroundsSuspended={backgroundsSuspended}
           designDisabled={designDisabled}
-          sharedCanvasGuest={duoGuest && duoFullCanvas}
+          sharedCanvasGuest={duoGuest && duoFullCanvas && !duoView.reply?.state.manage}
           onToggleBackgrounds={toggleBackgrounds}
           onToggleDesign={toggleDesign}
           agentAvailability={agentAvailability}
@@ -2537,6 +2688,53 @@ export function App(): React.JSX.Element {
       />
       {materials.snapshot.loadError && (
         <div className="materials-load-error" role="alert">{t(settings.locale, "materialsLoadFailed")}</div>
+      )}
+      {closeConfirmOpen && (
+        <div
+          className="dialog-backdrop terminal-link-dialog__backdrop"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setCloseConfirmOpen(false);
+          }}
+        >
+          <section
+            className="terminal-link-dialog close-confirm-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label={t(settings.locale, "confirmCloseDialogTitle")}
+          >
+            <button
+              className="terminal-link-dialog__close"
+              type="button"
+              onClick={() => setCloseConfirmOpen(false)}
+              aria-label={t(settings.locale, "close")}
+            >
+              <UiIcon name="close" size={18} />
+            </button>
+            <span className="terminal-link-dialog__icon" aria-hidden="true">
+              <UiIcon name="close" size={26} />
+            </span>
+            <div className="terminal-link-dialog__copy">
+              <h2>{t(settings.locale, "confirmCloseDialogTitle")}</h2>
+              <p>{t(settings.locale, "confirmCloseDialogDescription")}</p>
+            </div>
+            <div className="terminal-link-dialog__actions">
+              <button type="button" onClick={() => setCloseConfirmOpen(false)}>
+                {t(settings.locale, "cancel")}
+              </button>
+              <button
+                className="close-confirm-dialog__confirm"
+                type="button"
+                onClick={() => {
+                  setCloseConfirmOpen(false);
+                  window.canvasTTY.window.close();
+                }}
+              >
+                {t(settings.locale, "confirmCloseDialogAction")}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
       <Toast message={toast} action={toastAction} />
     </div>

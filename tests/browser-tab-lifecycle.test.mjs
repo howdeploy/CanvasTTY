@@ -97,6 +97,21 @@ function fixture(options = {}) {
   return { clock, log, blockers, gates, lifecycle };
 }
 
+test("showing a tab while its freeze is pending queues exactly one resume", async () => {
+  const { clock, log, gates, lifecycle } = fixture();
+  lifecycle.track("tab", false);
+  gates.freeze = deferred();
+  await clock.tick(30_000);
+  assert.deepEqual(log, ["freeze:tab"]);
+  lifecycle.setVisible("tab", true);
+  lifecycle.setVisible("tab", true);
+  gates.freeze.resolve();
+  await flush();
+  assert.equal(lifecycle.state("tab"), "active");
+  assert.deepEqual(log, ["freeze:tab", "frozen:tab", "state:tab:frozen", "resume:tab", "state:tab:active"]);
+  assert.equal(clock.timers.size, 0);
+});
+
 test("a hidden, undriven tab is frozen after 30 s and discarded after 10 min; a visible one never", async () => {
   const { clock, log, lifecycle } = fixture();
   lifecycle.track("hidden", false);

@@ -18,8 +18,7 @@ const unobstructed = {
   contextMenu: null,
   regionEditor: null,
   commandPaletteOpen: false,
-  radialLauncher: null,
-  browserUnderOverlay: false
+  radialLauncher: null
 };
 
 test("native Browser visibility follows terminal fullscreen enter, switch and exit", () => {
@@ -35,8 +34,7 @@ test("native Browser visibility follows terminal fullscreen enter, switch and ex
 test("exiting fullscreen still respects every existing Browser visibility blocker", () => {
   for (const patch of [
     { browserViewVisible: false }, { homeEditing: true }, { contextMenu: {} },
-    { regionEditor: {} }, { commandPaletteOpen: true }, { radialLauncher: {} },
-    { browserUnderOverlay: true }
+    { regionEditor: {} }, { commandPaletteOpen: true }, { radialLauncher: {} }
   ]) {
     const state = { ...unobstructed, ...patch, fullscreenSessionId: "shell" };
     assert.equal(evaluateVisibility(state), false);
@@ -45,31 +43,18 @@ test("exiting fullscreen still respects every existing Browser visibility blocke
   }
 });
 
-test("the native browser yields only while the guest host-folder dialog is rendered", async () => {
+test("the native browser yields while modal dialogs or overlays are rendered", async () => {
   const app = await readFile(new URL("../src/renderer/src/App.tsx", import.meta.url), "utf8");
-  const folder = app.match(/const hostFolderVisible = ([\s\S]*?);/)?.[1];
   const visibility = app.match(/browserViewVisible=\{([^\n]+)\}/)?.[1];
-  assert.ok(folder && visibility && app.includes("{hostFolderVisible && <HostFolderDialog"));
-  const evaluate = new Function("state", `with (state) { const hostFolderVisible = (${folder}); return (${visibility}); }`);
-  const state = { hostFolder:{workspace:"one"}, duoGuest:true, duoDocument:true, duoFullCanvas:false,
-    duoView:{connected:true,reply:{state:{manage:true,workspaceId:"one"}}}, duoRestricted:false,
-    settingsOpen:false,usageHistoryOpen:false,duoOpen:false,shortcutReferenceOpen:false,
+  assert.ok(visibility, "WorkspaceCanvas receives browserViewVisible");
+  const evaluate = new Function("state", `with (state) { return (${visibility}); }`);
+  const state = { duoGuest:false, duoDocument:true, duoFullCanvas:false, duoRestricted:false,
+    settingsOpen:false,closeConfirmOpen:false,usageHistoryOpen:false,duoOpen:false,shortcutReferenceOpen:false,
     launchProvider:null,pendingTerminalUrl:null,handoffRemarkIds:null };
-  assert.equal(evaluate(state), false);
-  for (const change of [{hostFolder:null}, {duoGuest:false}, {duoDocument:false}, {hostFolder:{workspace:"two"}},
-    {duoView:{...state.duoView,connected:false}}, {duoView:{connected:true,reply:{state:{manage:false,workspaceId:"one"}}}}]) {
-    assert.equal(evaluate({...state, ...change}), true);
+  assert.equal(evaluate(state), true);
+  for (const change of [{settingsOpen:true}, {closeConfirmOpen:true}, {usageHistoryOpen:true}, {duoOpen:true}, {shortcutReferenceOpen:true},
+    {launchProvider:"codex"}, {pendingTerminalUrl:"https://example.com"}, {handoffRemarkIds:["r1"]},
+    {duoFullCanvas:true, duoGuest:true, duoDocument:false}, {duoRestricted:true}]) {
+    assert.equal(evaluate({...state, ...change}), false);
   }
-
-  // Exercise App's render-time transition with a state setter across successive renders.
-  const transition = app.slice(app.indexOf("const hostFolderVisible ="), app.indexOf("const [launchProvider,"));
-  const render = new Function("state", "setHostFolder", `with (state) { ${transition} return Boolean(hostFolderVisible); }`);
-  const setFolder = request => { state.hostFolder = request; };
-  assert.equal(render(state, setFolder), true);
-  state.duoView.reply.state.manage = false;
-  assert.equal(render(state, setFolder), false);
-  state.duoView.reply.state.manage = true;
-  assert.equal(render(state, setFolder), false, "restoring control must not reopen the old request");
-  setFolder({workspace:"one"});
-  assert.equal(render(state, setFolder), true, "a new user action can still open the picker");
 });

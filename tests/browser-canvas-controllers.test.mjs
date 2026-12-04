@@ -517,3 +517,25 @@ test("identical compositor bursts back off until a changed snapshot restores the
   await advance(1200);
   assert.equal(calls.subscriptions.length, 2);
 });
+
+test("a native resize during capture queues the latest viewport exactly once", async t => {
+  const { controller, contents, calls, trace, setViewport, advance } = snapshotHarness(t);
+  controller.setSnapshotRegion(null);
+  setViewport({ cardOcclusion: undefined });
+  const capture = contents.capturePage;
+  let release;
+  contents.capturePage = () => new Promise(resolve => {
+    release = () => resolve(capture());
+    contents.capturePage = capture;
+  });
+  controller.ensureFrame();
+  for (const width of [700, 600]) {
+    setViewport({ width });
+    controller.ensureFrame();
+  }
+  release();
+  await advance(1);
+  assert.equal(calls.captures, 2);
+  assert.equal(trace.at(-1)[1].width, 600);
+  assert.ok(trace.at(-1)[1].dataUrl);
+});

@@ -144,7 +144,7 @@ test("App restores native Command+A before its native-input guard without interc
       return this.parent?.isContentEditable ?? false;
     }
     closest(selector) {
-      if (selector === ".xterm") return this.terminal ? this : this.parent?.closest(selector) ?? null;
+      if (selector.includes(".xterm")) return this.terminal ? this : this.parent?.closest(selector) ?? null;
       if (selector.includes("data-shortcut-capture")) return this.capture ? this : this.parent?.closest(selector) ?? null;
       if (selector.includes("data-terminal-rename")) return null;
       if (selector === "[contenteditable]") return this.editable !== null ? this : this.parent?.closest(selector) ?? null;

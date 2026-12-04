@@ -59,6 +59,7 @@ test("drop handler consumes native file drops once and leaves other drag payload
       if (dropFailed) throw new Error("unavailable path");
       return terminalFileDropText(["/videos/my video.mp4"], "linux");
     } } } },
+    ghosttySurfaceRef: { current: null },
     terminalRef: { current: {
       focus: () => focused++,
       paste: (text) => pasted.push(text),
@@ -110,6 +111,7 @@ test("plugin file drops resolve opaque handles and stop when the target exits du
       if (exitDuringRequest) sessionExited.current = true;
       return "'/safe/file name.mp4' ";
     } } } },
+    ghosttySurfaceRef: { current: null },
     terminalRef: { current: { focus() {}, paste: (text) => pasted.push(text), write: (error) => assert.fail(error) } },
     sessionExited, renaming: false, session: { id: "target" }, onSelect() {}, locale: "en", t: () => "Drop failed"
   });

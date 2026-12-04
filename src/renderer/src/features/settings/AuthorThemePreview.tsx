@@ -39,7 +39,7 @@ export function AuthorThemePreview({ skin, locale, paused, readOnly, children }:
     ]} onChange={value => setSlot(value as PreviewSlot)} />
     {slot === "terminal" ? children :
       <ThemeWallpaperPreview key={slot} id={theme.id} slot={slot} paused={paused} locale={locale} />}
-    {readOnly && <p className="setting-group__description">{ru ? "В общем холсте тему применяет хост." : "The host applies themes on the shared canvas."}</p>}
+    {readOnly && <p className="setting-group__description">{ru ? "В общем холсте для применения темы нужно разрешение на управление." : "Host control is required to apply themes on the shared canvas."}</p>}
 
   </div>;
 }

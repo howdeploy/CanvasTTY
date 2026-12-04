@@ -9,11 +9,12 @@ export const DUO_READ_CHANNELS = new Set<string>([
   IPC.pluginsMediaListLibraries,IPC.pluginsPlaylistsList,IPC.pluginsPlaylistsRead
 ]);
 export const DUO_WRITE_CHANNELS = new Set<string>([
+  IPC.authorThemesApply,
   IPC.filesLocations,IPC.filesListRoots,IPC.filesRegisterRoot,IPC.filesResolvePath,IPC.filesCloseRoot,
   IPC.materialsAddPaths,IPC.materialsSetBounds,IPC.materialsSetBoundsBatch,IPC.materialsRemove,IPC.materialsPinVersion,
   IPC.materialsAddRemark,IPC.materialsUpdateRemark,IPC.materialsDeleteRemark,
   IPC.browserOpen,IPC.browserClose,IPC.browserNewTab,IPC.browserSelectTab,IPC.browserCloseTab,IPC.browserCloseAllTabs,
-  IPC.browserNavigate,IPC.browserBack,IPC.browserForward,IPC.browserReload,
+  IPC.browserNavigate,IPC.browserBack,IPC.browserForward,IPC.browserReload,IPC.browserTabAction,
   IPC.pluginsStorageSet,IPC.pluginsFilesRequest,IPC.pluginsServiceRequest,IPC.pluginsOpenBrowser,
   IPC.pluginsMediaScanLibrary,IPC.pluginsPlaylistsWrite,IPC.pluginsFileDropText
 ]);

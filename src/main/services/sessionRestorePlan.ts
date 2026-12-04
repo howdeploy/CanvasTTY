@@ -75,6 +75,7 @@ export function planSessionRestore(
   mode: SessionRestoreMode,
   context: {
     isLiveSession(id: string): boolean;
+    liveCards?: readonly Pick<PersistedTerminalSession, "id" | "provider" | "cwd">[];
     /** False when the environment's plugin is unavailable or its resume answered stopped. */
     environmentAvailable(environment: PersistedEnvironmentRef, record: PersistedTerminalSession): boolean;
     /** False when a plugin named in the saved launch options cannot prepare launches now. */
@@ -96,6 +97,10 @@ export function planSessionRestore(
     .sort((left, right) => left.depth - right.depth || left.index - right.index)
     .map(({ record }) => record);
 
+  // An open card stays in its current folder even when it also occurs in the preset.
+  const folderCards = new Map(kept.map(record => [record.id, { provider: record.provider, cwd: record.cwd }]));
+  for (const card of context.liveCards ?? []) folderCards.set(card.id, card);
+  const peers = [...folderCards.values()];
   return ordered.map((record): RestoreStep => {
     const recorded = record.threadId ? { threadId: record.threadId } : {};
     // Its environment was chosen but never prepared (the app quit while preparing): hold it, never run it here.
@@ -112,8 +117,8 @@ export function planSessionRestore(
     if (record.lastState !== "running") return { record, launch: "stopped", ...recorded };
     if (record.provider === "terminal" || mode === "reopen") return { record, launch: null,
       ...(record.provider === "terminal" && mode === "continue" && record.nestedCodex ? { shellResume: record.nestedCodex } : {}) };
-    const peers = kept.filter((candidate) => candidate.provider === record.provider && candidate.cwd === record.cwd);
-    const { resume, note } = chooseResume(record.provider, record.threadId, peers.length);
+    const inFolder = peers.filter(candidate => candidate.provider === record.provider && candidate.cwd === record.cwd);
+    const { resume, note } = chooseResume(record.provider, record.threadId, inFolder.length);
     return { record, launch: resume, ...(note ? { note } : {}),
       ...(resume && typeof resume === "object" ? { threadId: resume.threadId } : {}) };
   });

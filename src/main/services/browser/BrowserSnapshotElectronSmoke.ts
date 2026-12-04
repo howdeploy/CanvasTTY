@@ -111,6 +111,44 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     return image?.complete && image.naturalWidth > 0 ? image.currentSrc : null;
   })()`);
   try {
+    // Resize an existing HUD slot to exercise the real observer and native clip
+    // independently of display size and the user's panel placement.
+    const cover = async (fraction: number) => render<void>(`(() => {
+      const slot = document.querySelector('.canvas-overlay-slot--top-left');
+      const root = slot.parentElement.getBoundingClientRect();
+      const rect = document.querySelector('.browser-card__viewport').getBoundingClientRect();
+      Object.assign(slot.style, {
+        left: (rect.left - root.left - 2) + 'px', top: (rect.top - root.top - 2) + 'px',
+        width: (rect.width * ${fraction} + 4) + 'px', height: (rect.height + 4) + 'px',
+        background: '#13665c'
+      });
+    })()`);
+    await cover(0.25);
+    if (process.platform === "darwin") {
+      await until("the preview yields to the macOS HUD", snapshotSource);
+      assert.equal(surface()?.clip.getVisible(), false, "a native child can paint over the HUD on macOS");
+    } else {
+      await until("a narrow HUD leaves an interactive native page", () => {
+        const current = surface();
+        return current?.clip.getVisible() && current.clip.getBounds().x > originalGeometry.x + originalGeometry.width * 0.24;
+      });
+      assert.deepEqual(surface()?.pageBounds, originalGeometry);
+    }
+    await cover(0.9);
+    await until("a narrow exposed strip switches to a preview", snapshotSource);
+    assert.equal(surface()?.clip.getVisible(), false);
+    await paintPage(COLORS[0]);
+    await expectColor(COLORS[0]);
+    await cover(1);
+    await until("the HUD covers the page", () => render("document.querySelector('.browser-card__viewport').dataset.browserPagePresentation === 'covered'"));
+    const beforeCover = captureTimes.length;
+    await paintPage(BASE);
+    await delay(400);
+    assert.equal(captureTimes.length, beforeCover, "a fully covered page must stop capturing");
+    await render("document.querySelector('.canvas-overlay-slot--top-left').removeAttribute('style')");
+    await until("removing the HUD restores the native page", () => surface()?.clip.getVisible());
+    assert.deepEqual(await pageState(), originalPage);
+    service.focus();
     const pointer = { clientX: originalGeometry.x + 40, clientY: originalGeometry.y + 40 };
     const origins = process.platform === "darwin" ? ["canvas", "page"] : ["canvas"];
     for (const origin of origins) {

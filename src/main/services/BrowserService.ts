@@ -31,6 +31,7 @@ import type {
   CanvasWheelCaptureMode
 } from "../../shared/contracts.ts";
 import { IPC } from "../../shared/contracts.ts";
+import { browserTabShortcut } from "../../shared/browserTabShortcut.ts";
 import { AgentRegistry } from "./browser/AgentRegistry.ts";
 import type { CanvasNavigationInputController } from "./CanvasNavigationOverride.ts";
 import { BrowserAutomationService, type BrowserPointerResult } from "./browser/BrowserAutomationService.ts";
@@ -132,6 +133,7 @@ interface SleepingTab {
 
 interface DownloadWaiter {
   tabId: string | null;
+  downloadId: string | undefined;
   startedAt: number;
   resolve(value: BrowserDownloadSnapshot): void;
   reject(error: unknown): void;
@@ -213,6 +215,9 @@ export class BrowserService {
     showAgentPresence: false
   };
   private persisted: PersistedBrowserState = { version: 1, tabs: [], activeTabId: null };
+  private readonly closedUrls: string[] = [];
+  private guestClosedUrls: string[] = [];
+  private tabActions: Promise<void> = Promise.resolve();
   private runtimeInitialized = false;
   private downloads: BrowserDownloadSnapshot[] = [];
   private readonly pendingDialogs = new Map<string, BrowserDialogSnapshot>();
@@ -433,9 +438,21 @@ export class BrowserService {
   }
 
   async duoDocumentResource(channel:string,args:unknown[],authorized:()=>boolean=()=>true):Promise<unknown>{
+    if (channel === "browser-disconnect") {
+      this.guestClosedUrls = [];
+      return null;
+    }
     if (channel === 'browser-release') {
       this.releaseDuoDocumentInput();
       return null;
+    }
+    if (channel === IPC.browserCloseTab) {
+      const id = args[0];
+      if (typeof id !== "string" || !id) throw Error("Missing browser tab ID.");
+      return this.queueTabAction("close", id, this.guestClosedUrls, authorized);
+    }
+    if (channel === IPC.browserTabAction) {
+      return this.queueTabAction(args[0], undefined, this.guestClosedUrls, authorized);
     }
     const active=this.activeTabId?this.tabs.get(this.activeTabId):undefined;
     if(!active||active.view.webContents.isDestroyed())throw Error('Shared browser is not open.');
@@ -625,6 +642,47 @@ export class BrowserService {
     }));
   }
 
+  tabAction(action: unknown, id?: string): Promise<BrowserSnapshot> {
+    return this.queueTabAction(action, id, this.closedUrls, () => true);
+  }
+
+  private queueTabAction(action: unknown, id: string | undefined, history: string[],
+    authorized: () => boolean): Promise<BrowserSnapshot> {
+    return this.serializeTabs(async () => {
+      if (!authorized()) throw Error("Shared workspace control was revoked.");
+      if (action === "new") return this.newTab();
+      if (action === "reopen") {
+        const url = history.at(-1);
+        if (!url) return this.getState();
+        const snapshot = await this.newTab(url);
+        history.pop();
+        return snapshot;
+      }
+      const current = this.getState();
+      if (action === "next" || action === "previous") {
+        const { tabs, activeTabId } = current;
+        const index = tabs.findIndex(tab => tab.id === activeTabId);
+        if (index < 0 || tabs.length < 2) return current;
+        const step = action === "next" ? 1 : -1;
+        return this.selectTab(tabs[(index + step + tabs.length) % tabs.length].id);
+      }
+      if (action !== "close") throw Error("Invalid browser tab action.");
+      const tabId = id ?? current.activeTabId;
+      if (!tabId) return current;
+      const url = current.tabs.find(tab => tab.id === tabId)?.url;
+      const snapshot = await this.closeTab(tabId);
+      if (url && isSafeBrowserUrl(url)) history.push(url);
+      return snapshot;
+    });
+  }
+
+  // Resolve the active tab and consume history in keypress order, even across slow loads.
+  private serializeTabs(operation: () => Promise<BrowserSnapshot>): Promise<BrowserSnapshot> {
+    const result = this.tabActions.then(operation);
+    this.tabActions = result.then(() => undefined, () => undefined);
+    return result;
+  }
+
   async closeTab(id: string): Promise<BrowserSnapshot> {
     return this.snapshotResult(await this.executeHuman({
       type: "browser_close_tab",
@@ -674,8 +732,14 @@ export class BrowserService {
     return this.core.getActivity(sinceSequence);
   }
 
-  async clearData(): Promise<BrowserSnapshot> {
+  clearData(): Promise<BrowserSnapshot> {
+    return this.serializeTabs(() => this.clearBrowserData());
+  }
+
+  private async clearBrowserData(): Promise<BrowserSnapshot> {
     await this.readyPromise;
+    this.closedUrls.length = 0;
+    this.guestClosedUrls.length = 0;
     await this.closeAllTabs();
     const browserSession = this.requireSession();
     await Promise.all([
@@ -934,6 +998,12 @@ export class BrowserService {
       return this.getState();
     }
     const tab = this.requireTab(tabId);
+    const contents = tab.view.webContents;
+    const owner = this.getOwner();
+    const restoreFocus = this.activeTabId === tabId && !contents.isDestroyed() && contents.isFocused()
+      && owner && !owner.isDestroyed() && owner.isFocused();
+    // Move focus before destroying the page so the empty card can still receive shortcuts.
+    if (restoreFocus) owner.webContents.focus();
     if (this.activeTabId === tabId) {
       this.cancelNativeHistoryGesture();
       this.invalidateCanvasSequence(false);
@@ -944,6 +1014,7 @@ export class BrowserService {
     this.activeTabId = activeTabAmong(this.tabs, this.activeTabId);
     await this.persistRuntime();
     this.syncViews();
+    if (restoreFocus && this.activeTabId) this.focus();
     this.emit();
     return this.getState();
   }
@@ -1088,6 +1159,16 @@ export class BrowserService {
   private bindTab(tab: BrowserTab): void {
     const contents = tab.view.webContents;
     this.canvasNavigationInput?.attach(contents);
+    contents.on("before-input-event", (event, input) => {
+      if (input.type !== "keyDown" || this.activeTabId !== tab.id || !contents.isFocused()) return;
+      const action = browserTabShortcut(input, process.platform === "darwin");
+      if (!action) return;
+      event.preventDefault();
+      const owner = this.getOwner();
+      if (!input.isAutoRepeat && owner && !owner.isDestroyed()) {
+        owner.webContents.send(IPC.browserTabShortcut, action);
+      }
+    });
     contents.setWindowOpenHandler((details) => {
       const decision = this.policy.popup(details.url, details.disposition, this.tabs.size);
       if (decision.action === "deny" || !decision.url) return { action: "deny" };
@@ -1338,18 +1419,21 @@ export class BrowserService {
     signal?: AbortSignal
   ): Promise<BrowserDownloadSnapshot> {
     const startedAt = this.now();
-    const recent = [...this.downloads].reverse().find((download) => (
-      download.completedAt !== null
-      && download.completedAt >= startedAt - 5_000
-      && (tabId === null || download.tabId === tabId)
-    ));
-    if (recent) return Promise.resolve(structuredClone(recent));
     const active = [...this.downloads].reverse().find((download) => (
       download.completedAt === null && (tabId === null || download.tabId === tabId)
     ));
+    if (!active) {
+      const recent = [...this.downloads].reverse().find((download) => (
+        download.completedAt !== null
+        && download.completedAt >= startedAt - 5_000
+        && (tabId === null || download.tabId === tabId)
+      ));
+      if (recent) return Promise.resolve(structuredClone(recent));
+    }
     return new Promise((resolve, reject) => {
       const waiter: DownloadWaiter = {
         tabId,
+        downloadId: active?.id,
         startedAt: active?.startedAt ?? startedAt,
         resolve,
         reject,
@@ -1374,6 +1458,7 @@ export class BrowserService {
 
   private resolveDownloadWaiters(download: BrowserDownloadSnapshot): void {
     for (const waiter of [...this.downloadWaiters]) {
+      if (waiter.downloadId !== undefined && download.id !== waiter.downloadId) continue;
       if (download.startedAt < waiter.startedAt) continue;
       if (waiter.tabId !== null && download.tabId !== waiter.tabId) continue;
       this.cleanupDownloadWaiter(waiter);

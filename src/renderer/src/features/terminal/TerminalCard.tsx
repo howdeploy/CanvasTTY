@@ -2201,9 +2201,18 @@ function TerminalCardView({
         </div>
       )}
       {actionToast && !summaryMode && (
-        <div className={`terminal-card__note terminal-card__toast terminal-card__toast--${actionToast.tone}`} role="status">
+        <div
+          className={`terminal-card__note terminal-card__toast terminal-card__toast--${actionToast.tone}`}
+          role="status"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
           <span>{actionToast.message}</span>
-          <button type="button" onClick={() => setActionToast(null)} aria-label={t(locale, "close")}>
+          <button
+            type="button"
+            onClick={(event) => { event.stopPropagation(); setActionToast(null); }}
+            aria-label={t(locale, "close")}
+          >
             <UiIcon name="close" size="1em" />
           </button>
         </div>
@@ -2224,11 +2233,20 @@ function TerminalCardView({
         <GitRiskNotice report={session.gitRisk} locale={locale} className="terminal-card__git-risk" />
       )}
       {session.restoreNote && noteDismissed !== session.restoreNote && !summaryMode && (
-        <div className="terminal-card__note" role="status">
+        <div
+          className="terminal-card__note"
+          role="status"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
           <span>{t(locale, session.restoreNote === "fresh-shared-folder" ? "restoreNoteSharedFolder"
             : session.restoreNote === "plugin-unavailable" ? "restoreNotePlugin"
               : session.restoreNote === "environment-pending" ? "restoreNoteEnvironmentPending" : "restoreNoteEnvironment")}</span>
-          <button type="button" onClick={() => setNoteDismissed(session.restoreNote ?? null)} aria-label={t(locale, "close")}>
+          <button
+            type="button"
+            onClick={(event) => { event.stopPropagation(); setNoteDismissed(session.restoreNote ?? null); }}
+            aria-label={t(locale, "close")}
+          >
             <UiIcon name="close" size="1em" />
           </button>
         </div>

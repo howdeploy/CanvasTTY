@@ -148,6 +148,16 @@
   top: calc(var(--pixel-skin-top-inset) + var(--card-header-height) + 6px);
   right: calc(var(--pixel-skin-right-inset) + 8px);
 }
+.terminal-card[data-pixel-skin="true"] .terminal-card__note:not(.terminal-card__toast) {
+  left: calc(var(--pixel-skin-left-inset) + 10px);
+  right: calc(var(--pixel-skin-right-inset) + 10px);
+  bottom: calc(var(--pixel-skin-bottom-inset) + 10px);
+}
+.terminal-card[data-pixel-skin="true"] .terminal-card__toast {
+  left: calc(var(--pixel-skin-left-inset) + 10px);
+  right: calc(var(--pixel-skin-right-inset) + 10px);
+  top: calc(var(--pixel-skin-top-inset) + var(--card-header-height) + 6px);
+}
 .terminal-card[data-pixel-skin="true"] .terminal-card__summary {
   z-index: 2;
   inset: var(--pixel-skin-top-inset) var(--pixel-skin-right-inset) var(--pixel-skin-bottom-inset) var(--pixel-skin-left-inset);

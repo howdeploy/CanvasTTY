@@ -10,6 +10,7 @@ import { DuoCanvasSurface } from "../services/DuoCanvasSurface";
 import { DuoDocumentService, setDuoAssetProxy, setDuoStorageReceiver } from '../services/DuoDocumentService';
 import { DuoFileTransferService, sendDuoFiles } from '../services/DuoFileTransferService';
 import { duoSettingsOps, pickDuoSettings } from '../../shared/duoDocument';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import type { MaterialService } from '../services/materials/MaterialService';
@@ -149,7 +150,7 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
   ipcMain.on(IPC.clipboardWrite, (event, text: string) => {
     if (!isMainRenderer(event, getMainWindow)) return;
     if (typeof text === "string" && text.length > 0) {
-      clipboard.writeText(text);
+      writeSystemClipboardText(text);
       console.info("CanvasTTY clipboard write requested", { characters: text.length });
     }
   });
@@ -409,10 +410,18 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     return {...duo.diagnosticReport(),context:{appVersion:app.getVersion(),platform:process.platform,arch:process.arch}};
   });
-  ipcMain.handle(IPC.duoCommand, (event, command: DuoCommand) => {
+  ipcMain.handle(IPC.duoCommand, async (event, command: DuoCommand) => {
     assertMainRenderer(event, getMainWindow);
     if (command?.action === 'invitation') return {state:duo.state(),invitation:takeDuoInvitation()};
-    return duo.command(command);
+    const reply = await duo.command(command);
+    if (command?.action === "host" && reply.state.invites[0]) {
+      try {
+        writeSystemClipboardText(reply.state.invites[0]);
+      } catch {
+        // Renderer fallback still attempts clipboard write.
+      }
+    }
+    return reply;
   });
   ipcMain.handle(IPC.duoUploadFiles, async(event,paths:unknown)=>{
     assertMainRenderer(event,getMainWindow);
@@ -1309,6 +1318,37 @@ function isCanvasNavigationPointerBindingInput(
     && typeof input.ctrlKey === "boolean"
     && typeof input.metaKey === "boolean"
     && typeof input.shiftKey === "boolean";
+}
+
+function writeSystemClipboardText(text: string): void {
+  clipboard.writeText(text);
+  if (process.platform !== "linux") return;
+  // On Linux Wayland, Electron's clipboard.writeText() is silently dropped by
+  // compositors when invoked after an async await (expired input serial).
+  // Pipe to wl-copy (detached) so the clipboard update succeeds reliably.
+  if (process.env.WAYLAND_DISPLAY) {
+    try {
+      const child = spawn("wl-copy", [], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+      child.on("error", () => undefined);
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(text);
+      child.unref();
+    } catch {
+      // Ignore if wl-copy is unavailable.
+    }
+    return;
+  }
+  if (process.env.DISPLAY && clipboard.readText() !== text) {
+    try {
+      const child = spawn("xclip", ["-selection", "clipboard"], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+      child.on("error", () => undefined);
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(text);
+      child.unref();
+    } catch {
+      // Ignore if xclip is unavailable.
+    }
+  }
 }
 
 function isMainRenderer(

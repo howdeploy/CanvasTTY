@@ -79,10 +79,10 @@ export function DuoCanvasCursors({ camera, design, nickname, locale, localEnable
     };
 
     const isInsideCanvas = (event: PointerEvent): boolean => {
-      if (!localEnabled || event.pointerType !== "mouse") return false;
+      if (!localEnabled || event.pointerType === "touch") return false;
       const target = event.target;
       if (!(target instanceof Element)) return false;
-      if (target.closest("iframe, dialog, [role=dialog], .titlebar, .duo-info-banner, .duo-panel, .duo-backdrop")) return false;
+      if (target.closest("iframe, dialog, [role=dialog], .titlebar, .duo-info-banner, .duo-panel, .duo-backdrop, .duo-chat")) return false;
       return Boolean(target.closest(".workspace"));
     };
 

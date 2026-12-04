@@ -35,7 +35,7 @@
   display: flex;
   flex-direction: column;
   line-height: 1.45;
-  user-select: text;
+  user-select: none;
 }
 .duo-panel > header { flex: 0 0 auto; }
 .duo-panel > header h2 { margin-right: auto; }
@@ -61,7 +61,7 @@
 .duo-launch[aria-expanded="true"] .duo-status-dot[data-connected="true"] { background: var(--text-dark); }
 .duo-error { color: var(--danger); white-space: pre-wrap; overflow-wrap: anywhere; }
 
-.duo-section, .duo-shared-comments {
+.duo-section {
   min-width: 0;
   padding: 1em;
   border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
@@ -71,7 +71,7 @@
 .duo-panel .duo-section > * + * { margin-top: .8em; }
 .duo-join label, .duo-manage small { display: block; }
 .duo-join label input { display: block; width: 100%; margin-top: .35em; }
-.duo-choice, .duo-invite-row, .duo-input, .duo-panel__footer, .duo-diagnostics, .duo-shared-comments form {
+.duo-choice, .duo-invite-row, .duo-input, .duo-panel__footer, .duo-diagnostics {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -179,15 +179,16 @@
 .duo-shared-folder-chip > button {
   flex: none;
   margin-inline-start: auto;
-  width: 1.45em;
-  height: 1.45em;
+  width: 1.55em;
+  height: 1.55em;
+  padding: 0;
   display: grid;
   place-items: center;
   border-radius: 999px;
   color: var(--text);
   background: color-mix(in srgb, var(--text) 12%, transparent);
   cursor: pointer;
-  line-height: 1;
+  line-height: 0;
 }
 .duo-shared-folder-chip > button:hover:not(:disabled) { background: var(--danger); color: white; }
 .duo-panel__footer {
@@ -212,7 +213,7 @@
 }
 .duo-screen pre { min-height: 9em; margin: 0; padding: .85em; font: .92em/1.45 var(--font-mono); color: var(--text); user-select: text; }
 .duo-input label { display: grid; flex: 1 1 100%; gap: .35em; }
-.duo-invite-row input, .duo-input > input, .duo-shared-comments form input { flex: 1 1 10em; }
+.duo-invite-row input, .duo-input > input { flex: 1 1 10em; }
 .duo-invite-row input { font-family: var(--font-mono); }
 .duo-comments { display: grid; gap: .4em; max-height: 8em; overflow: auto; overflow-wrap: anywhere; }
 .duo-comments:empty { display: none; }
@@ -539,11 +540,14 @@
 }
 .workspace.workspace--duo-cursor,
 .workspace.workspace--duo-cursor *,
+.workspace.workspace--duo-cursor *::before,
+.workspace.workspace--duo-cursor *::after,
 .workspace.workspace--duo-cursor.workspace--panning,
 .workspace.workspace--duo-cursor.workspace--panning *,
 .workspace.workspace--duo-cursor.workspace--canvas-override,
 .workspace.workspace--duo-cursor.workspace--canvas-override * {
-  cursor: none !important;
+  /* A 1x1 transparent PNG forces Windows Chromium/Electron to install an invisible native HCURSOR. */
+  cursor: url("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=") 0 0, none !important;
 }
 .duo-local-cursor[hidden] { display: none; }
 
@@ -598,4 +602,221 @@
   height: 6px;
   border-radius: 50%;
   background: #1c1a24;
+}
+
+.duo-beta-alert-backdrop {
+  z-index: 6100;
+  padding: clamp(12px, 3vw, 24px);
+}
+.duo-beta-alert {
+  width: min(30em, 100%);
+  display: grid;
+  gap: 1em;
+  padding: 1.35em 1.45em;
+  border: 1px solid color-mix(in srgb, var(--yellow, #f5d36d) 45%, transparent);
+  border-radius: 1em;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: calc(13px * var(--ui-scale, 1));
+  line-height: 1.5;
+}
+.duo-beta-alert__head {
+  display: flex;
+  align-items: center;
+  gap: .65em;
+}
+.duo-beta-alert__head h3 {
+  margin: 0;
+  font-size: 1.08em;
+  font-weight: 800;
+}
+.duo-beta-alert__badge {
+  flex: none;
+  padding: .22em .6em;
+  border-radius: 999px;
+  color: #1c1a24;
+  background: var(--yellow, #f5d36d);
+  font: 800 .74em/1 var(--font-mono);
+  letter-spacing: .08em;
+}
+.duo-beta-alert__body {
+  margin: 0;
+  color: var(--text-muted-on-dark);
+}
+.duo-beta-alert__check {
+  display: flex;
+  align-items: center;
+  gap: .55em;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+.duo-beta-alert__check input[type="checkbox"] {
+  width: 1.05em;
+  height: 1.05em;
+  margin: 0;
+  accent-color: var(--primary);
+}
+.duo-beta-alert__actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .6em;
+  margin-top: .2em;
+}
+
+.duo-chat {
+  position: fixed;
+  right: 1em;
+  bottom: 1em;
+  z-index: 85;
+  font-size: calc(12px * var(--ui-scale, 1));
+  user-select: none;
+}
+.duo-chat__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .5em;
+  padding: .5em .9em;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: blur(12px);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-weight: 750;
+  cursor: pointer;
+}
+.duo-chat__toggle:hover {
+  background: color-mix(in srgb, var(--surface-soft) 95%, transparent);
+}
+.duo-chat__toggle-dot {
+  width: .55em;
+  height: .55em;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--text) 35%, transparent);
+}
+.duo-chat__toggle-dot[data-unread="true"] {
+  background: var(--primary);
+  box-shadow: 0 0 8px var(--primary);
+}
+.duo-chat__badge {
+  min-width: 1.5em;
+  padding: .1em .45em;
+  border-radius: 999px;
+  color: var(--text-dark);
+  background: var(--primary);
+  font: 800 .82em/1.2 var(--font-mono);
+  text-align: center;
+}
+.duo-chat__panel {
+  width: min(23em, calc(100vw - 2em));
+  max-height: min(26em, calc(100vh - 7em));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: 1em;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(14px);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.duo-chat__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: .65em .85em;
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+}
+.duo-chat__header strong {
+  font-size: .96em;
+  font-weight: 800;
+}
+.duo-chat__collapse {
+  width: 1.8em;
+  height: 1.8em;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: .5em;
+  color: var(--text-muted-on-dark);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  font-weight: 800;
+  line-height: 0;
+  cursor: pointer;
+}
+.duo-chat__collapse:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+}
+.duo-chat__messages {
+  flex: 1 1 auto;
+  min-height: 8em;
+  max-height: 17em;
+  overflow-y: auto;
+  padding: .75em;
+  display: flex;
+  flex-direction: column;
+  gap: .5em;
+  user-select: text;
+}
+.duo-chat__empty {
+  margin: auto 0;
+  text-align: center;
+  color: var(--text-muted-on-dark);
+  font-size: .9em;
+}
+.duo-chat__msg {
+  max-width: 88%;
+  align-self: flex-start;
+  padding: .45em .65em;
+  border-radius: .75em;
+  background: color-mix(in srgb, var(--surface-soft) 85%, transparent);
+  overflow-wrap: anywhere;
+}
+.duo-chat__msg--mine {
+  align-self: flex-end;
+  background: color-mix(in srgb, var(--primary) 22%, var(--surface-soft));
+}
+.duo-chat__meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: .6em;
+  margin-bottom: .18em;
+  font-size: .78em;
+}
+.duo-chat__meta strong {
+  color: var(--text);
+  font-weight: 750;
+}
+.duo-chat__meta time {
+  color: var(--text-muted-on-dark);
+  font-family: var(--font-mono);
+}
+.duo-chat__msg p {
+  margin: 0;
+  line-height: 1.38;
+  white-space: pre-wrap;
+}
+.duo-chat__form {
+  display: flex;
+  align-items: center;
+  gap: .45em;
+  padding: .6em .7em;
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+}
+.duo-chat__form input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 2.25em;
+  padding: .35em .6em;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: .6em;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+  user-select: text;
 }

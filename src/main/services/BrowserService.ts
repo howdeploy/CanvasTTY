@@ -41,6 +41,7 @@ import {
 } from "./browser/BrowserCanvasCursor.ts";
 import { BrowserCanvasGestureController } from "./browser/BrowserCanvasGestureController.ts";
 import {
+  browserCanvasHudHasFocus,
   browserCanvasHudOverlaps,
   browserCanvasHudOwnsInput,
   browserCanvasDuoHudOwnsInput,
@@ -419,6 +420,8 @@ export class BrowserService {
     if (!owner || owner.isDestroyed() || !owner.isFocused()) return;
     const active = this.tabs.get(this.activeTabId);
     if (!active || !this.canFocusPage(active) || active.view.webContents.isDestroyed()) return;
+    // Restoring the page after zoom or a dialog can race keyboard focus in a native panel.
+    if (browserCanvasHudHasFocus(owner)) return;
     active.view.webContents.focus();
   }
 

@@ -123,7 +123,12 @@ test("macOS shows a page below the top edge only while a trusted titlebar covers
   assert.deepEqual(tab.view.bounds, { x: 0, y: -59, width: 641, height: 471 });
   assert.equal(browser.duoInputTarget(150, 20), null, "native titlebar is never a shared surface");
   assert.deepEqual(browser.duoInputTarget(150, 40), { contents, offsetX: 116, offsetY: -26 });
+  titlebar.focus();
   browser.focus();
+  assert.equal(titlebar.isFocused(), true, "restoring the live page preserves focus on a titlebar action");
+  owner.webContents.focus();
+  browser.focus();
+  assert.equal(contents.isFocused(), true, "the page can regain focus once the HUD releases it");
 
   owner.contentBounds.width = 1200;
   owner.emit("resize");

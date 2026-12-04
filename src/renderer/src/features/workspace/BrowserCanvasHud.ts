@@ -110,6 +110,12 @@ export default function BrowserCanvasHud({
       const changed = new MutationObserver(schedule);
       changed.observe(slot, { attributes: true, attributeFilter: ["style", "class", "hidden", "data-hud-tab-stop"] });
       const rememberFocus = (): void => {
+        // Chromium restores the owner's active element when native focus returns.
+        // Leaving a proxy focused would immediately send Tab or a canvas click back to the HUD.
+        const proxy = document.activeElement;
+        if (host.ownerDocument !== document && proxy instanceof HTMLElement && proxy.hasAttribute("data-browser-hud-slot")) {
+          proxy.blur();
+        }
         const active = host.ownerDocument.activeElement;
         if (active && host.contains(active)) lastFocus.set(id, active as HTMLElement);
       };

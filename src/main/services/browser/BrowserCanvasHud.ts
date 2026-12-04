@@ -73,8 +73,12 @@ export function browserCanvasDuoHudOwnsInput(owner: BrowserWindow, point: Point)
   return hudByOwner.get(owner)?.ownsInput(point, true) ?? false;
 }
 
+export function browserCanvasHudHasFocus(owner: BrowserWindow): boolean {
+  return hudByOwner.get(owner)?.hasFocus() ?? false;
+}
+
 export function browserCanvasDuoHudHasFocus(owner: BrowserWindow): boolean {
-  return hudByOwner.get(owner)?.localHudHasFocus() ?? false;
+  return hudByOwner.get(owner)?.hasFocus(true) ?? false;
 }
 
 export function getBrowserCanvasTitlebarState(owner: BrowserWindow, ownerSize?: Size): BrowserCanvasTitlebarState | null {
@@ -280,9 +284,10 @@ class BrowserCanvasHud {
     return bounds && sameBounds(bounds, surface.bounds) ? surface.bounds : null;
   }
 
-  localHudHasFocus(): boolean {
+  hasFocus(localOnly = false): boolean {
     for (const [id, { view }] of this.visiblePanels) {
-      if (isLocalBrowserCanvasHudPanel(id) && view.webContents?.isDestroyed() === false && view.webContents.isFocused()) return true;
+      if (localOnly && !isLocalBrowserCanvasHudPanel(id)) continue;
+      if (view.webContents?.isDestroyed() === false && view.webContents.isFocused()) return true;
     }
     return false;
   }

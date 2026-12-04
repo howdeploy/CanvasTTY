@@ -478,11 +478,12 @@ export async function runBrowserHudElectronSmoke(
     await alignPanels();
     const controls = await panel("controls");
     window.webContents.focus();
-    const entryId = await render<HudPanel | null>(`(() => {
-      const tabbable = Array.from(document.querySelectorAll(
+    const tabbable = `Array.from(document.querySelectorAll(
         'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]'
       )).filter((element) => element.tabIndex >= 0 && !element.closest('[inert]')
-        && element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible");
+        && element.getClientRects().length > 0 && getComputedStyle(element).visibility === "visible")`;
+    const entryId = await render<HudPanel | null>(`(() => {
+      const tabbable = ${tabbable};
       const panelIds = ${JSON.stringify(HUD_PANELS)};
       const index = tabbable.findIndex((item, i) => i > 0 && panelIds.includes(item.dataset.browserHudSlot)
         && !tabbable[i - 1].dataset.browserHudSlot);
@@ -517,14 +518,22 @@ export async function runBrowserHudElectronSmoke(
     await until("native Enter activates the focused HUD button", async () =>
       (await geometry()).viewport.width > smaller.viewport.width + 2);
 
-    const reachable = await Promise.all(HUD_PANELS.map(panel));
-    const panelFocus = () => Promise.all(reachable.map((view) => view.webContents.executeJavaScript("document.hasFocus()")));
+    await until("zooming retains keyboard focus on the HUD button", () =>
+      controls.webContents.executeJavaScript(`document.hasFocus() && document.activeElement.matches("${zoomIn}")`));
+    const nextPanel = await render<HudPanel | null>(`(() => {
+      const stops = ${tabbable};
+      const index = stops.findIndex((element) => element.dataset.browserHudSlot === "controls");
+      if (index < 0) throw new Error("Missing controls tab stop");
+      const next = stops[(index + 1) % stops.length];
+      globalThis.hudSmokeNextControl = next;
+      return next.dataset.browserHudSlot ?? null;
+    })()`);
+    const destination = nextPanel ? (await panel(nextPanel)).webContents : window.webContents;
     await key("Tab");
-    await until("native Tab from the last control leaves its panel", async () => {
-      const focus = await panelFocus();
-      return !focus[HUD_PANELS.indexOf("controls")]
-        && (focus.some(Boolean) || await render("document.hasFocus()"));
-    });
+    await until("native Tab from the last control reaches the next tab stop", () =>
+      destination.executeJavaScript(nextPanel
+        ? `document.hasFocus() && document.activeElement === (${tabbable})[0]`
+        : "document.hasFocus() && document.activeElement === globalThis.hudSmokeNextControl"));
   });
 
   await step("native minimap drag crosses its View boundary", async () => {

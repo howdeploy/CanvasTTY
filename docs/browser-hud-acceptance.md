@@ -15,6 +15,8 @@ Record the commit, platform, Electron version, desktop backend, display scale an
 
 The titlebar checks open Usage History and Canvas Duo with no Browser card and with a live page panned beneath the titlebar. Escape closes each dialog and returns focus to the exact titlebar button. The smoke also moves the isolated window by dragging the titlebar. On Windows and X11 it activates the window's maximize, restore and minimize buttons. Check window close and the standard macOS traffic lights in the real-session steps.
 
+The remark check opens an editor over the shortcuts panel, types at their intersection and checks that closing the editor restores the live page. The focus check uses a temporary terminal card with an empty buffer, selects it twice from the Attention Queue and sends a directional shortcut from the HUD to the browser. It checks which element receives the next OS key in each case. Use a real session to verify shell input and Chat History.
+
 ## Real-session HUD checklist
 
 Run these steps for native Wayland and for the hardware momentum and dynamic state checks on the other platforms. Start the fixture from this checkout and paste its printed loopback URL into the Browser card.

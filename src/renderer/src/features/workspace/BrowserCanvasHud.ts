@@ -19,6 +19,7 @@ const NO_RECTS: readonly BrowserViewportClipBounds[] = [];
 export interface WorkspaceBrowserHud {
   root: HTMLElement;
   enabled: boolean;
+  remarkPopover: HTMLElement | null;
   reservedWheel: boolean;
   applyCanvasWheel(input: CanvasWheelInput): void;
 }
@@ -162,6 +163,9 @@ export default function BrowserCanvasHud({
       }
 
       let restore: { target: HTMLElement; nativeId: BrowserCanvasHudPanelId | null } | undefined;
+      const popover = canvas?.remarkPopover;
+      const remark = popover?.isConnected && getComputedStyle(popover).visibility === "visible"
+        ? popover.getBoundingClientRect() : null;
       const themes = new Map<HTMLElement, CSSStyleDeclaration>();
       for (const panel of panels) {
         const { id, slot, host } = panel;
@@ -169,8 +173,9 @@ export default function BrowserCanvasHud({
         const guest = guests.get(id);
         const windowPanel = isLocalBrowserCanvasHudPanel(id);
         const privatePanel = windowPanel && id !== "titlebar";
-        // Only the owner document participates in a native HTML dialog's top layer and inertness.
-        const enabled = !modal.current && (windowPanel || canvas?.enabled);
+        // A remark and the canvas panels beneath it need the same DOM stacking context.
+        const beneathRemark = !windowPanel && remark && overlapsRemark(slot.getBoundingClientRect(), remark);
+        const enabled = !modal.current && !beneathRemark && (windowPanel || canvas?.enabled);
         const doc = enabled && guest && !guest.closed ? guest.document : null;
         if (enabled && !doc && !slot.hidden && slot.style.display !== "none") ensureGuest(id);
         if (doc && (appearanceChanged || !styled.has(doc))) {
@@ -208,6 +213,11 @@ export default function BrowserCanvasHud({
 
       const layout: BrowserCanvasHudPanelBounds[] = [];
       const waiting: BrowserViewportClipBounds[] = [];
+      // A resized editor can extend past the estimated placement rectangle.
+      if (remark) {
+        const { x, y, width, height } = remark;
+        waiting.push({ x, y, width, height });
+      }
       for (const { slot, id, host } of panels) {
         const { x, y, width, height } = slot.getBoundingClientRect();
         if (width <= 0 || height <= 0 || getComputedStyle(slot).visibility !== "visible") continue;
@@ -285,6 +295,26 @@ export default function BrowserCanvasHud({
       for (const guest of guests.values()) closeHudDocument(guest);
     };
   }, [root, onCoverageChange]);
+  const popover = workspace?.remarkPopover;
+  useLayoutEffect(() => {
+    const sync = (): void => syncNow.current?.();
+    sync();
+    if (!popover) return;
+    // Panning changes position, picking a reference changes visibility, and the textarea can resize.
+    const changes = new MutationObserver(sync);
+    changes.observe(popover, { attributes: true, attributeFilter: ["style", "class"] });
+    const size = new ResizeObserver(sync);
+    size.observe(popover);
+    return () => {
+      changes.disconnect();
+      size.disconnect();
+    };
+  }, [popover]);
   useLayoutEffect(() => { syncNow.current?.(); }, [workspace?.root, workspace?.enabled, topLayerDialogOpen]);
   return null;
+}
+
+function overlapsRemark(panel: DOMRect, remark: DOMRect): boolean {
+  return panel.left < remark.right && remark.left < panel.right
+    && panel.top < remark.bottom && remark.top < panel.bottom;
 }

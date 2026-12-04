@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, WebContentsView, webContents } from "electron";
 import { IPC, type AppSettings, type SessionMetadata } from "../../../shared/contracts.ts";
@@ -580,6 +581,60 @@ export async function runBrowserHudElectronSmoke(
     assert.ok(Math.abs((await geometry()).viewport.x - initial.viewport.x) > 10, "minimap drag did not navigate the canvas");
     assert.equal((await page()).clicks, before.clicks, "minimap drag clicked the exposed page");
     await alignPanels();
+  });
+
+  await step("remark editor stays above overlapping HUD panels", async () => {
+    await alignPanels();
+    const hints = await panel("shortcut-hints");
+    await click(await panelPoint(hints, "details.shortcut-hints > summary"));
+    await until("expanded shortcuts", async () => hints.getBounds().height > 65);
+    // Place the material just beyond the page so only its popover covers the page.
+    const file = join(app.getAppPath(), "README.md");
+    const id = await render<string>(`(async () => {
+      const scene = document.querySelector(".workspace__scene").getBoundingClientRect();
+      const area = document.querySelector(".workspace").getBoundingClientRect();
+      const result = await window.canvasTTY.materials.addPaths([${JSON.stringify(file)}], {
+        x: (area.right - 2 - scene.x) / scene.width,
+        y: (area.bottom - 32 - scene.y) / scene.height
+      });
+      return result.added[0];
+    })()`);
+    assert.ok(id, "fixture material was added");
+    try {
+      const trigger = JSON.stringify(`[data-material-id="${id}"] .material-card__actions button[aria-pressed]`);
+      await until("material supports remarks", () => render(`Boolean(document.querySelector(${trigger}))`));
+      await render(`document.querySelector(${trigger}).click()`);
+      await until("whole material action", () => render("Boolean(document.querySelector('.material-remark-hint button'))"));
+      await render("document.querySelector('.material-remark-hint button').click()");
+      const editor = ".material-remark-editor textarea";
+      await until("remark editor opens", () => render(`Boolean(document.querySelector("${editor}"))`));
+      const field = await render<Rect>(`document.querySelector("${editor}").getBoundingClientRect().toJSON()`);
+      const shortcuts = (await geometry()).panels["shortcut-hints"];
+      assert.ok(shortcuts);
+      const point = { x: center(shortcuts).x, y: center(field).y };
+      assert.ok(contains(field, point) && contains(shortcuts, point), "textarea overlaps shortcuts");
+      await until("overlapping shortcuts move behind the editor and the page shows a snapshot", async () =>
+        !hints.getVisible() && !live() && await render(`
+          Boolean(document.querySelector(".shortcut-hints[open]")) &&
+          document.querySelector(".browser-card__freeze-frame")?.naturalWidth > 0
+        `));
+      await updateSettings({ shortcutHintsPlacement: "top-left" });
+      await until("shortcuts outside the remark return to their native panel", async () =>
+        hints.getVisible() && await hints.webContents.executeJavaScript("document.querySelector('.shortcut-hints')?.open"));
+      await updateSettings({ shortcutHintsPlacement: "bottom-right" });
+      await until("moving shortcuts back yields to the editor again", async () => !hints.getVisible());
+      await render(`document.querySelector("${editor}").blur()`);
+      await click(point);
+      await key("a");
+      await until("typing reaches the overlapping textarea", () => render(`
+        document.activeElement === document.querySelector("${editor}") && document.activeElement.value.length === 1
+      `));
+      await key("Escape");
+      await until("closing the editor restores the native shortcuts and live page", async () =>
+        hints.getVisible() && live() && await hints.webContents.executeJavaScript("document.querySelector('.shortcut-hints')?.open"));
+    } finally {
+      await render(`window.canvasTTY.materials.remove(${JSON.stringify(id)})`);
+    }
   });
 
   await step("explicit widget selection transfers native keyboard focus out of the HUD", async () => {

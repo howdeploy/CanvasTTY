@@ -370,6 +370,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   const [autoSortMarked, setAutoSortMarked] = useState<ReadonlySet<string>>(EMPTY_MARQUEE_SELECTION);
   const [masterPixelSkinSessionIds, setMasterPixelSkinSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const overlays = useRef<HTMLDivElement | null>(null);
+  const [remarkPopover, setRemarkPopover] = useState<HTMLDivElement | null>(null);
   const [hudRoot, setHudRoot] = useState<HTMLDivElement | null>(null);
   const attachOverlays = useCallback((element: HTMLDivElement | null) => {
     overlays.current = element;
@@ -765,9 +766,9 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   const { routeWidgetWheelToCanvas, applyCanvasWheel } = wheelNavigation;
   useLayoutEffect(() => {
     if (!hudRoot) return;
-    onBrowserHudChange({ root: hudRoot, enabled: nativeHudEnabled, reservedWheel: routeWidgetWheelToCanvas, applyCanvasWheel });
+    onBrowserHudChange({ root: hudRoot, enabled: nativeHudEnabled, remarkPopover, reservedWheel: routeWidgetWheelToCanvas, applyCanvasWheel });
     return () => onBrowserHudChange(null);
-  }, [hudRoot, nativeHudEnabled, routeWidgetWheelToCanvas, applyCanvasWheel, onBrowserHudChange]);
+  }, [hudRoot, nativeHudEnabled, remarkPopover, routeWidgetWheelToCanvas, applyCanvasWheel, onBrowserHudChange]);
   const pointerNavigation = useCanvasPointerNavigation({
     viewport,
     settings,
@@ -1626,6 +1627,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
 
       {popoverMaterial && (popoverRect || remarkDraft?.picking) && (
         <RemarkPopover
+          ref={setRemarkPopover}
           locale={settings.locale}
           material={popoverMaterial}
           rect={popoverRect}

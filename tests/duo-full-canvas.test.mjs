@@ -96,10 +96,10 @@ test('shared dock actions use the host UI and cannot name arbitrary operations',
 });
 
 function electronSurface({fullscreen=false,workspace={x:0,y:32,width:1000,height:700}}={}){
- const events=[],text=[],captures=[];let minimized=false,nativeVisible=true,onCapture;
+ const events=[],text=[],captures=[];let minimized=false,nativeVisible=true,blocked=false,onCapture;
  const contents=name=>({isDestroyed:()=>false,focus:()=>{},sendInputEvent:e=>events.push({target:name,...e}),insertText:async value=>text.push({target:name,value})});
  const main=contents('canvas'),page=contents('browser');
- Object.assign(main,{getZoomFactor:()=>1,executeJavaScript:async script=>script.includes('getBoundingClientRect')&&!script.includes('elementFromPoint')?workspace:false,capturePage:async bounds=>{
+ Object.assign(main,{getZoomFactor:()=>1,executeJavaScript:async script=>script.includes('getBoundingClientRect')&&!script.includes('elementFromPoint')?workspace:blocked,capturePage:async bounds=>{
    captures.push(bounds);onCapture?.();
    return {isEmpty:()=>false,getSize:()=>({width:bounds.width,height:bounds.height}),toJPEG:()=>Buffer.from('JPEG')};
  }});
@@ -108,7 +108,7 @@ function electronSurface({fullscreen=false,workspace={x:0,y:32,width:1000,height
  const browser={duoCapture:async(_viewport,image)=>({image,layers:[]}),duoInputTarget:(x,y)=>nativeVisible&&x>=500?{contents:page,offsetX:500,offsetY:100}:null,
    isDuoNativeTargetVisible:contents=>nativeVisible&&contents===page};
  return {surface:new DuoCanvasSurface(()=>owner,browser),events,text,captures,minimize:()=>{minimized=true;},hideNative:()=>{nativeVisible=false;},
-   leaveFullscreen:()=>{fullscreen=false;},duringCapture:callback=>{onCapture=callback;}};
+   setBlocked:value=>{blocked=value;},leaveFullscreen:()=>{fullscreen=false;},duringCapture:callback=>{onCapture=callback;}};
 }
 
 test('Duo excludes the titlebar even during fullscreen transition before the renderer updates',async()=>{
@@ -188,6 +188,19 @@ test('new native browser target receives enter before press, owns its drag outsi
  assert.equal(p.events[2].x,-300);assert.deepEqual(p.text,[{target:'browser',value:'Общий ввод'}]);
  assert.deepEqual(p.events.slice(-3).map(e=>[e.type,e.keyCode]),[['keyDown','Return'],['char','\r'],['keyUp','Return']]);
 });
+test('rejecting a guest pointer releases its drag and routes the next move to the current surface', async () => {
+  const p = electronSurface();
+  const frame = await p.surface.capture();
+  await p.surface.input(frame.id, [{ type: 'mouseDown', x: .6, y: .5, button: 'left' }]);
+  p.setBlocked(true);
+  await assert.rejects(p.surface.input(frame.id, [{ type: 'mouseUp', x: .2, y: .5 }]), /недоступно/);
+  p.setBlocked(false);
+  await p.surface.input(frame.id, [{ type: 'mouseMove', x: .2, y: .5 }]);
+  assert.deepEqual(p.events.map(event => [event.target, event.type]), [
+    ['browser', 'mouseMove'], ['browser', 'mouseDown'], ['browser', 'mouseUp'], ['canvas', 'mouseMove']
+  ]);
+});
+
 test('minimized host rejects old-frame input; releasing a held drag and modifier sends the matching releases',async()=>{
  const p=electronSurface(),frame=await p.surface.capture();
  await p.surface.input(frame.id,[{type:'mouseDown',x:.2,y:.2,button:'left',buttons:1},{type:'keyDown',key:'Shift'}]);

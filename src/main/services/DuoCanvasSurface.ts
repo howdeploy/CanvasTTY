@@ -86,7 +86,10 @@ export class DuoCanvasSurface implements DuoSurfacePort {
       if(!("x" in event))continue;
       const x=Math.round(viewport.x+event.x*Math.max(0,viewport.width-1));
       const y=Math.round(viewport.y+event.y*Math.max(0,viewport.height-1));
-      if(await this.blocked(owner,{x:x/z,y:y/z}))throw Error('Управление этим элементом недоступно гостю.');
+      if(await this.blocked(owner,{x:x/z,y:y/z})){
+        this.release();
+        throw Error('Управление этим элементом недоступно гостю.');
+      }
       if(!authorized())throw Error("Shared canvas control was revoked.");
       const titlebar=getBrowserCanvasTitlebarState(owner)?.bounds;
       if((titlebar&&y>=titlebar.y&&y<titlebar.y+titlebar.height)||browserCanvasDuoHudOwnsInput(owner,{x,y})){

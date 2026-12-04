@@ -104,8 +104,8 @@ test("a drag or resize cancelled by lost pointer capture snaps the card back to 
     const state = { current: { pointerId: 1 } };
     const saved = bounds(10, 20);
     const applied = [];
-    const cancel = new Function("dragState", "resizeState", "session", "applyLiveBounds",
-      `${stripTypeScriptTypes(`${body}};`)} return ${name};`)(state, state, saved, value => applied.push(value));
+    const cancel = new Function("dragState", "resizeState", "session", "applyLiveBounds", "stopDuoDragStream",
+      `${stripTypeScriptTypes(`${body}};`)} return ${name};`)(state, state, saved, value => applied.push(value), () => {});
     cancel({ pointerId: 2 });
     assert.deepEqual(applied, [], `${name}: another pointer cannot cancel`);
     cancel({ pointerId: 1 });

@@ -257,7 +257,8 @@ export function Canvas2DSkinView({ theme, status, artState, width, height, detai
     bounds.left, bounds.right, bounds.top, bounds.bottom]);
 
   useLayoutEffect(() => {
-    const cardEl = canvasRef.current?.closest<HTMLElement>(".terminal-card");
+    const canvas = canvasRef.current;
+    const cardEl = typeof canvas?.closest === "function" ? canvas.closest<HTMLElement>(".terminal-card") : null;
     if (!cardEl) return;
     const applyInsets = (insets: OpaqueFrameInsets): void => {
       cardEl.style.setProperty("--pixel-frame-left", `${(insets.left * 100).toFixed(2)}%`);

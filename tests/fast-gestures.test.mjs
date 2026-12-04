@@ -17,11 +17,12 @@ async function terminalHandlers(isMacOS, zoom = 1) {
   const initial = { position: { x: 100, y: 200 }, size: { width: 800, height: 500 } };
   const liveBounds = { current: initial };
   const commits = [];
-  const handlers = new Function("window", "dragState", "resizeState", "liveBounds", "session", "camera", "snapEnabled", "getSnapTargets", "snapMove", "setPosition", "setSize", "onBoundsChange",
+  const handlers = new Function("window", "dragState", "resizeState", "liveBounds", "session", "camera", "snapEnabled", "getSnapTargets", "snapMove", "setPosition", "setSize", "onBoundsChange", "remoteDragRef", "duoWorkspace", "duoDragStream", "flushDuoDrag", "stopDuoDragStream",
     code + ";return {startDrag, drag, endDrag, cancelDrag, startResize, endResize};")(
       { canvasTTY: { window: { isMacOS } } }, { current: null }, { current: null }, liveBounds,
       { id: "own-test", ...initial }, { get: () => ({ zoom }) }, false, () => [], snapMove,
-      () => {}, () => {}, (id, bounds) => commits.push({ id, bounds }));
+      () => {}, () => {}, (id, bounds) => commits.push({ id, bounds }),
+      { current: undefined }, { get: () => ({ connected: false, reply: null }) }, { current: { active: false } }, () => {}, () => {});
   return { ...handlers, liveBounds, commits, initial };
 }
 const event = (x, y, extra = {}) => ({

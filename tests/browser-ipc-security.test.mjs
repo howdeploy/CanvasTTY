@@ -61,7 +61,8 @@ async function ipcModules({ platform = process.platform, shell = {}, terminalFil
     "./PluginBrowserOpenBroker": { PluginBrowserOpenBroker },
     "./desktopWindowIpc": { registerDesktopWindowIpc() {} },
     "./linuxDesktopWindowIpc": { registerLinuxDesktopWindowIpc() {} },
-    "../services/systemFonts": { listSystemFonts: async () => [] }
+    "../services/systemFonts": { listSystemFonts: async () => [] },
+    "node:child_process": { spawn: () => ({ on() {}, unref() {}, stdin: { on() {}, end() {} } }) }
   });
   const load = async (path) => {
     const { code } = transformSync(await readFile(path, "utf8"), { loader: "ts", format: "cjs", target: "es2022" });

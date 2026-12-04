@@ -354,7 +354,7 @@ function createWindow(): BrowserWindow {
       event.preventDefault();
       // Hiding a BrowserWindow while macOS native fullscreen is active leaves
       // the user stranded on an empty black fullscreen Space. Exit fullscreen first.
-      if (window.isFullScreen()) {
+      if (typeof window.isFullScreen === "function" && window.isFullScreen()) {
         if (!hidingAfterFullScreen) {
           hidingAfterFullScreen = true;
           window.once("leave-full-screen", () => {
@@ -367,7 +367,7 @@ function createWindow(): BrowserWindow {
         }
         return;
       }
-      if (window.isSimpleFullScreen()) {
+      if (typeof window.isSimpleFullScreen === "function" && window.isSimpleFullScreen()) {
         window.setSimpleFullScreen(false);
       }
       window.hide();

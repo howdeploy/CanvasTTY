@@ -116,7 +116,7 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
       const active=workspace;
       await resource(IPC.authorThemesApply,args);
       if(workspace!==active)throw Error('Duo workspace changed.');
-      hostWallpapers=null;
+      hostWallpapers=undefined;
       await command({action:'snapshot'});
       if(workspace!==active)throw Error('Duo workspace changed.');
       return {...localSettings,...document?.settings};

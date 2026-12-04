@@ -80,7 +80,7 @@ export type CanvasWheelCaptureMode = "off" | "always" | "key";
 export type CanvasNavigationMouseButton = "Mouse3" | "Mouse4" | "Mouse5";
 export type CanvasOverlayPlacement = "top-left" | "top-right" | "bottom-left" | "bottom-right";
 export type MinimapInteractionMode = "click" | "drag";
-export type BrowserViewportSurface = "native" | "placeholder" | "hidden";
+export type BrowserViewportSurface = "native" | "snapshot" | "placeholder" | "hidden";
 export type FocusActivation = "off" | "single" | "double";
 export type TerminalLinkOpenMode = "canvas" | "external" | "ask";
 export type TerminalEngineId = "ghostty" | "xterm";
@@ -613,6 +613,7 @@ export interface AppSettings {
   browserRestoreTabs: boolean;
   /** Pause hidden browser tabs after a while, and put long-hidden ones to sleep (they reload when used). */
   browserPauseHiddenTabs: boolean;
+  browserOverlapSnapshotFps: BrowserOverlapSnapshotFps;
   /** Show an OS notification when a session needs approval or fails. */
   attentionNotifications: boolean;
   /**
@@ -1439,6 +1440,16 @@ export interface BrowserViewportClipBounds extends Size {
   y: number;
 }
 
+export const BROWSER_OVERLAP_SNAPSHOT_FPS_PRESETS = [0, 1, 3, 6, 12, 24, 30] as const;
+export type BrowserOverlapSnapshotFps = typeof BROWSER_OVERLAP_SNAPSHOT_FPS_PRESETS[number];
+export const DEFAULT_BROWSER_OVERLAP_SNAPSHOT_FPS: BrowserOverlapSnapshotFps = 30;
+
+export function isBrowserOverlapSnapshotFps(value: unknown): value is BrowserOverlapSnapshotFps {
+  return BROWSER_OVERLAP_SNAPSHOT_FPS_PRESETS.some((rate) => rate === value);
+}
+
+export type BrowserCardOcclusion = "partial" | "full";
+
 export interface BrowserViewportBounds extends Size {
   x: number;
   y: number;
@@ -1446,6 +1457,10 @@ export interface BrowserViewportBounds extends Size {
   clipBounds?: BrowserViewportClipBounds;
   canvasScale?: number;
   showAgentPresence?: boolean;
+  /** Higher ordinary cards intersecting the page inside the workspace, in owner CSS pixels. */
+  cardOcclusions?: BrowserViewportClipBounds[];
+  cardOcclusion?: BrowserCardOcclusion;
+  frameViewportGeneration?: number;
 }
 
 export type BrowserTabStatus = "loading" | "ready" | "error" | "crashed";
@@ -1674,8 +1689,15 @@ export interface BrowserCanvasWheelEvent {
   metaKey: boolean;
 }
 
-export interface BrowserCanvasFreezeFrameEvent {
+export interface BrowserCanvasFreezeFrameIdentity extends Size {
   tabId: string;
+  documentRevision: number;
+  canvasScale: number;
+  frameViewportGeneration?: number;
+}
+
+export interface BrowserCanvasFreezeFrameEvent extends BrowserCanvasFreezeFrameIdentity {
+  pinnedSource?: boolean;
   generation: number;
   active: boolean;
   dataUrl: string | null;

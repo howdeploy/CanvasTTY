@@ -131,7 +131,7 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
   const electronStub = {
     app: { getPath: () => root }, View: FakeView, WebContentsView: FakeContentsView,
     BrowserWindow: FakeWindow, session: { fromPartition: () => browserSession },
-    nativeImage: {}, screen: { getCursorScreenPoint: () => ({ x: 0, y: 0 }) }
+    nativeImage: {}, screen: { getDisplayMatching: () => ({ scaleFactor: 1 }), getCursorScreenPoint: () => ({ x: 0, y: 0 }) }
   };
   const source = join(repository, "src/main/services", `${entry}.ts`);
   const result = await build({

@@ -110,25 +110,33 @@ test("native wheel sink clamps to owner edges and rejects points outside the pin
 
 test("freeze frame store rejects stale captures and preserves the last frame for the same tab", () => {
   const store = new BrowserCanvasFreezeFrameStore();
-  const oldRequest = store.beginCapture("tab-a");
-  const currentRequest = store.beginCapture("tab-a");
+  const identity = { tabId: "tab-a", documentRevision: 1, width: 600, height: 500, canvasScale: 1, frameViewportGeneration: 7 };
+  const oldRequest = store.beginCapture(identity);
+  const currentRequest = store.beginCapture(identity);
 
-  assert.equal(store.commitCapture(oldRequest, "data:image/jpeg;base64,old"), null);
-  assert.deepEqual(store.commitCapture(currentRequest, "data:image/jpeg;base64,current"), {
-    tabId: "tab-a",
+  assert.equal(store.commitCapture(oldRequest, identity, "data:image/jpeg;base64,old"), null);
+  assert.deepEqual(store.commitCapture(currentRequest, identity, "data:image/jpeg;base64,current"), {
+    identity,
     dataUrl: "data:image/jpeg;base64,current"
   });
-  assert.equal(store.frameFor("tab-a"), "data:image/jpeg;base64,current");
-  assert.equal(store.frameFor("tab-b"), null);
+  assert.equal(store.frameFor(identity), "data:image/jpeg;base64,current");
+  assert.equal(store.frameFor({ ...identity, tabId: "tab-b" }), null);
 
-  const failedRequest = store.beginCapture("tab-a");
+  const failedRequest = store.beginCapture(identity);
   store.failCapture(failedRequest);
-  assert.equal(store.frameFor("tab-a"), "data:image/jpeg;base64,current");
+  assert.equal(store.frameFor(identity), "data:image/jpeg;base64,current");
 
-  const invalidatedRequest = store.beginCapture("tab-a");
-  store.invalidateCapture();
-  assert.equal(store.commitCapture(invalidatedRequest, "data:image/jpeg;base64,stale"), null);
-  assert.equal(store.frameFor("tab-a"), "data:image/jpeg;base64,current");
+  const invalidatedRequest = store.beginCapture(identity);
+  store.cancelCapture();
+  assert.equal(store.commitCapture(invalidatedRequest, identity, "data:image/jpeg;base64,stale"), null);
+  assert.equal(store.frameFor(identity), "data:image/jpeg;base64,current");
+
+  for (const changed of [{ documentRevision: 2 }, { width: 800 }, { height: 800 }, { canvasScale: 1.2 }, { frameViewportGeneration: 8 }]) {
+    const stale = store.beginCapture(identity);
+    const next = { ...identity, ...changed };
+    assert.equal(store.commitCapture(stale, next, "data:image/jpeg;base64,stale"), null);
+    assert.equal(store.frameFor(next), null);
+  }
 });
 
 test("freeze frame encoding bounds oversized JPEG output", () => {

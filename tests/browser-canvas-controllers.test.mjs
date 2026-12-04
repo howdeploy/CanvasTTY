@@ -21,7 +21,7 @@ function wheelInput(overrides = {}) {
   };
 }
 
-function gestureHarness() {
+function gestureHarness(nativeRelay = false) {
   let now = 1_000;
   let focused = false;
   let captureMode = "off";
@@ -37,6 +37,7 @@ function gestureHarness() {
   const trace = [];
   const contents = {
     isDestroyed: () => false,
+    getZoomFactor: () => viewport.canvasScale ?? 1,
     capturePage: async () => { throw new Error("capture unavailable in unit test"); }
   };
   const sink = {
@@ -49,7 +50,12 @@ function gestureHarness() {
       return true;
     }
   };
-  const tab = { id: "tab-1", view: { webContents: contents }, canvasSinkViewport: sink };
+  const tab = {
+    id: "tab-1",
+    documentRevision: 1,
+    view: { webContents: contents, getBounds: () => viewport },
+    canvasSinkViewport: sink
+  };
   const owner = {
     isDestroyed: () => false,
     getContentBounds: () => ({ x: 100, y: 120, width: 1_200, height: 900 })
@@ -64,6 +70,7 @@ function gestureHarness() {
     getOverrideState: () => overrides,
     getCursorScreenPoint: () => ({ x: 140, y: 180 }),
     requestSurfaceSync: () => trace.push("surface:sync"),
+    canRelayNativeWheel: () => nativeRelay,
     beforeSequenceEnd: () => trace.push("pointer:cancel"),
     shouldDeferIdleEnd: () => false,
     sendWheel: (payload) => trace.push(["wheel", payload]),
@@ -126,6 +133,36 @@ test("BrowserCanvasGestureController latches focus-aware page ownership until re
   harness.controller.endSequence(false);
 });
 
+test("native continuation keeps the page source, relays momentum once and releases on a new gesture", async () => {
+  const h = gestureHarness(true);
+  const c = h.controller;
+  const event = { x: 140, y: 160, deltaX: 3, deltaY: -6, ctrlKey: false, metaKey: true, phase: 0, momentumPhase: 4 };
+  h.setViewport({ canvasScale: 0.75 });
+  h.setFocused(true);
+  assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "page");
+  assert.equal(c.relayNativeWheel(event), false);
+  c.endSequence(false);
+  h.setFocused(false);
+  assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "canvas");
+  const decision = () => c.surfaceDecision("tab-1", { x: 100, y: 100, width: 800, height: 600 }, { width: 1200, height: 900 });
+  assert.equal(decision().kind, "normal");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(decision().kind, "frozen");
+  assert.equal(c.activeNativeSink, null);
+  assert.equal(c.pinnedSource.width, 800);
+  h.setViewport({ canvasScale: 1.25, width: 1000 });
+  assert.equal(c.relayNativeWheel(event), true);
+  assert.deepEqual(h.trace.filter(entry => entry[0] === "wheel"), [["wheel", {
+    tabId: "tab-1", clientX: 140, clientY: 160, deltaX: 4, deltaY: -8, ctrlKey: false, metaKey: true
+  }]]);
+  assert.equal(c.relayNativeWheel({ ...event, magnify: true, ctrlKey: true }), true);
+  assert.equal(h.trace.at(-1)[1].deltaY, -6);
+  assert.equal(c.relayNativeWheel({ ...event, phase: 1, momentumPhase: 0 }), false);
+  assert.equal(c.pinnedSource, undefined);
+  assert.equal(c.relayNativeWheel(event), false);
+  c.endSequence(false);
+});
+
 test("BrowserCanvasGestureController owns freeze, sink, relay, and restoration order", () => {
   const harness = gestureHarness();
   harness.setFocused(false);
@@ -172,7 +209,7 @@ test("BrowserCanvasGestureController preserves a canvas sequence across placehol
   harness.controller.endSequence(false);
 });
 
-function pointerHarness() {
+function pointerHarness(pinnedSource) {
   const cursors = [];
   const ownerEvents = [];
   const browserEvents = [];
@@ -202,6 +239,7 @@ function pointerHarness() {
     getTab: (tabId) => tabId === tab.id ? tab : undefined,
     getTabs: () => [tab],
     getNativeWheelSink: () => nativeSink,
+    getPinnedSource: () => pinnedSource,
     getFrozenTabId: () => frozenTabId,
     isFreezeActive: () => freezeActive,
     isNavigationOverrideActive: () => navigationOverrideActive,
@@ -276,6 +314,17 @@ test("BrowserCanvasPointerRouter latches full-override drag and cursor across su
   assert.equal(harness.cursors.at(-1), null);
 });
 
+test("clicks on a zoomed gesture preview use the original page coordinates", () => {
+  const h = pointerHarness({ width: 300, height: 200 });
+  h.setFreeze(true);
+  for (const type of ["mouseDown", "mouseUp"]) {
+    h.router.handleOwnerMouse(nativeEvent().event, {
+      type, button: "left", x: 440, y: 310, clickCount: 1, modifiers: []
+    }, h.owner);
+  }
+  assert.deepEqual(h.browserEvents.map(({ x, y }) => [x, y]), [[120, 80], [120, 80]]);
+});
+
 test("BrowserCanvasPointerRouter forwards ordinary frozen clicks without stealing full override", () => {
   const harness = pointerHarness();
   harness.setFreeze(true);
@@ -312,4 +361,304 @@ test("BrowserCanvasPointerRouter forwards ordinary frozen clicks without stealin
     modifiers: []
   }, harness.owner), false);
   assert.equal(overrideDown.prevented(), false);
+});
+
+function snapshotHarness(t, nativeRelay = false) {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let time = 0;
+  t.mock.method(performance, "now", () => time);
+  const { controller, contents, trace, setViewport } = gestureHarness(nativeRelay);
+  t.after(() => controller.clear());
+  const viewport = { x: 0, y: 0, width: 800, height: 600, canvasScale: 0.5, cardOcclusion: "partial" };
+  setViewport(viewport);
+  const region = { viewport, visible: viewport, covered: [], displayScale: 2 };
+  const calls = { captures: 0, subscriptions: [], stops: 0, sizes: [], value: 1 };
+  const image = (width, height) => ({
+    isEmpty: () => false,
+    getSize: () => ({ width, height }),
+    resize: size => image(size.width, size.height),
+    toBitmap: () => Buffer.alloc(width * height * 4, calls.value),
+    toJPEG: () => {
+      calls.sizes.push([width, height]);
+      return Buffer.of(calls.value);
+    }
+  });
+  contents.capturePage = async () => {
+    calls.captures++;
+    return image(2400, 1800);
+  };
+  contents.beginFrameSubscription = (dirty, callback) => {
+    assert.equal(dirty, false);
+    calls.subscriptions.push(callback);
+  };
+  contents.endFrameSubscription = () => calls.stops++;
+  controller.setSnapshotRegion(region);
+  async function advance(ms) {
+    time += ms;
+    t.mock.timers.tick(ms);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  return { controller, contents, trace, region, calls, advance, setViewport };
+}
+
+test("an overlay without card overlap refreshes until overview or hide releases the paint subscription", async t => {
+  const { controller, calls, advance, region, setViewport } = snapshotHarness(t);
+  for (const surface of ["placeholder", "hidden"]) {
+    setViewport({ surface: "snapshot", cardOcclusion: undefined });
+    controller.setSnapshotRegion(region);
+    await advance(1);
+    await advance(400);
+    const paint = calls.subscriptions.at(-1);
+    const before = calls.captures;
+    calls.value++;
+    paint();
+    await advance(1000);
+    assert.ok(calls.captures > before);
+    setViewport({ surface });
+    const stopped = calls.captures;
+    paint();
+    controller.refreshFrame();
+    await advance(2000);
+    assert.equal(calls.captures, stopped);
+    assert.equal(calls.stops, calls.subscriptions.length);
+  }
+});
+
+test("idle snapshots wake on paint, respect the physical card size and return to polling during motion", async t => {
+  const { controller, trace, region, calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  assert.deepEqual(calls.sizes[0], [1600, 1200], "canvas zoom is already included in the viewport");
+  const paint = calls.subscriptions[0];
+  calls.value++;
+  paint();
+  await advance(40);
+  assert.equal(trace.at(-1)[1].dataUrl, "data:image/jpeg;base64,Ag==", "handoff includes the initial paint");
+  const idleCount = calls.captures;
+  await advance(2000);
+  assert.equal(calls.captures, idleCount);
+  paint();
+  paint();
+  await advance(40);
+  assert.equal(calls.stops, 1);
+  await advance(400);
+  assert.ok(calls.captures > idleCount);
+  controller.setSnapshotRegion({ ...region, displayScale: 1 });
+  await advance(1);
+  assert.deepEqual(calls.sizes.at(-1), [800, 600]);
+});
+
+test("static mode and full cover release subscriptions and ignore late paints", async t => {
+  const { controller, calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  const stale = calls.subscriptions[0];
+  stale();
+  controller.setSnapshotFps(0);
+  stale();
+  await advance(2000);
+  assert.equal(calls.captures, 2);
+  assert.equal(calls.stops, 1);
+  controller.setSnapshotFps(30);
+  await advance(1);
+  controller.setSnapshotRegion(null);
+  await advance(2000);
+  assert.equal(calls.stops, 2);
+  assert.equal(calls.captures, 3);
+});
+
+test("a silent compositor falls back to periodic capture without repeatedly subscribing", async t => {
+  const { calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  await advance(1300);
+  calls.value++;
+  await advance(1200);
+  await advance(1200);
+  assert.equal(calls.stops, 1);
+  assert.equal(calls.subscriptions.length, 1);
+  assert.ok(calls.captures >= 4);
+});
+
+test("slow recurring paints share the idle budget but the first change after silence wakes promptly", async t => {
+  const { calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  const paint = calls.subscriptions[0];
+  paint();
+  await advance(40);
+  const before = calls.captures;
+  for (let i = 0; i < 12; i++) {
+    await advance(350);
+    paint();
+  }
+  assert.ok(calls.captures > before && calls.captures - before <= 5);
+  await advance(2000);
+  await advance(1100);
+  const idle = calls.captures;
+  paint();
+  await advance(40);
+  assert.equal(calls.captures, idle + 1);
+});
+
+test("identical compositor bursts back off until a changed snapshot restores the short idle delay", async t => {
+  const { calls, advance } = snapshotHarness(t);
+  await advance(1);
+  await advance(400);
+  const paint = calls.subscriptions[0];
+  paint();
+  paint();
+  paint();
+  await advance(1);
+  await advance(400);
+  assert.equal(calls.subscriptions.length, 1);
+  calls.value++;
+  await advance(1200);
+  await advance(1200);
+  assert.equal(calls.subscriptions.length, 2);
+});
+
+test("a native resize during capture queues the latest viewport exactly once", async t => {
+  const { controller, contents, calls, trace, setViewport, advance } = snapshotHarness(t);
+  controller.setSnapshotRegion(null);
+  setViewport({ cardOcclusion: undefined });
+  const capture = contents.capturePage;
+  let release;
+  contents.capturePage = () => new Promise(resolve => {
+    release = () => resolve(capture());
+    contents.capturePage = capture;
+  });
+  controller.ensureFrame();
+  for (const width of [700, 600]) {
+    setViewport({ width });
+    controller.ensureFrame();
+  }
+  release();
+  await advance(1);
+  assert.equal(calls.captures, 2);
+  assert.equal(trace.at(-1)[1].width, 600);
+  assert.ok(trace.at(-1)[1].dataUrl);
+});
+
+test("fallback zoom keeps the original document frame until the native sink is released", async t => {
+  const { controller, contents, trace, setViewport } = gestureHarness();
+  t.after(() => controller.endSequence(false));
+  let captures = 0;
+  contents.capturePage = async () => {
+    captures++;
+    return { isEmpty: () => false, getSize: () => ({ width: 800, height: 600 }), toJPEG: () => Buffer.of(1) };
+  };
+  setViewport({ canvasScale: 1.25, frameViewportGeneration: 4 });
+  controller.ensureFrame();
+  await new Promise(resolve => setImmediate(resolve));
+  const original = trace.at(-1)[1].dataUrl;
+  assert.ok(original);
+  controller.decidePageWheel(contents, wheelInput({ ctrlKey: true }));
+  assert.equal(controller.surfaceDecision("tab-1", { x: 100, y: 100, width: 800, height: 600 },
+    { width: 1200, height: 900 }).kind, "sink");
+  for (const width of [600, 500]) {
+    setViewport({ width, canvasScale: width / 640, frameViewportGeneration: width });
+    const frame = trace.filter(entry => entry[0] === "freeze").at(-1)[1];
+    assert.equal(frame.dataUrl, original);
+    assert.equal(frame.pinnedSource, true);
+    assert.equal(frame.frameViewportGeneration, 4);
+  }
+  assert.equal(captures, 1);
+  controller.endSequence(false);
+  assert.equal(trace.at(-1)[1].active, false);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
+});
+
+test("pan, pinch and momentum stay on the canvas until a fresh scroll or idle expiry", () => {
+  for (const end of ["scroll", "idle"]) {
+    const h = gestureHarness(true);
+    const c = h.controller;
+    assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "canvas");
+    const pan = { x: 140, y: 160, deltaX: 4, deltaY: 0, ctrlKey: false, metaKey: false, phase: 4, momentumPhase: 0 };
+    const pinch = { ...pan, magnify: true, ctrlKey: true, deltaX: 0, deltaY: -3 };
+    assert.equal(c.relayNativeWheel(pan), true);
+    h.setNow(1200);
+    assert.equal(c.relayNativeWheel({ ...pinch, phase: 1, deltaY: 0 }), false);
+    assert.equal(c.relayNativeWheel(pinch), true);
+    h.setNow(1400);
+    const momentum = { ...pan, phase: 0, momentumPhase: 1 };
+    assert.equal(c.relayNativeWheel(momentum), true);
+    if (end === "scroll") {
+      assert.equal(c.relayNativeWheel({ ...pan, phase: 1 }), false);
+      h.setFocused(true);
+      assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "page");
+    } else {
+      h.setNow(1700);
+    }
+    assert.equal(c.relayNativeWheel(momentum), false);
+    assert.deepEqual(h.trace.filter(entry => entry[0] === "wheel").map(([, e]) => [e.deltaX, e.deltaY, e.ctrlKey]),
+      [[4, 0, false], [0, -3, true], [4, 0, false]]);
+    c.endSequence(false);
+  }
+});
+
+test("continuous preview resize retains the image and spends one capture budget on the latest size", async t => {
+  const { controller, trace, calls, region, advance, setViewport } = snapshotHarness(t);
+  controller.setSnapshotFps(1);
+  await advance(1);
+  const original = trace.at(-1)[1].dataUrl;
+  assert.ok(original);
+  for (let i = 1; i <= 60; i++) {
+    const viewport = { ...region.viewport, width: 800 + i, frameViewportGeneration: i };
+    setViewport(viewport);
+    controller.setSnapshotRegion({ ...region, viewport, visible: viewport });
+    controller.refreshFrame();
+    await advance(16);
+  }
+  assert.equal(calls.captures, 1);
+  assert.equal(trace.at(-1)[1].dataUrl, original);
+  assert.equal(trace.at(-1)[1].pinnedSource, true);
+  await advance(40);
+  assert.equal(calls.captures, 2);
+  assert.equal(trace.at(-1)[1].width, 860);
+  assert.equal(trace.at(-1)[1].frameViewportGeneration, 60);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
+});
+
+test("leaving preview during a throttled resize releases the retained frame and timer", async t => {
+  const { controller, trace, calls, advance, setViewport } = snapshotHarness(t);
+  controller.setSnapshotFps(1);
+  await advance(1);
+  setViewport({ width: 640 });
+  assert.equal(trace.at(-1)[1].pinnedSource, true);
+  setViewport({ cardOcclusion: undefined });
+  controller.setSnapshotRegion(null);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
+  assert.equal(trace.at(-1)[1].active, false);
+  await advance(1500);
+  assert.equal(calls.captures, 1);
+});
+
+test("a covered resize immediately after zoom keeps the gesture frame until replacement", async t => {
+  const { controller, contents, trace, region, advance, setViewport } = snapshotHarness(t, true);
+  controller.setSnapshotRegion(null);
+  setViewport({ cardOcclusion: undefined });
+  controller.ensureFrame();
+  await advance(1);
+  const original = trace.at(-1)[1].dataUrl;
+  assert.ok(original);
+  controller.decidePageWheel(contents, wheelInput({ ctrlKey: true }));
+  await advance(1);
+  assert.equal(controller.surfaceDecision("tab-1", region.visible, { width: 1200, height: 900 }).kind, "frozen");
+  const resize = width => {
+    const viewport = { ...region.viewport, width, frameViewportGeneration: width };
+    setViewport(viewport);
+    controller.setSnapshotRegion({ ...region, viewport, visible: viewport });
+  };
+  resize(700);
+  controller.endSequence();
+  resize(600);
+  const retained = trace.at(-1)[1];
+  assert.equal(retained.dataUrl, original);
+  assert.equal(retained.width, 800);
+  assert.equal(retained.pinnedSource, true);
+  await advance(1000);
+  assert.ok(trace.at(-1)[1].dataUrl);
+  assert.equal(trace.at(-1)[1].width, 600);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
 });

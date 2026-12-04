@@ -542,6 +542,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   browserService = new BrowserService(() => mainWindow, {
     userDataPath,
     restoreTabs: settings.get().browserRestoreTabs,
+    snapshotFps: settings.get().browserOverlapSnapshotFps,
     pauseHiddenTabs: settings.get().browserPauseHiddenTabs,
     ...browserLifecycleTimingOverride(process.env.CANVASTTY_BROWSER_LIFECYCLE_MS),
     canvasWheelCaptureMode: settings.get().canvasWheelCaptureMode,
@@ -1015,6 +1016,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       browserService?.setRestoreTabs(next.browserRestoreTabs).catch((error: unknown) => {
         console.warn("CanvasTTY browser tab restore setting could not be applied.", error);
       });
+      browserService?.setSnapshotFps(next.browserOverlapSnapshotFps);
       browserService?.setPauseHiddenTabs(next.browserPauseHiddenTabs);
       browserService?.cancelCanvasNavigationGesture();
       browserService?.setCanvasWheelCaptureMode(next.canvasWheelCaptureMode);
@@ -1170,8 +1172,14 @@ async function runStartupSmokes(window: BrowserWindow): Promise<void> {
   const browserSmokeUrl = process.env.CANVASTTY_BROWSER_SMOKE_URL;
   if (browserSmokeUrl && browserService) {
     // The smoke runners are test code: they load only when a smoke run asks for them.
-    const { runBrowserElectronSmoke } = await import("./services/browser/BrowserElectronSmoke");
-    await runBrowserElectronSmoke(browserService, browserSmokeUrl, app.getPath("userData"));
+    if (process.env.CANVASTTY_BROWSER_SNAPSHOT_SMOKE === "1") {
+      if (app.isPackaged) throw new Error("Browser snapshot smoke requires a built source checkout.");
+      const { runBrowserSnapshotElectronSmoke } = await import("./services/browser/BrowserSnapshotElectronSmoke");
+      await runBrowserSnapshotElectronSmoke(browserService, browserSmokeUrl);
+    } else {
+      const { runBrowserElectronSmoke } = await import("./services/browser/BrowserElectronSmoke");
+      await runBrowserElectronSmoke(browserService, browserSmokeUrl, app.getPath("userData"));
+    }
     console.log("CANVASTTY_BROWSER_SMOKE_READY");
     app.quit();
   }

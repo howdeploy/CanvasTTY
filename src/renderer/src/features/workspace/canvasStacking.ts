@@ -1,4 +1,10 @@
-import type { CameraState, SessionBounds } from "../../../../shared/contracts";
+import type { BrowserViewportBounds, CameraState, SessionBounds } from "../../../../shared/contracts";
+import {
+  browserViewportCovered,
+  intersectBrowserViewportEdges,
+  MAX_BROWSER_CARD_OCCLUSIONS,
+  type BrowserViewportEdges
+} from "../../../../shared/browserViewportCoverage.ts";
 
 export function reconcileCanvasLayerOrder(
   current: string[],
@@ -74,18 +80,31 @@ export function canvasLayerZIndex(order: readonly string[], id: string): number 
   return index < 0 ? 1 : index + 1;
 }
 
-export function canvasLayerIsOccluded(
-  id: string,
-  order: readonly string[],
-  boundsById: ReadonlyMap<string, SessionBounds>
-): boolean {
+export function canvasLayersAbove(order: readonly string[], id: string): string[] {
   const index = order.indexOf(id);
-  const bounds = boundsById.get(id);
-  if (index < 0 || !bounds) return false;
-  return order.slice(index + 1).some((candidate) => {
-    const candidateBounds = boundsById.get(candidate);
-    return candidateBounds ? boundsOverlap(bounds, candidateBounds) : false;
-  });
+  return index < 0 ? [] : order.slice(index + 1);
+}
+
+export function canvasCardOcclusions(
+  viewport: BrowserViewportEdges,
+  workspace: BrowserViewportEdges,
+  higherCards: Iterable<BrowserViewportEdges>
+): Pick<BrowserViewportBounds, "cardOcclusion" | "cardOcclusions"> {
+  const visible = intersectBrowserViewportEdges(viewport, workspace);
+  if (!visible) return {};
+  const overlaps: BrowserViewportEdges[] = [];
+  for (const card of higherCards) {
+    const overlap = intersectBrowserViewportEdges(visible, card);
+    if (overlap) overlaps.push(overlap);
+    if (overlaps.length > MAX_BROWSER_CARD_OCCLUSIONS) return { cardOcclusion: "full" };
+  }
+  if (!overlaps.length) return {};
+  return {
+    cardOcclusion: browserViewportCovered(visible, overlaps) ? "full" : "partial",
+    cardOcclusions: overlaps.map(({ left, top, right, bottom }) => ({
+      x: left, y: top, width: right - left, height: bottom - top
+    }))
+  };
 }
 
 export function boundsOverlap(left: SessionBounds, right: SessionBounds): boolean {

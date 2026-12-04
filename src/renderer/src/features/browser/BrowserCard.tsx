@@ -6,6 +6,7 @@ import type {
   AgentPresenceSnapshot,
   BrowserCanvasFreezeFrameEvent,
   BrowserCanvasState,
+  BrowserCardOcclusion,
   BrowserDownloadSnapshot,
   BrowserSnapshot,
   BrowserTabAction,
@@ -23,7 +24,8 @@ import { t } from "../../lib/i18n";
 import { shouldActivateCanvasFromClick } from "../workspace/focus";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
 import { browserCanvasWidgetId } from "../workspace/canvasWidgetFocus";
-import { clipBrowserAroundOverlays } from "./browserOverlayClip";
+import { browserCardPresentation } from "./browserCardPresentation";
+import { browserViewportLayout } from "./browserOverlayClip";
 
 interface BrowserCardProps {
   browser: BrowserSnapshot;
@@ -32,9 +34,11 @@ interface BrowserCardProps {
   /** The canvas camera: drags read its zoom when they move; rendering subscribes to what it needs. */
   camera: CameraStore;
   visible: boolean;
+  previewAllowed?: boolean;
   /** Workspace-relative HUD rectangles that the native Browser clip avoids so the exposed page stays live. */
   overlayObstacles?: readonly SessionBounds[];
   stackIndex: number;
+  higherLayers: readonly string[];
   uiScale: number;
   snapEnabled: boolean;
   focusActivation: FocusActivation;
@@ -69,6 +73,7 @@ interface ResizeState extends DragState {
 type BrowserPanel = "downloads" | "close-all" | null;
 
 const RESIZE_DIRECTIONS: ResizeDirection[] = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
+let nextFrameViewportGeneration = 0;
 
 export function BrowserCard({
   browser,
@@ -76,8 +81,10 @@ export function BrowserCard({
   locale,
   camera: cameraStore,
   visible,
+  previewAllowed = visible,
   overlayObstacles = [],
   stackIndex,
+  higherLayers,
   uiScale,
   snapEnabled,
   focusActivation,
@@ -99,15 +106,20 @@ export function BrowserCard({
   const dragState = useRef<DragState | null>(null);
   const resizeState = useRef<ResizeState | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
+  const higherCards = useRef<HTMLElement[] | null>(null);
+  const lastFrameViewport = useRef({ width: 0, height: 0, zoom: 0, pixelRatio: 0, generation: 0 });
   const addressFocused = useRef(false);
   const [position, setPosition] = useState(bounds.position);
   const [size, setSize] = useState(bounds.size);
   const liveBounds = useRef<SessionBounds>(bounds);
   const activeTab = browser.tabs.find((tab) => tab.id === browser.activeTabId) ?? null;
+  const activeFrameTab = useRef(activeTab);
+  activeFrameTab.current = activeTab;
   const [address, setAddress] = useState(activeTab?.url ?? "");
   const [panel, setPanel] = useState<BrowserPanel>(null);
   const [dialogPrompt, setDialogPrompt] = useState("");
   const [freezeFrame, setFreezeFrame] = useState<BrowserCanvasFreezeFrameEvent | null>(null);
+  const [composition, setComposition] = useState<{ cardOcclusion?: BrowserCardOcclusion; generation: number }>({ generation: 0 });
   // The native page view follows the card on screen, so this card renders on every camera move.
   const camera = useCameraSelector(cameraStore, (current) => current);
   const zoom = camera.zoom;
@@ -125,18 +137,20 @@ export function BrowserCard({
     download.status === "pending" || download.status === "progressing"
   )).length;
   const pageUnavailable = activeTab?.status === "crashed";
-  const nativeViewVisible = visible
-    && !summaryMode
-    && panel === null
-    && browser.pendingDialog === null
-    && !pageUnavailable
-    && activeTab !== null;
-  const surface: BrowserViewportSurface = !visible ? "hidden" : nativeViewVisible ? "native" : "placeholder";
-  const freezeFrameVisible = freezeFrame?.active === true
-    && freezeFrame.tabId === activeTab?.id;
-  const freezeFrameDataUrl = freezeFrame && freezeFrame.tabId === activeTab?.id
-    ? freezeFrame.dataUrl
-    : null;
+  const surface: BrowserViewportSurface = !previewAllowed ? "hidden"
+    : summaryMode || pageUnavailable || !activeTab ? "placeholder"
+    : !visible || panel !== null || browser.pendingDialog !== null ? "snapshot"
+    : "native";
+  const nativeViewVisible = surface === "native";
+  const presentation = browserCardPresentation({
+    tab: activeTab,
+    frame: freezeFrame,
+    surface,
+    cardOcclusion: composition.cardOcclusion,
+    viewportGeneration: composition.generation
+  });
+  const freezeFrameVisible = presentation.kind !== "live";
+  const freezeFrameDataUrl = presentation.dataUrl;
   // A sleeping tab has no page behind the card: its last picture stands in until it reloads.
   const sleepPreview = activeTab?.lifecycle === "sleeping" ? safeFavicon(activeTab.preview ?? null) : null;
 
@@ -161,35 +175,52 @@ export function BrowserCard({
 
   const reportViewport = useCallback((): void => {
     const element = viewport.current;
-    if (!element) return;
-    const rect = element.getBoundingClientRect();
+    if (!element || !higherCards.current) return;
+    const bounds = element.getBoundingClientRect();
+    // A pan can add floating-point noise to the width of a transformed DOM rectangle.
+    const rect = {
+      left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom,
+      width: Math.round(bounds.width * 256) / 256,
+      height: Math.round(bounds.height * 256) / 256
+    };
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
     const state = viewportState.current;
-    const baseClip = clipRect
-      ? { x: clipRect.left, y: clipRect.top, width: clipRect.width, height: clipRect.height }
-      : undefined;
-    const effectiveClip = baseClip && state.surface === "native" && state.overlayObstacles.length > 0
-      ? clipBrowserAroundOverlays(
-          { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-          baseClip,
-          { x: baseClip.x, y: baseClip.y },
-          state.overlayObstacles
-        )
-      : baseClip;
-    const effectiveSurface: BrowserViewportSurface = state.surface === "native" && effectiveClip === null
-      ? "hidden"
-      : state.surface;
+    // On macOS a WebContentsView can paint outside its parent clip and over the HUD.
+    const canClipNative = state.surface === "native" && !window.canvasTTY.window.isMacOS;
+    const coverage = clipRect && (state.surface === "native" || state.surface === "snapshot")
+      ? browserViewportLayout(rect, clipRect, higherCards.current.map((card) => card.getBoundingClientRect()),
+          state.overlayObstacles, canClipNative)
+      : {};
+    const { width, height } = rect;
+    const { zoom } = state;
+    const pixelRatio = window.devicePixelRatio;
+    const previous = lastFrameViewport.current;
+    if (previous.width !== width || previous.height !== height || previous.zoom !== zoom || previous.pixelRatio !== pixelRatio) {
+      lastFrameViewport.current = { width, height, zoom, pixelRatio, generation: ++nextFrameViewportGeneration };
+    }
+    const { generation } = lastFrameViewport.current;
+    setComposition((current) => current.cardOcclusion === coverage.cardOcclusion && current.generation === generation
+      ? current : { cardOcclusion: coverage.cardOcclusion, generation });
     window.canvasTTY.browser.setViewport({
       x: rect.left,
       y: rect.top,
       width: rect.width,
       height: rect.height,
-      surface: effectiveSurface,
-      ...(effectiveClip ? { clipBounds: effectiveClip } : {}),
+      surface: state.surface,
       canvasScale: state.zoom,
-      showAgentPresence: state.showAgentPresence
+      showAgentPresence: state.showAgentPresence,
+      ...coverage,
+      frameViewportGeneration: generation
     });
   }, []);
+
+  useLayoutEffect(() => window.canvasTTY.browser.onCanvasFreezeFrame((event) => {
+    const tab = activeFrameTab.current;
+    if (!tab || event.tabId !== tab.id || event.documentRevision !== tab.documentRevision) return;
+    // Presentation checks viewport identity. Always process a newer release even
+    // if the camera moved again while the event was in flight.
+    setFreezeFrame((current) => current && event.generation <= current.generation ? current : event);
+  }), []);
 
   useLayoutEffect(() => {
     reportViewport();
@@ -197,15 +228,60 @@ export function BrowserCard({
 
   useLayoutEffect(() => {
     const element = viewport.current;
-    if (!element) return;
-    const observer = new ResizeObserver(reportViewport);
-    observer.observe(element);
+    const workspace = element?.closest<HTMLElement>(".workspace");
+    const windows = element?.closest<HTMLElement>(".workspace__windows");
+    if (!element || !workspace || !windows) return;
+    const resize = new ResizeObserver(reportViewport);
+    const move = new MutationObserver(reportViewport);
+    let transformFrame: number | undefined;
+    const reportTransform = (): void => {
+      transformFrame = undefined;
+      reportViewport();
+      // A transform transition moves the card without further style mutations.
+      if (higherCards.current?.some((card) => card.getAnimations().some((animation) =>
+        animation instanceof CSSTransition && animation.transitionProperty === "transform"
+        && (animation.pending || animation.playState === "running")
+      ))) {
+        transformFrame = requestAnimationFrame(reportTransform);
+      }
+    };
+    const watchTransition = (event: TransitionEvent): void => {
+      if (transformFrame === undefined && event.propertyName === "transform"
+        && higherCards.current?.some((card) => card === event.target)) {
+        transformFrame = requestAnimationFrame(reportTransform);
+      }
+    };
+    const observeHigherCards = (): void => {
+      for (const card of higherCards.current ?? []) resize.unobserve(card);
+      move.disconnect();
+      higherCards.current = higherLayers.flatMap((id) => {
+        const card = windows.querySelector<HTMLElement>(`[data-canvas-layer-id="${CSS.escape(id)}"]`);
+        return card ? [card] : [];
+      });
+      for (const card of higherCards.current) {
+        resize.observe(card);
+        move.observe(card, { attributes: true, attributeFilter: ["style", "class"] });
+      }
+      if (transformFrame === undefined) reportTransform();
+      else reportViewport();
+    };
+    resize.observe(element);
+    resize.observe(workspace);
+    const children = new MutationObserver(observeHigherCards);
+    children.observe(windows, { childList: true });
+    windows.addEventListener("transitionrun", watchTransition);
+    observeHigherCards();
     window.addEventListener("resize", reportViewport);
     return () => {
-      observer.disconnect();
+      resize.disconnect();
+      move.disconnect();
+      children.disconnect();
+      windows.removeEventListener("transitionrun", watchTransition);
+      if (transformFrame !== undefined) cancelAnimationFrame(transformFrame);
+      higherCards.current = null;
       window.removeEventListener("resize", reportViewport);
     };
-  }, [reportViewport]);
+  }, [higherLayers, reportViewport]);
 
   useEffect(() => () => {
     window.canvasTTY.browser.setViewport({
@@ -220,8 +296,8 @@ export function BrowserCard({
   }, []);
 
   useLayoutEffect(() => {
-    window.canvasTTY.browser.setInputFocused(focused);
-  }, [focused]);
+    window.canvasTTY.browser.setInputFocused(focused && surface === "native" && !composition.cardOcclusion);
+  }, [focused, surface, composition.cardOcclusion]);
 
   useEffect(() => () => window.canvasTTY.browser.setInputFocused(false), []);
 
@@ -244,21 +320,13 @@ export function BrowserCard({
     if (shouldActivateCanvasFromClick(focusActivation, event.clickCount)) onActivate();
   }), [browser.activeTabId, focusActivation, onActivate, onSelect, onWidgetFocus, onWidgetHoverChange]);
 
-  useEffect(() => window.canvasTTY.browser.onCanvasFreezeFrame((event) => {
-    setFreezeFrame((current) => {
-      if (current && event.generation <= current.generation) return current;
-      const cachedDataUrl = current?.tabId === event.tabId ? current.dataUrl : null;
-      return { ...event, dataUrl: event.dataUrl ?? cachedDataUrl };
-    });
-  }), []);
-
   useEffect(() => {
-    if (!focused || !nativeViewVisible) return;
+    if (!focused || !nativeViewVisible || composition.cardOcclusion) return;
     const frame = requestAnimationFrame(() => {
       if (!addressFocused.current) window.canvasTTY.browser.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [focused, nativeViewVisible]);
+  }, [focused, nativeViewVisible, composition.cardOcclusion]);
 
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if ((event.target as HTMLElement).closest("button, input, [data-browser-action]")) return;
@@ -576,6 +644,7 @@ export function BrowserCard({
       <div
         ref={viewport}
         className="browser-card__viewport"
+        data-browser-page-presentation={!remote ? presentation.kind : undefined}
         data-browser-canvas-wheel-owner={freezeFrameVisible ? "canvas" : undefined}
       >
         {remote && activeTab && <DuoRemoteBrowser tabId={activeTab.id} visible={visible && !summaryMode} locale={locale} />}
@@ -588,7 +657,7 @@ export function BrowserCard({
             draggable={false}
           />
         )}
-        {!remote && !freezeFrameDataUrl && sleepPreview && (
+        {!remote && !composition.cardOcclusion && !freezeFrameDataUrl && sleepPreview && (
           <img
             className="browser-card__freeze-frame browser-card__sleep-preview"
             src={sleepPreview}

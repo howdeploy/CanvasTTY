@@ -137,3 +137,33 @@ test("Duo releases held keys and mouse buttons on the original tab when the tab 
   await browser.duoDocumentResource("browser-release", []);
   assert.equal(secondEvents.length, total);
 });
+
+test("Duo keeps held input across layout passes under the same cover", async t => {
+  const { BrowserService, FakeWindow, root, onCleanup } = await browserServiceHarness(t);
+  const owner = new FakeWindow();
+  const browser = new BrowserService(() => owner, { userDataPath: root, restoreTabs: false });
+  onCleanup(() => browser.dispose());
+  const id = (await browser.newTab("https://fixture.test/")).activeTabId;
+  const events = [];
+  browser.tabs.get(id).view.webContents.sendInputEvent = event => events.push(event.type);
+  const viewport = { x: 0, y: 120, width: 900, height: 600, showAgentPresence: false };
+  for (const cover of [
+    { surface: "native", cardOcclusion: "partial", cardOcclusions: [{ x: 50, y: 130, width: 50, height: 50 }] },
+    { surface: "snapshot" }
+  ]) {
+    browser.setViewport({ ...viewport, surface: "native" });
+    const hold = () => browser.duoDocumentResource("browser-input", [id, [
+      { type: "keyDown", key: "Shift" }, { type: "mouseDown", x: .25, y: .5, button: "left" }
+    ]]);
+    await hold();
+    browser.setViewport({ ...viewport, ...cover });
+    assert.deepEqual(events.slice(-2), ["keyUp", "mouseUp"]);
+    await hold();
+    const before = events.length;
+    owner.emit("resize");
+    browser.setViewport({ ...viewport, ...cover, x: 1 });
+    assert.equal(events.length, before);
+    await browser.duoDocumentResource("browser-release", []);
+    assert.deepEqual(events.slice(before), ["keyUp", "mouseUp"]);
+  }
+});

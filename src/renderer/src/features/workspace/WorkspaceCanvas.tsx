@@ -36,7 +36,6 @@ import type {
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { displayCanvasNavigationBinding, displayShortcutBinding, isRenameInputTarget, isShortcutCaptureTarget, matchesPhysicalOrLayoutKey, matchesShortcut, shouldKeepNativeKeyboardInput } from "../../lib/shortcuts";
-import { BrowserCard } from "../browser/BrowserCard";
 import type { FileBrowserCardProps } from "../files/FileBrowserCard";
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { fileCardRuntimeFor, type FileCardRuntimeState } from "../files/fileCardRuntime";
@@ -83,7 +82,7 @@ import {
 import {
   boundsEqual,
   bringCanvasLayerToFront,
-  canvasLayerIsOccluded,
+  canvasLayersAbove,
   canvasLayerZIndex,
   keepLiveIds,
   pruneToLive,
@@ -299,6 +298,7 @@ interface WorkspaceCanvasProps {
 // kept out of the startup bundle: lazy-load the card so its weight is fetched
 // only when a Files card exists (see tests/renderer-bundle-splitting.test.mjs).
 const FileBrowserCard = lazy(() => import("../files/FileBrowserCard").then((module) => ({ default: module.FileBrowserCard })));
+const BrowserCard = lazy(() => import("../browser/BrowserCard").then((module) => ({ default: module.BrowserCard })));
 
 export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element {
   const {
@@ -678,8 +678,8 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     onFocusSession(session);
   }, [focusController, onFocusSession, raiseLayer]);
   const attention = useMemo(() => attentionSessions(renderedSessions), [renderedSessions]);
-  // The page area is a native child view, so it composites above every DOM layer including this
-  // HUD; the page can only yield by hiding. Slot boxes are measured instead of their children:
+  // The native page sits above DOM layers. Measure HUD slots so the Browser can clip
+  // its native view or show a preview. Measure slots instead of their children:
   // they are content-sized, which keeps this effect keyed to what can move or resize a slot and
   // not to every row inside the dynamic panels.
   useEffect(() => {
@@ -721,8 +721,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     settings.uiScale,
     remarkDraft?.picking
   ]);
-  const browserOccluded = renderedBrowserCanvas !== null
-    && canvasLayerIsOccluded(browserLayerId, layerOrder, boundsByLayer);
+  const higherBrowserLayers = useMemo(() => canvasLayersAbove(layerOrder, browserLayerId), [layerOrder]);
   const selectedRemark = selectedRemarkId ? remarks.find((remark) => remark.id === selectedRemarkId) ?? null : null;
   const popoverMaterial = remarkDraft
     ? renderedMaterials.find((material) => material.id === remarkDraft.materialId) ?? null
@@ -739,7 +738,8 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     () => (popoverRect ? [...overlayRects, popoverRect] : overlayRects),
     [overlayRects, popoverRect]
   );
-  const nativeContentVisible = browserViewVisible && fullscreenSessionId === null && !homeEditing
+  const browserPreviewAllowed = browserViewVisible && fullscreenSessionId === null && !homeEditing;
+  const nativeContentVisible = browserPreviewAllowed
     && contextMenu === null && regionEditor === null && !commandPaletteOpen && radialLauncher === null;
   const wheelNavigation = useCanvasWheelNavigation({
     viewport,
@@ -1383,15 +1383,17 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               />
             );
           })}
-          {surfacesMounted && renderedBrowserCanvas && (
+          {surfacesMounted && renderedBrowserCanvas && <Suspense fallback={null}>
             <BrowserCard
               browser={browser}
               bounds={withGroupNudge(browserLayerId, renderedBrowserCanvas)}
               locale={settings.locale}
               camera={camera}
-              visible={nativeContentVisible && !browserOccluded}
+              visible={nativeContentVisible}
+              previewAllowed={browserPreviewAllowed}
               overlayObstacles={browserOverlayObstacles}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
+              higherLayers={higherBrowserLayers}
               uiScale={settings.uiScale}
               snapEnabled={settings.snapToGrid}
               focusActivation={settings.focusActivation}
@@ -1418,7 +1420,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               onError={onPluginError}
               groupSelected={marqueeSelection.has(browserLayerId) || autoSortMarked.has(browserLayerId)}
             />
-          )}
+          </Suspense>}
           {renderedStickyNotes.map((note) => (
             <StickyNoteCard
               key={note.id}

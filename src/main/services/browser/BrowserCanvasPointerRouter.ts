@@ -23,6 +23,7 @@ export interface BrowserCanvasPointerRouterHost {
   getTab(tabId: string): BrowserCanvasPointerTab | undefined;
   getTabs(): Iterable<BrowserCanvasPointerTab>;
   getNativeWheelSink(): BrowserCanvasNativeWheelSink | null;
+  getPinnedSource(): BrowserViewportBounds | undefined;
   getFrozenTabId(): string | null;
   isFreezeActive(): boolean;
   isNavigationOverrideActive(): boolean;
@@ -194,6 +195,7 @@ export class BrowserCanvasPointerRouter {
       || this.rendererGestureActive
       || this.canvasDragTabId !== null
     ) return false;
+    if (this.host.getViewport().surface !== "native" || this.host.getViewport().cardOcclusion) return false;
     const frozenTabId = this.host.getFrozenTabId();
     if (!this.host.isFreezeActive() || frozenTabId === null || !this.pointInsideViewport(mouse)) return false;
     if (mouse.type === "contextMenu") {
@@ -217,6 +219,15 @@ export class BrowserCanvasPointerRouter {
     return true;
   }
 
+  private pagePoint(point: Point): Point {
+    const viewport = this.host.getViewport();
+    const source = this.host.getPinnedSource();
+    return {
+      x: (point.x - viewport.x) * (source && viewport.width ? source.width / viewport.width : 1),
+      y: (point.y - viewport.y) * (source && viewport.height ? source.height / viewport.height : 1)
+    };
+  }
+
   private sendFreezePointerInput(
     tabId: string,
     mouse: Electron.MouseInputEvent,
@@ -225,12 +236,11 @@ export class BrowserCanvasPointerRouter {
   ): void {
     const tab = this.host.getTab(tabId);
     if (!tab || tab.view.webContents.isDestroyed()) return;
-    const viewport = this.host.getViewport();
     sendPointerInput(
       tab.view.webContents,
       mouse,
       { button, clickCount },
-      { x: mouse.x - viewport.x, y: mouse.y - viewport.y }
+      this.pagePoint(mouse)
     );
   }
 
@@ -240,12 +250,11 @@ export class BrowserCanvasPointerRouter {
     this.freezePointerRelay = null;
     const tab = this.host.getTab(relay.tabId);
     if (!tab || tab.view.webContents.isDestroyed()) return;
-    const viewport = this.host.getViewport();
     sendPointerInput(
       tab.view.webContents,
       { type: "mouseUp", modifiers: [] },
       relay,
-      { x: relay.lastClient.x - viewport.x, y: relay.lastClient.y - viewport.y }
+      this.pagePoint(relay.lastClient)
     );
   }
 
@@ -281,7 +290,8 @@ export class BrowserCanvasPointerRouter {
     event.preventDefault();
     const point = this.ownerPointerClientPoint(owner, sink.pointer, mouse);
     this.host.endWheelSequence();
-    const target = this.host.getViewport().surface === "native" && this.pointInsideViewport(point)
+    const viewport = this.host.getViewport();
+    const target = viewport.surface === "native" && !viewport.cardOcclusion && this.pointInsideViewport(point)
       ? "browser"
       : "owner";
     const nextRelay: NativeSinkPointerRelay = {

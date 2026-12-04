@@ -29,6 +29,7 @@ try {
   child = spawn(electronPath, electronArgs, {
     env: {
       ...process.env,
+      CANVASTTY_USER_DATA_DIR: userDataPath,
       CANVASTTY_BROWSER_SMOKE_URL: fixture.origin
     },
     stdio: ["ignore", "pipe", "pipe"]

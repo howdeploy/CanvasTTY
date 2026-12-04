@@ -27,6 +27,7 @@ import type {
   BrowserTabSnapshot,
   BrowserTabStatus,
   BrowserViewportBounds,
+  BrowserOverlapSnapshotFps,
   CanvasWheelCaptureMode
 } from "../../shared/contracts.ts";
 import { IPC } from "../../shared/contracts.ts";
@@ -38,6 +39,8 @@ import {
   BrowserCanvasCursorController,
   browserCanvasNavigationCursor
 } from "./browser/BrowserCanvasCursor.ts";
+import { browserViewportCovered, browserViewportEdges } from "../../shared/browserViewportCoverage.ts";
+import type { SnapshotRegion } from "./browser/BrowserSnapshotMotion.ts";
 import { BrowserCanvasGestureController } from "./browser/BrowserCanvasGestureController.ts";
 import { BrowserCanvasPointerRouter } from "./browser/BrowserCanvasPointerRouter.ts";
 import { BrowserCanvasSinkViewportController } from "./browser/BrowserCanvasSinkViewport.ts";
@@ -144,6 +147,7 @@ export interface BrowserServiceOptions {
   downloadRoot?: string;
   uploadRoots?: readonly string[];
   restoreTabs?: boolean;
+  snapshotFps?: BrowserOverlapSnapshotFps;
   canvasWheelCaptureMode?: CanvasWheelCaptureMode;
   now?: () => number;
   canvasNavigationInput?: CanvasNavigationInputController;
@@ -220,13 +224,15 @@ export class BrowserService {
   private visible = false;
   private disposed = false;
   private readonly historyGesture = new BrowserHistoryGesture();
-  private stopHistoryGestureMonitor: (() => void) | null = null;
+  private gestureMonitor: ReturnType<typeof observeBrowserHistoryGestures> = null;
   private restoreTabsEnabled: boolean;
   private clipOwnerId: number | null = null;
   private clipTabId: string | null = null;
   /** Background tabs whose view is in the window only for a screenshot (lendCaptureSurface). */
   private readonly lentTabs = new Set<string>();
   private pointerTabId: string | null = null;
+  private previewingTabId: string | null = null;
+  private snapshotFps: BrowserOverlapSnapshotFps;
   private presenceWindow: BrowserWindow | null = null;
   private presenceWindowReady: Promise<void> | null = null;
 
@@ -237,6 +243,7 @@ export class BrowserService {
     const userDataPath = options.userDataPath ?? app.getPath("userData");
     const downloadRoot = join(options.downloadRoot ?? join(app.getPath("downloads"), "CanvasTTY"), randomUUID());
     this.restoreTabsEnabled = options.restoreTabs ?? true;
+    this.snapshotFps = options.snapshotFps ?? 30;
     this.lifecycle = new BrowserTabLifecycle({
       freezeBlocker: (tabId) => this.freezeBlocker(tabId),
       discardBlocker: (tabId) => this.discardBlocker(tabId),
@@ -285,6 +292,7 @@ export class BrowserService {
       }),
       getCursorScreenPoint: () => screen.getCursorScreenPoint(),
       requestSurfaceSync: () => this.syncViews(),
+      canRelayNativeWheel: () => this.gestureMonitor?.canRelay === true,
       beforeSequenceEnd: () => this.canvasPointers.cancelSequenceRelays(),
       shouldDeferIdleEnd: () => this.canvasPointers.hasFreezePointerRelay,
       sendWheel: (payload) => {
@@ -298,6 +306,7 @@ export class BrowserService {
       }
     }, {
       captureMode: options.canvasWheelCaptureMode ?? "key",
+      snapshotFps: options.snapshotFps,
       now: this.now
     });
     this.canvasPointers = new BrowserCanvasPointerRouter({
@@ -306,6 +315,7 @@ export class BrowserService {
       getTab: (tabId) => this.tabs.get(tabId),
       getTabs: () => this.tabs.values(),
       getNativeWheelSink: () => this.canvasGestures.activeNativeSink,
+      getPinnedSource: () => this.canvasGestures.pinnedSource,
       getFrozenTabId: () => this.canvasGestures.frozenTabId,
       isFreezeActive: () => this.canvasGestures.isFreezeActive,
       isNavigationOverrideActive: () => this.canvasNavigationInput?.active ?? false,
@@ -401,7 +411,7 @@ export class BrowserService {
   }
 
   focus(): void {
-    if (!this.visible || this.viewport.surface !== "native" || !this.activeTabId) return;
+    if (!this.visible || this.viewport.surface !== "native" || this.viewport.cardOcclusion || !this.activeTabId) return;
     const owner = this.getOwner();
     if (!owner || owner.isDestroyed() || !owner.isFocused()) return;
     const active = this.tabs.get(this.activeTabId);
@@ -514,6 +524,13 @@ export class BrowserService {
     this.canvasGestures.setInputFocused(focused);
   }
 
+  setSnapshotFps(fps: BrowserOverlapSnapshotFps): void {
+    if (this.snapshotFps === fps) return;
+    this.snapshotFps = fps;
+    this.canvasGestures.setSnapshotFps(fps);
+    this.syncViews();
+  }
+
   setCanvasWheelCaptureMode(mode: CanvasWheelCaptureMode): void {
     this.canvasGestures.setCaptureMode(mode);
   }
@@ -570,8 +587,8 @@ export class BrowserService {
     if (this.disposed) return;
     await this.readyPromise.catch(() => undefined);
     this.disposed = true;
-    this.stopHistoryGestureMonitor?.();
-    this.stopHistoryGestureMonitor = null;
+    this.gestureMonitor?.stop();
+    this.gestureMonitor = null;
     this.historyGesture.clear();
     this.lifecycle.dispose();
     const draining = this.core.shutdown();
@@ -747,6 +764,14 @@ export class BrowserService {
     // placement changes nothing (the window's own moves and resizes resync on their own). A hidden report always
     // runs, since it also ends any gesture in progress.
     if (normalized.surface !== "hidden" && sameBrowserViewport(previous, normalized)) return;
+    const wasCovered = Boolean(previous.cardOcclusion) || previous.surface === "snapshot";
+    if (!wasCovered && (normalized.cardOcclusion || normalized.surface === "snapshot")) {
+      this.releaseDuoDocumentInput();
+    }
+    if (normalized.cardOcclusion && !previous.cardOcclusion) {
+      this.canvasPointers.cancelSequenceRelays();
+      this.setInputFocused(false);
+    }
     this.viewport = normalized;
     if (normalized.surface === "hidden") {
       this.canvasPointers.cancelNavigationGesture();
@@ -956,6 +981,7 @@ export class BrowserService {
     const owner = this.getOwner();
     if (
       this.viewport.surface === "native"
+      && !this.viewport.cardOcclusion
       && owner
       && !owner.isDestroyed()
       && owner.isFocused()
@@ -1190,6 +1216,10 @@ export class BrowserService {
       if (!owner || owner.isDestroyed()) return;
       this.canvasGestures.observeBrowserWheel(tab.id, mouse);
       if (this.canvasPointers.handleBrowserMouse(tab, owner, event, mouse)) return;
+      if (this.viewport.cardOcclusion) {
+        event.preventDefault();
+        return;
+      }
       if (this.canvasNavigationInput?.ownsAnyMouseButton(mouse.button as string | undefined)) {
         event.preventDefault();
         return;
@@ -1230,14 +1260,14 @@ export class BrowserService {
       (callback as unknown as (certificate?: never) => void)();
     });
     contents.on("did-start-navigation", (_details, _url, isInPlace, isMainFrame) => {
-      if (!isMainFrame) return;
-      if (!isInPlace && this.activeTabId === tab.id) {
+      if (!isMainFrame || isInPlace) return;
+      if (this.activeTabId === tab.id) {
         this.invalidateCanvasSequence();
       }
       tab.loading = true;
       tab.status = "loading";
       tab.crashState = null;
-      if (!isInPlace) this.incrementRevision(tab);
+      this.incrementRevision(tab);
       this.emit();
     });
     contents.on("did-start-loading", () => {
@@ -1252,7 +1282,10 @@ export class BrowserService {
       this.emit();
     });
     contents.on("did-finish-load", () => tab.canvasCursor.refresh());
-    contents.on("media-started-playing", () => { tab.mediaPlaying = true; });
+    contents.on("media-started-playing", () => {
+      tab.mediaPlaying = true;
+      if (this.activeTabId === tab.id) this.canvasGestures.mediaStarted();
+    });
     contents.on("media-paused", () => { tab.mediaPlaying = false; });
     contents.on("did-fail-load", (_event, errorCode, _errorDescription, _url, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;
@@ -1279,6 +1312,7 @@ export class BrowserService {
       this.incrementRevision(tab);
       void this.persistRuntime();
       this.emit();
+      if (this.activeTabId === tab.id) this.canvasGestures.refreshFrame();
     });
     contents.on("unresponsive", () => {
       tab.status = "error";
@@ -1473,6 +1507,7 @@ export class BrowserService {
 
   private incrementRevision(tab: BrowserTab): void {
     tab.documentRevision += 1;
+    if (this.activeTabId === tab.id) this.canvasGestures.invalidateCapture();
     this.automation.updateRevision(tab.id, tab.documentRevision);
   }
 
@@ -1541,6 +1576,13 @@ export class BrowserService {
   }
 
   private syncViews(): void {
+    this.previewingTabId = null;
+    const region = this.layoutViews();
+    this.canvasGestures.setSnapshotRegion(region ?? null);
+    if (region) this.canvasGestures.refreshFrame();
+  }
+
+  private layoutViews(): SnapshotRegion | void {
     const owner = this.getOwner();
     if (!owner || owner.isDestroyed()) {
       this.native.setVisible(this.clipView, false);
@@ -1559,7 +1601,8 @@ export class BrowserService {
     const right = left + (visibleRectangle?.width ?? 0);
     const bottom = top + (visibleRectangle?.height ?? 0);
     const active = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
-    if (active?.sleeping && this.visible && this.viewport.surface === "native" && visibleRectangle !== null) {
+    const drawable = this.visible && (this.viewport.surface === "native" || this.viewport.surface === "snapshot");
+    if (active?.sleeping && drawable && visibleRectangle !== null && this.viewport.cardOcclusion !== "full") {
       this.wakeForShow(active.id);
     }
     if (!active || active.view.webContents.isDestroyed()) {
@@ -1568,44 +1611,65 @@ export class BrowserService {
       return;
     }
 
+    const covered = Boolean(this.viewport.cardOcclusion) || this.viewport.surface === "snapshot";
+    if (covered) {
+      if (active.view.webContents.isFocused()) owner.webContents.focus();
+      this.pointerTabId = null;
+    }
     const canvasSurface = this.canvasGestures.surfaceDecision(active.id, visibleRectangle, content);
-    if (canvasSurface.kind !== "normal") {
-      if (this.presenceWindow && !this.presenceWindow.isDestroyed()) this.presenceWindow.hide();
-      if (canvasSurface.kind === "sink") {
-        this.mountClipTab(owner, active);
-        this.native.setBounds(this.clipView, canvasSurface.layout.clip);
-        this.native.setBounds(active.view, canvasSurface.layout.view);
-        // The sink is a 4 DIP wheel receiver; rounding it would be a visual regression and could
-        // break the wheel-continuity invariant (docs/adr/ADR-20260808-native-browser-wheel-continuity.md).
-        this.native.setBorderRadius(active.view, 0);
-        this.setTabVisible(active, true);
-        this.native.setVisible(this.clipView, true);
-      } else {
-        this.native.setVisible(this.clipView, false);
-      }
+    if (canvasSurface.kind === "sink") {
+      this.mountClipTab(owner, active);
+      this.native.setBounds(this.clipView, canvasSurface.layout.clip);
+      this.native.setBounds(active.view, canvasSurface.layout.view);
+      this.native.setBorderRadius(active.view, 0);
+      // A full-size child can paint outside its clip on macOS. Keep the physical wheel receiver tiny.
+      if (drawable && visibleRectangle) this.previewingTabId = active.id;
+      this.setTabVisible(active, false, true);
+      this.native.setVisible(this.clipView, true);
+      this.syncPresenceOverlay(null);
       return;
     }
 
-    const show = this.visible && this.viewport.surface === "native" && visibleRectangle !== null;
-    if (!show) {
+    if (!drawable || !visibleRectangle) {
       this.hideClipView();
       this.syncPresenceOverlay(null);
       return;
     }
 
+    const preview = covered || canvasSurface.kind === "frozen";
+    // Remove the native hit target before moving it under the pointer.
+    if (preview) this.native.setVisible(this.clipView, false);
     this.mountClipTab(owner, active);
     this.native.setBounds(this.clipView, { x: left, y: top, width: right - left, height: bottom - top });
-    this.applyPageScale(active);
-    this.native.setBounds(active.view, {
-      x: this.viewport.x - left,
-      y: this.viewport.y - top,
-      width: this.viewport.width,
-      height: this.viewport.height
-    });
+    if (!this.canvasGestures.pinnedSource) {
+      this.applyPageScale(active);
+      this.native.setBounds(active.view, {
+        x: this.viewport.x - left,
+        y: this.viewport.y - top,
+        width: this.viewport.width,
+        height: this.viewport.height
+      });
+    }
     this.native.setBorderRadius(active.view, pageCornerRadius(this.viewport.canvasScale));
+    if (preview) {
+      const region = this.visibleSnapshotRegion(owner, visibleRectangle);
+      if (region) this.previewingTabId = active.id;
+      this.setTabVisible(active, false);
+      this.syncPresenceOverlay(null);
+      return region;
+    }
     this.setTabVisible(active, true);
     this.native.setVisible(this.clipView, true);
     this.syncPresenceOverlay({ owner, tabId: active.id, left, top, right, bottom });
+    if (!this.canvasGestures.isFreezeActive) this.canvasGestures.ensureFrame();
+  }
+
+  private visibleSnapshotRegion(owner: BrowserWindow, visible: Electron.Rectangle): SnapshotRegion | undefined {
+    const covered = this.viewport.cardOcclusions ?? [];
+    if (this.viewport.cardOcclusion === "full"
+      || browserViewportCovered(browserViewportEdges(visible), covered.map(browserViewportEdges))) return;
+    const displayScale = screen.getDisplayMatching(owner.getContentBounds()).scaleFactor;
+    return { viewport: this.viewport, visible, covered, displayScale };
   }
 
   private invalidateCanvasSequence(sync = true): void {
@@ -1639,6 +1703,8 @@ export class BrowserService {
   }
 
   private hideClipView(): void {
+    this.canvasGestures.setSnapshotRegion(null);
+    this.previewingTabId = null;
     this.pointerTabId = null;
     for (const tab of this.tabs.values()) {
       this.setTabVisible(tab, false);
@@ -1648,19 +1714,18 @@ export class BrowserService {
     this.native.setVisible(this.clipView, false);
   }
 
-  /** Mirrors `view.setVisible` into `tab.visible` and recomputes background throttling for it. */
-  private setTabVisible(tab: BrowserTab, visible: boolean): void {
+  /** A mounted wheel receiver is an input target, not a visible page. */
+  private setTabVisible(tab: BrowserTab, visible: boolean, wheelReceiver = false): void {
     // A sleeping tab has no page to show; syncViews wakes it first.
     if (tab.sleeping) {
       tab.visible = false;
       return;
     }
     // A tab lent a surface for a screenshot stays painted until the capture gives it back.
-    if (visible || !this.lentTabs.has(tab.id)) this.native.setVisible(tab.view, visible);
-    const changed = tab.visible !== visible;
+    if (visible || wheelReceiver || !this.lentTabs.has(tab.id)) this.native.setVisible(tab.view, visible || wheelReceiver);
     tab.visible = visible;
     this.applyBackgroundThrottling(tab);
-    if (changed && this.tabs.get(tab.id) === tab) this.lifecycle.setVisible(tab.id, visible);
+    if (this.tabs.get(tab.id) === tab) this.lifecycle.setVisible(tab.id, visible || this.previewingTabId === tab.id);
   }
 
   private setTabAutomationBusy(tabId: string, busy: boolean): void {
@@ -1737,7 +1802,8 @@ export class BrowserService {
     if (!tab || tab.sleeping || tab.view.webContents.isDestroyed()) return false;
     const contents = tab.view.webContents;
     const preview = await boundedWait(capturePreview(contents), SLEEP_CAPTURE_TIMEOUT_MS).catch(() => null);
-    if (this.tabs.get(tabId) !== tab || tab.visible || this.busyAutomationTabs.has(tabId) || contents.isDestroyed()) {
+    if (this.tabs.get(tabId) !== tab || tab.visible || this.previewingTabId === tabId
+      || this.busyAutomationTabs.has(tabId) || contents.isDestroyed()) {
       return false;
     }
     const history = contents.navigationHistory;
@@ -1797,7 +1863,8 @@ export class BrowserService {
    */
   private applyBackgroundThrottling(tab: BrowserTab): void {
     if (tab.view.webContents.isDestroyed()) return;
-    const keepUnthrottled = tab.visible || this.busyAutomationTabs.has(tab.id);
+    const keepUnthrottled = tab.visible || this.busyAutomationTabs.has(tab.id)
+      || (this.previewingTabId === tab.id && (tab.mediaPlaying || this.snapshotFps > 0));
     this.native.setBackgroundThrottling(tab.view.webContents, !keepUnthrottled);
   }
 
@@ -1805,7 +1872,7 @@ export class BrowserService {
     if (this.disposed) return;
     const { x, y, width, height, surface } = this.viewport;
     const owner = this.getOwner();
-    const targetId = this.visible && surface === "native" && owner?.isFocused()
+    const targetId = this.visible && surface === "native" && !this.viewport.cardOcclusion && owner?.isFocused()
       && input.x >= x && input.x < x + width && input.y >= y && input.y < y + height ? this.activeTabId : null;
     const previousTab = this.activeTabId;
     const previous = previousTab ? this.historyGesture.snapshot(previousTab) : null;
@@ -1838,8 +1905,11 @@ export class BrowserService {
   private observeOwner(owner: BrowserWindow): void {
     if (this.observedOwners.has(owner)) return;
     this.observedOwners.add(owner);
-    this.stopHistoryGestureMonitor?.();
-    this.stopHistoryGestureMonitor = observeBrowserHistoryGestures(owner, (input) => this.handleNativeHistoryGesture(input));
+    this.gestureMonitor?.stop();
+    this.gestureMonitor = observeBrowserHistoryGestures(owner, (input) => {
+      if (!input.magnify) this.handleNativeHistoryGesture(input);
+      return this.canvasGestures.relayNativeWheel(input);
+    });
     const sync = () => this.syncViews();
     owner.on("move", sync);
     owner.on("resize", sync);
@@ -1868,8 +1938,8 @@ export class BrowserService {
       this.canvasPointers.handleOwnerMouse(event, mouse, owner);
     });
     owner.once("closed", () => {
-      this.stopHistoryGestureMonitor?.();
-      this.stopHistoryGestureMonitor = null;
+      this.gestureMonitor?.stop();
+      this.gestureMonitor = null;
       this.historyGesture.clear();
       this.canvasGestures.endSequence(false);
       this.destroyPresenceWindow();

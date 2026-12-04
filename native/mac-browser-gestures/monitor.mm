@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #include <node_api.h>
+#include <cmath>
 #include <cstring>
 #include <cstdint>
 
@@ -22,6 +23,12 @@ void SetNumber(napi_env env, napi_value object, const char* key, double value) {
   napi_value number;
   napi_create_double(env, value, &number);
   napi_set_named_property(env, object, key, number);
+}
+
+void SetBool(napi_env env, napi_value object, const char* key, bool value) {
+  napi_value boolean;
+  napi_get_boolean(env, value, &boolean);
+  napi_set_named_property(env, object, key, boolean);
 }
 
 napi_value StopCallback(napi_env env, napi_callback_info info) {
@@ -54,24 +61,34 @@ napi_value Start(napi_env env, napi_callback_info info) {
   napi_create_object(env, &resource);
   napi_create_string_utf8(env, "browser-scroll-phase", NAPI_AUTO_LENGTH, &name);
   napi_async_init(env, resource, name, &context);
-  monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent*(NSEvent* event) {
+  monitor = [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskScrollWheel | NSEventMaskMagnify) handler:^NSEvent*(NSEvent* event) {
     NSView* view = rootView;
     if (!view || event.window != view.window) return event;
     NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
     napi_handle_scope scope; napi_open_handle_scope(env, &scope);
     napi_value fn, global, payload, result;
     napi_get_reference_value(env, callback, &fn); napi_get_global(env, &global); napi_create_object(env, &payload);
+    const bool magnify = event.type == NSEventTypeMagnify;
     SetNumber(env, payload, "phase", event.phase);
-    SetNumber(env, payload, "momentumPhase", event.momentumPhase);
+    SetNumber(env, payload, "momentumPhase", magnify ? 0 : event.momentumPhase);
     SetNumber(env, payload, "x", point.x);
     SetNumber(env, payload, "y", view.isFlipped ? point.y : view.bounds.size.height - point.y);
-    // Only this application's scroll phases are observed; delivery and scrolling stay untouched.
+    // AppKit uses the opposite sign to DOM wheel events. Line wheels use Chromium's
+    // 40-pixel step, while trackpad deltas are already in logical pixels.
+    const double scale = magnify || event.hasPreciseScrollingDeltas ? -1 : -40;
+    SetNumber(env, payload, "deltaX", magnify ? 0 : event.scrollingDeltaX * scale);
+    SetNumber(env, payload, "deltaY", magnify ? -100 * std::log1p(event.magnification) : event.scrollingDeltaY * scale);
+    SetBool(env, payload, "magnify", magnify);
+    SetBool(env, payload, "ctrlKey", magnify || (event.modifierFlags & NSEventModifierFlagControl));
+    SetBool(env, payload, "metaKey", event.modifierFlags & NSEventModifierFlagCommand);
     napi_status status = napi_make_callback(env, context, global, fn, 1, &payload, &result);
     if (status == napi_pending_exception) {
       napi_value error; napi_get_and_clear_last_exception(env, &error); napi_fatal_exception(env, error);
     }
+    bool handled = false;
+    if (status == napi_ok) napi_get_value_bool(env, result, &handled);
     napi_close_handle_scope(env, scope);
-    return event;
+    return handled ? nil : event;
   }];
   if (!monitor) { Stop(nullptr); napi_throw_error(env, nullptr, "Could not observe local scroll phases"); return nullptr; }
   napi_value stop; napi_create_function(env, "stop", NAPI_AUTO_LENGTH, StopCallback, reinterpret_cast<void*>(subscription), &stop); return stop;
@@ -80,6 +97,7 @@ napi_value Start(napi_env env, napi_callback_info info) {
 napi_value Init(napi_env env, napi_value exports) {
   napi_value start; napi_create_function(env, "start", NAPI_AUTO_LENGTH, Start, nullptr, &start);
   napi_set_named_property(env, exports, "start", start);
+  SetNumber(env, exports, "wheelRelayVersion", 1);
   napi_add_env_cleanup_hook(env, Stop, nullptr);
   return exports;
 }

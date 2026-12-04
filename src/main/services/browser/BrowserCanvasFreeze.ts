@@ -1,4 +1,4 @@
-import type { Point, Size } from "../../../shared/contracts.ts";
+import type { BrowserCanvasFreezeFrameIdentity, BrowserViewportBounds, Point, Size } from "../../../shared/contracts.ts";
 
 export const BROWSER_CANVAS_FREEZE_GUARD_DIP = 4;
 export const BROWSER_CANVAS_NATIVE_WHEEL_SINK_SIZE_DIP = 4;
@@ -17,8 +17,13 @@ interface BrowserCanvasWheelSequenceState {
 }
 
 export interface BrowserCanvasFreezeCaptureToken {
-  tabId: string;
+  identity: BrowserCanvasFreezeFrameIdentity;
   generation: number;
+}
+
+interface BrowserCanvasFreezeFrame {
+  identity: BrowserCanvasFreezeFrameIdentity;
+  dataUrl: string;
 }
 
 export interface BrowserCanvasNativeWheelSink {
@@ -88,44 +93,58 @@ export class BrowserCanvasWheelSequence {
 export class BrowserCanvasFreezeFrameStore {
   private captureGeneration = 0;
   private latestRequest: BrowserCanvasFreezeCaptureToken | null = null;
-  private frame: { tabId: string; dataUrl: string } | null = null;
+  private frame: BrowserCanvasFreezeFrame | null = null;
 
-  beginCapture(tabId: string): BrowserCanvasFreezeCaptureToken {
-    const token = { tabId, generation: ++this.captureGeneration };
+  beginCapture(identity: BrowserCanvasFreezeFrameIdentity): BrowserCanvasFreezeCaptureToken {
+    const token = { identity, generation: ++this.captureGeneration };
     this.latestRequest = token;
     return token;
   }
 
-  commitCapture(token: BrowserCanvasFreezeCaptureToken, dataUrl: string): { tabId: string; dataUrl: string } | null {
-    if (!this.isCurrent(token)) return null;
+  commitCapture(token: BrowserCanvasFreezeCaptureToken, identity: BrowserCanvasFreezeFrameIdentity, dataUrl: string): BrowserCanvasFreezeFrame | null {
+    if (!this.isCurrent(token) || !sameFrameIdentity(token.identity, identity)) return null;
     this.latestRequest = null;
-    this.frame = { tabId: token.tabId, dataUrl };
-    return { ...this.frame };
+    this.frame = { identity, dataUrl };
+    return this.frame;
   }
 
   failCapture(token: BrowserCanvasFreezeCaptureToken): void {
     if (this.isCurrent(token)) this.latestRequest = null;
   }
 
-  invalidateCapture(): void {
-    this.latestRequest = null;
-    this.captureGeneration += 1;
+  frameFor(identity: BrowserCanvasFreezeFrameIdentity): string | null {
+    return this.frame && sameFrameIdentity(this.frame.identity, identity) ? this.frame.dataUrl : null;
   }
 
-  frameFor(tabId: string): string | null {
-    return this.frame?.tabId === tabId ? this.frame.dataUrl : null;
+  isCapturing(identity: BrowserCanvasFreezeFrameIdentity): boolean {
+    return this.latestRequest !== null && sameFrameIdentity(this.latestRequest.identity, identity);
+  }
+
+  cancelCapture(): void {
+    this.latestRequest = null;
   }
 
   clear(): void {
-    this.latestRequest = null;
+    this.cancelCapture();
     this.frame = null;
     this.captureGeneration += 1;
   }
 
   private isCurrent(token: BrowserCanvasFreezeCaptureToken): boolean {
-    return this.latestRequest?.tabId === token.tabId
-      && this.latestRequest.generation === token.generation;
+    return this.latestRequest?.generation === token.generation;
   }
+}
+
+type FrameViewport = Pick<BrowserViewportBounds, "width" | "height" | "canvasScale" | "frameViewportGeneration">;
+
+export function sameBrowserCanvasFrameViewport(a: FrameViewport, b: FrameViewport): boolean {
+  return a.width === b.width && a.height === b.height
+    && (a.canvasScale ?? 1) === (b.canvasScale ?? 1)
+    && a.frameViewportGeneration === b.frameViewportGeneration;
+}
+
+function sameFrameIdentity(a: BrowserCanvasFreezeFrameIdentity, b: BrowserCanvasFreezeFrameIdentity): boolean {
+  return a.tabId === b.tabId && a.documentRevision === b.documentRevision && sameBrowserCanvasFrameViewport(a, b);
 }
 
 export function browserVisibleRectangle(
@@ -189,8 +208,14 @@ export function browserCanvasNativeWheelSinkLayout(
   };
 }
 
-export function encodeBrowserCanvasFreezeFrame(image: BrowserCanvasFreezeImage): string | null {
+export function encodeBrowserCanvasFreezeFrame(image: BrowserCanvasFreezeImage, target?: Size): string | null {
   let current = image;
+  if (target) {
+    const size = image.getSize();
+    if (size.width > target.width || size.height > target.height) {
+      current = image.resize({ ...target, quality: "good" });
+    }
+  }
   let bytes = current.toJPEG(70);
   for (let attempt = 0; bytes.byteLength > BROWSER_CANVAS_FREEZE_MAX_BYTES && attempt < 4; attempt += 1) {
     const size = current.getSize();

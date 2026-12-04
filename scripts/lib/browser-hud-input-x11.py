@@ -3,6 +3,7 @@
 
 import ctypes as C
 import json
+import signal
 import sys
 import time
 
@@ -70,6 +71,26 @@ def main():
             raise RuntimeError(f"No X11 keycode for {symbol}")
         return result
 
+    def require_target(px, py):
+        # Walk through any window-manager frames to the actual client.
+        parent = root
+        child = window_type()
+        local_x, local_y = C.c_int(), C.c_int()
+        while parent != window_id:
+            if not translate(display, root, parent, px, py,
+                             C.byref(local_x), C.byref(local_y), C.byref(child)) or not child.value:
+                raise RuntimeError("Pointer is outside the isolated X11 smoke window")
+            parent = child.value
+
+    # Raising from the signal handler could interrupt an input post before its
+    # held state is recorded. Stop between events and acknowledge by exiting.
+    cancelled = False
+
+    def cancel(signum, frame):
+        nonlocal cancelled
+        cancelled = True
+
+    signal.signal(signal.SIGTERM, cancel)
     held_keys = set()
     left_down = False
     try:
@@ -86,6 +107,8 @@ def main():
             raise RuntimeError("Could not read the isolated X11 window")
         translate(display, window_id, root, 0, 0, C.byref(x), C.byref(y), C.byref(found))
         for event in events:
+            if cancelled:
+                raise RuntimeError("X11 HUD input cancelled")
             focus(display, C.byref(found), C.byref(revert))
             if not belongs_to(found.value, window_id):
                 raise RuntimeError("Focus is outside the isolated X11 smoke window")
@@ -93,17 +116,17 @@ def main():
             if op in ("move", "down", "up", "wheel"):
                 px = x.value + round(event["x"] * width.value / dip_width)
                 py = y.value + round(event["y"] * height.value / dip_height)
+                require_target(px, py)
                 motion(display, -1, px, py, 0)
                 sync(display, 0)
-                # Hit testing inside the window belongs to the real X server
-                # and Electron. A foreign top-level window gets no injection.
+                # Another window can appear between the preflight and motion.
                 child = window_type()
                 coords = [C.c_int() for _ in range(4)]
                 mask = C.c_uint()
-                query_pointer(display, root, C.byref(found), C.byref(child),
-                              *(C.byref(v) for v in coords), C.byref(mask))
-                if child.value != window_id and not belongs_to(window_id, child.value):
-                    raise RuntimeError("Pointer is outside the isolated X11 smoke window")
+                if not query_pointer(display, root, C.byref(found), C.byref(child),
+                                     *(C.byref(v) for v in coords), C.byref(mask)):
+                    raise RuntimeError("Could not locate the X11 pointer")
+                require_target(coords[0].value, coords[1].value)
             if op == "down" or op == "up":
                 button(display, 1, op == "down", 0)
                 left_down = op == "down"

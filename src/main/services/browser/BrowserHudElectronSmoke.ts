@@ -117,6 +117,8 @@ export async function runBrowserHudElectronSmoke(
   await until("the Browser launcher is ready", () =>
     render("Boolean(document.querySelector('.launcher-button--browser'))"));
   window.webContents.setZoomFactor(1.2 ** -0.5);
+  // Openbox reserves Alt + left drag for moving the entire window.
+  const panKey = process.platform === "linux" ? "Control" : "Alt";
   await updateSettings({
     showShortcutHints: true,
     shortcutHintsPlacement: "bottom-right",
@@ -125,7 +127,7 @@ export async function runBrowserHudElectronSmoke(
     canvasControlsPlacement: "bottom-right",
     agentChatHistoryVisible: false,
     canvasWheelCaptureMode: "off",
-    canvasNavigationOverride: "Alt",
+    canvasNavigationOverride: panKey === "Control" ? "Ctrl" : panKey,
     edgePan: false,
     useScrollWheelToZoom: false,
     focusActivation: "off"
@@ -222,12 +224,12 @@ export async function runBrowserHudElectronSmoke(
     "native pan starts and ends in the workspace beside the page");
     try {
       await input.route([
-        { type: "keyDown", key: "Alt" },
+        { type: "keyDown", key: panKey },
         { type: "down", point: anchor },
         { type: "move", point: { ...anchor, y: anchor.y + panDistance / 2 } },
         { type: "move", point: { ...anchor, y: anchor.y + panDistance } },
         { type: "up", point: { ...anchor, y: anchor.y + panDistance } },
-        { type: "keyUp", key: "Alt" }
+        { type: "keyUp", key: panKey }
       ]);
       await until("pan partially clips the real BrowserCard at the workspace top", async () => {
         const { viewport, workspace } = await geometry();
@@ -284,6 +286,7 @@ export async function runBrowserHudElectronSmoke(
       await until("closing a titlebar dialog restores the live clipped web page", async () => live());
       assert.equal((await page()).clicks, beforeClipClick.clicks + 1, "titlebar action was also delivered to the page");
     } finally {
+      if (panKey !== "Alt") await updateSettings({ canvasNavigationOverride: "Alt" });
       const { viewport } = await geometry();
       await wheelCanvas({ x: viewport.x - beforePan.viewport.x, y: viewport.y - beforePan.viewport.y });
     }

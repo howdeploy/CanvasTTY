@@ -3,8 +3,40 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <set>
 
 namespace {
+// The smoke sends one batch at a time on the main thread. Record only inputs
+// actually posted, so abort cleanup can run even after the window loses focus.
+std::set<CGKeyCode> heldKeys;
+bool leftDown = false;
+CGPoint lastPoint;
+
+bool PostRelease(CGEventRef event) {
+  if (!event) return false;
+  CGEventSetFlags(event, 0);
+  CGEventPost(kCGHIDEventTap, event);
+  CFRelease(event);
+  return true;
+}
+
+napi_value ReleaseHeld(napi_env env, napi_callback_info) {
+  if (leftDown && PostRelease(CGEventCreateMouseEvent(nullptr, kCGEventLeftMouseUp, lastPoint, kCGMouseButtonLeft))) {
+    leftDown = false;
+  }
+  for (auto it = heldKeys.begin(); it != heldKeys.end();) {
+    if (PostRelease(CGEventCreateKeyboardEvent(nullptr, *it, false))) it = heldKeys.erase(it);
+    else ++it;
+  }
+  if (leftDown || !heldKeys.empty()) {
+    napi_throw_error(env, nullptr, "Could not release all macOS HUD smoke input");
+    return nullptr;
+  }
+  napi_value result;
+  napi_get_undefined(env, &result);
+  return result;
+}
+
 napi_value Send(napi_env env, napi_callback_info info) {
   @autoreleasepool {
     size_t count = 6;
@@ -84,6 +116,13 @@ napi_value Send(napi_env env, napi_callback_info info) {
     if (modifiers & 8) flags |= kCGEventFlagMaskShift;
     CGEventSetFlags(event, flags);
     CGEventPost(kCGHIDEventTap, event);
+    if (std::strcmp(operation, "keyDown") == 0) heldKeys.insert(static_cast<CGKeyCode>(value));
+    if (std::strcmp(operation, "keyUp") == 0) heldKeys.erase(static_cast<CGKeyCode>(value));
+    if (std::strcmp(operation, "down") == 0) leftDown = true;
+    if (std::strcmp(operation, "up") == 0) leftDown = false;
+    if (leftDown && (std::strcmp(operation, "down") == 0 || std::strcmp(operation, "move") == 0)) {
+      lastPoint = CGEventGetLocation(event);
+    }
     CFRelease(event);
     napi_value result;
     napi_get_undefined(env, &result);
@@ -95,6 +134,9 @@ napi_value Init(napi_env env, napi_value exports) {
   napi_value send;
   napi_create_function(env, "send", NAPI_AUTO_LENGTH, Send, nullptr, &send);
   napi_set_named_property(env, exports, "send", send);
+  napi_value releaseHeld;
+  napi_create_function(env, "releaseHeld", NAPI_AUTO_LENGTH, ReleaseHeld, nullptr, &releaseHeld);
+  napi_set_named_property(env, exports, "releaseHeld", releaseHeld);
   return exports;
 }
 }

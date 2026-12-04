@@ -159,7 +159,17 @@ export async function runBrowserHudElectronSmoke(
   assert.deepEqual(await contents.executeJavaScript("window.hudSmoke.dragRegions"), {
     element: "none", pseudo: "none", shadow: "none"
   }, "the remote preload suppresses author drag regions before the fixture's first script");
-  const scroll = (y: number): Promise<void> => contents.executeJavaScript(`window.scrollTo(0, ${y})`);
+  const scroll = async (y: number): Promise<void> => {
+    await contents.executeJavaScript(`
+      globalThis.hudSmokePositioned = Math.abs(scrollY - ${y}) < 1;
+      if (!globalThis.hudSmokePositioned) {
+        document.addEventListener("scrollend", () => { globalThis.hudSmokePositioned = true; }, { once: true });
+        window.scrollTo(0, ${y});
+      }
+    `);
+    await until("the page reaches its wheel probe position", () =>
+      contents.executeJavaScript(`globalThis.hudSmokePositioned && Math.abs(scrollY - ${y}) < 1`));
+  };
   const page = (): Promise<Page> => contents.executeJavaScript(`(() => {
     return { clicks: window.hudSmoke.clicks, scrollY,
       scrollBarWidth: innerWidth - document.documentElement.clientWidth };
@@ -382,13 +392,24 @@ export async function runBrowserHudElectronSmoke(
     };
     await expectPageClick(gap, "a native click between HUD panels reaches the page");
     await expectPageClick(exposed, "a native click adjacent to HUD reaches the page");
+    await contents.executeJavaScript(`
+      globalThis.hudSmokeWheels = 0;
+      globalThis.hudSmokeSettled = 0;
+      document.addEventListener("wheel", () => {
+        const wheel = ++globalThis.hudSmokeWheels;
+        document.addEventListener("scrollend", () => { globalThis.hudSmokeSettled = wheel; }, { once: true });
+      }, { capture: true, passive: true });
+    `);
     const expectPageScroll = async (point: Point, name: string): Promise<void> => {
       await scroll(450);
       const baseline = (await page()).scrollY;
       assert.ok(Math.abs(baseline - 450) < 1, "wheel probe starts away from the scroll boundaries");
+      const wheels = await contents.executeJavaScript("globalThis.hudSmokeWheels");
       await focusWindow();
       await input.route([{ type: "wheel", point, value: -120 }]);
       await until(name, async () => Math.abs((await page()).scrollY - baseline) > 5);
+      await until("the page wheel finishes scrolling before the next probe", async () =>
+        await contents.executeJavaScript("globalThis.hudSmokeSettled") > wheels);
     };
     await expectPageScroll(exposed, "a native wheel event next to HUD scrolls the live page");
     await expectPageScroll(gap, "a native wheel event in the HUD gap scrolls the live page");
@@ -398,8 +419,10 @@ export async function runBrowserHudElectronSmoke(
     `);
     await scroll(450);
     const beforeHudWheel = (await page()).scrollY;
+    const pageWheels = await contents.executeJavaScript("globalThis.hudSmokeWheels");
     await input.route([{ type: "wheel", point: hintPoint, value: -120 }]);
     await until("HUD receives its own native wheel", () => hints.webContents.executeJavaScript("globalThis.hudSmokeWheel > 0"));
+    assert.equal(await contents.executeJavaScript("globalThis.hudSmokeWheels"), pageWheels, "HUD wheel reached the page");
     assert.equal((await page()).scrollY, beforeHudWheel, "wheel over HUD scrolled the underlying page");
 
     await updateSettings({ shortcutHintsPlacement: "top-right" });

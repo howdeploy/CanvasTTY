@@ -41,7 +41,7 @@ test("the search overlay keeps the keyboard and hands it back to the terminal on
   assert.match(source, /className="terminal-card__search-count"/);
   assert.match(source, /searchInputRef\.current\?\.focus\(\)/);
   assert.match(source, /addon\.clearDecorations\(\)/);
-  assert.match(source, /if \(!renaming && !summaryMode\) terminalRef\.current\?\.focus\(\)/);
+  assert.match(source, /if \(!renaming && !summaryMode\) \{\s*ghosttySurfaceRef\.current\?\.focus\(\);\s*terminalRef\.current\?\.focus\(\);/);
   // The canvas keydown handler owns window-level shortcuts; the card must not
   // race it with a second global listener.
   assert.doesNotMatch(source, /window\.addEventListener\("keydown"/);

@@ -286,10 +286,13 @@ export class FileAccessService {
       const limit = this.limits.maxTextBytes;
       const inspected = await readExactly(handle, Math.min(size, limit));
       if (looksBinary(inspected)) return { kind: "unsupported", reason: "binary" };
+      const truncated = size > limit;
       return {
         kind: "text",
-        content: inspected.toString("utf8"),
-        truncated: size > limit,
+        content: truncated
+          ? new TextDecoder("utf-8", { ignoreBOM: true }).decode(inspected, { stream: true })
+          : inspected.toString("utf8"),
+        truncated,
         size
       };
     } finally {
@@ -300,7 +303,7 @@ export class FileAccessService {
   async search(rootId: string, query: string): Promise<FileSearchResult> {
     const root = this.requireRoot(rootId);
     if (!root.available) throw new Error("The file root is unavailable.");
-    const needle = typeof query === "string" ? query.toLowerCase() : "";
+    const needle = typeof query === "string" ? query.trim().toLowerCase() : "";
     const skip = new Set(this.limits.skipDirectories);
     const matches: string[] = [];
     let truncated = false;
@@ -324,13 +327,14 @@ export class FileAccessService {
           continue;
         }
         if (!entry.isFile()) continue;
-        if (!entry.name.toLowerCase().includes(needle)) continue;
+        const relativePath = toPosix(relative(root.path, join(dir, entry.name)));
+        if (!relativePath.toLowerCase().includes(needle)) continue;
         if (matches.length >= this.limits.maxSearchResults) {
           truncated = true;
           pending.length = 0;
           break;
         }
-        matches.push(toPosix(relative(root.path, join(dir, entry.name))));
+        matches.push(relativePath);
       }
     }
 
@@ -397,7 +401,7 @@ export class FileAccessService {
 
   private async resolveTarget(root: RegisteredRoot, relativePath: string): Promise<ResolvedTarget> {
     if (!root.available) return { ok: false, reason: "not-permitted" };
-    if (typeof relativePath !== "string" || relativePath.includes("\0") || relativePath.includes("\\")) {
+    if (typeof relativePath !== "string" || relativePath.includes("\0") || (process.platform === "win32" && relativePath.includes("\\"))) {
       return { ok: false, reason: "not-permitted" };
     }
     if (isAbsolute(relativePath)) return { ok: false, reason: "not-permitted" };

@@ -847,10 +847,16 @@ function claudeLifecycleMessage(
     const text = boundedText(finalAnswer, MAX_RESULT_CHARS);
     result = { text, truncated: text.length < finalAnswer.length };
   }
+  const permissionMode = firstString(record.permission_mode, record.permissionMode)?.trim().toLowerCase() ?? "";
+  const effectiveState: RuntimeLifecycleState = state === "needs_approval"
+    && event === "PermissionRequest"
+    && (permissionMode === "auto" || permissionMode === "bypasspermissions" || permissionMode === "dontask")
+    ? "working"
+    : state;
   return {
     terminalSessionId,
     provider: "claude",
-    state,
+    state: effectiveState,
     event,
     turnId: turnId !== null && turnId.length <= 160 ? turnId : null,
     ...(threadId !== undefined ? { threadId } : {}),

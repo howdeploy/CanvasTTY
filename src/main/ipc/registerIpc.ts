@@ -1,3 +1,7 @@
+import { readDuoResource } from '../../shared/readDuoResource';
+import { historyPathIdentity, projectEnvironmentKey } from '../../shared/projectHistory';
+import { projectHistoryEnvironment, recordProjectLaunch } from '../services/projectHistory';
+import { listSystemFonts } from "../services/systemFonts";
 import { AuthorThemeService } from "../services/AuthorThemeService";
 import { takeDuoInvitation } from "../services/DuoInvitation";
 import { registerDesktopWindowIpc } from "./desktopWindowIpc";
@@ -6,11 +10,13 @@ import { DuoCanvasSurface } from "../services/DuoCanvasSurface";
 import { DuoDocumentService, setDuoAssetProxy, setDuoStorageReceiver } from '../services/DuoDocumentService';
 import { DuoFileTransferService, sendDuoFiles } from '../services/DuoFileTransferService';
 import { duoSettingsOps, pickDuoSettings } from '../../shared/duoDocument';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import type { MaterialService } from '../services/materials/MaterialService';
 import { CanvasDuoService } from "../services/CanvasDuoService";
 import type { DuoCommand } from "../../shared/canvasDuo";
+import type { WorkspacePresetRestoreResult } from "../../shared/workspacePresets";
 import { WorkspacePresetStore } from "../services/WorkspacePresetStore";
 import { registerLinuxDesktopWindowIpc } from "./linuxDesktopWindowIpc";
 import { realpath } from "node:fs/promises";
@@ -144,7 +150,7 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
   ipcMain.on(IPC.clipboardWrite, (event, text: string) => {
     if (!isMainRenderer(event, getMainWindow)) return;
     if (typeof text === "string" && text.length > 0) {
-      clipboard.writeText(text);
+      writeSystemClipboardText(text);
       console.info("CanvasTTY clipboard write requested", { characters: text.length });
     }
   });
@@ -156,6 +162,11 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
   ipcMain.handle(IPC.appVersion, (event) => {
     assertMainRenderer(event, getMainWindow);
     return app.getVersion();
+  });
+
+  ipcMain.handle(IPC.systemFontsList, (event) => {
+    assertMainRenderer(event, getMainWindow);
+    return listSystemFonts();
   });
   ipcMain.handle(IPC.settingsGet, (event) => {
     assertMainRenderer(event, getMainWindow);
@@ -330,18 +341,30 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     throw Error('Unsupported Canvas resource.');
   },next=>getMainWindow()?.webContents.send(IPC.settingsChanged,next),async(channel,args,allowed)=>browser.duoDocumentResource(channel,args,allowed),transfers);
   setDuoStorageReceiver((id,key,value)=>document.storageChanged(id,key,value));
-  const duo = new CanvasDuoService(terminals,{onDiagnostic:duoDiagnostic,cwd:app.getPath('home'),surface:new DuoCanvasSurface(getMainWindow,browser),document,
+  const duo = new CanvasDuoService(terminals,{onDiagnostic:duoDiagnostic,cwd:settings.get().lastDirectory || app.getPath('home'),surface:new DuoCanvasSurface(getMainWindow,browser),document,
+    availableProviders: () => settings.get().homeLauncherProviders,
     files:{
-      canOpen:async(id,reference)=>{const session=terminals.getMetadata(id);return session?canOpenTerminalFile(reference,session.cwd):false;},
+      canOpen:async(id,reference)=>{const session=terminals.getMetadata(id);if(!session||!await canOpenTerminalFile(reference,session.cwd))return false;const resolved=await resolveTerminalFilePath(reference,session.cwd).catch(()=>null);return Boolean(resolved&&document.isPathAllowed(resolved));},
       open:async(id,reference,authorized)=>{
         const session=terminals.getMetadata(id);if(!session)throw Error('Terminal session does not exist.');
-        const path=await resolveTerminalFilePath(reference,session.cwd), folderPath=dirname(path), current=settings.get();
+        const path=await resolveTerminalFilePath(reference,session.cwd);
+        if(!document.isPathAllowed(path))throw Error('This file is outside the host\'s shared folders.');
+        const folderPath=dirname(path), current=settings.get();
         const card={id:randomUUID(),root:{rootType:'folder' as const,folderPath},label:basename(folderPath),folderPath,activeFile:basename(path),expandedFolders:[],position:{x:session.position.x+60,y:session.position.y+60},size:{width:780,height:520}};
         await document.edit(duoSettingsOps(pickDuoSettings(current),{fileCards:[...current.fileCards,card]}),authorized);
       }
     },
     onChanged:reply=>{const window=getMainWindow();if(window&&!window.isDestroyed()&&!window.webContents.isDestroyed())window.webContents.send(IPC.duoChanged,reply);},
     ...(process.env.CANVASTTY_DUO_LAB_OUTPUT&&process.env.CANVASTTY_DUO_LAB_PUBLIC_ONLY==='1'?{peerOptions:{localConnection:false,shareLocalAddress:false}}:{})});
+  terminals.configureProjectLaunch((path, environment) => {
+    const at = Date.now();
+    void settings.updateLatest((latest) => ({
+      projectHistory: recordProjectLaunch(latest.projectHistory, path, environment, at, process.platform)
+    })).then((updated) => {
+      const window = getMainWindow();
+      if (window && !window.isDestroyed()) window.webContents.send(IPC.settingsChanged, updated);
+    }).catch((error) => console.warn("CanvasTTY project history could not be saved.", error));
+  }, () => duo.state().role !== "guest");
   let authorThemes: AuthorThemeService | undefined;
   const authorThemeService = () => authorThemes ??= new AuthorThemeService(
     app.isPackaged ? join(process.resourcesPath, "appearance-presets") : join(app.getAppPath(), "assets"),
@@ -354,6 +377,10 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     return authorThemeService().preview(id, slot);
   });
+  ipcMain.handle(IPC.authorThemesReadWallpaper, (event, id: unknown, summary: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    return authorThemeService().readBundledWallpaper(id, summary);
+  });
   ipcMain.handle(IPC.authorThemesApply, async (event, id: unknown) => {
     assertMainRenderer(event, getMainWindow);
     const updated = await authorThemeService().apply(id, () => {
@@ -365,13 +392,16 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     return updated;
   });
   setDuoAssetProxy(async request=>{
-    if(duo.state().role!=='guest'||!duo.state().documentSync)return null;
-    const call=async(channel:string,args:unknown[])=>{
-      const reply=await duo.command({action:'resource',channel,args});return reply.snapshot?.result as any;
+    const state = duo.state();
+    if (state.role !== 'guest' || !state.documentSync) return null;
+    const call = async (channel: string, args: unknown[]) => {
+      if (duo.state().workspaceId !== state.workspaceId) throw Error('Duo workspace changed.');
+      const reply = await duo.command({action:'resource', channel, args});
+      if (reply.state.workspaceId !== state.workspaceId) throw Error('Duo workspace changed.');
+      return reply.snapshot?.result;
     };
     try{
-      let part=await call('protocol',[request.url,request.headers.get('range')]);let value:any;
-      if(part.chunk){let text=part.data;while(text.length<part.total){part=await call('chunk',[part.chunk,text.length]);text+=part.data;}value=JSON.parse(text);}else value=part.value;
+      const value = await readDuoResource(call, 'protocol', [request.url, request.headers.get('range')]);
       return new Response(Buffer.from(value.body,'base64'),{status:value.status,headers:value.headers});
     }catch{return new Response('Shared asset unavailable.',{status:503});}
   });
@@ -380,10 +410,18 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     return {...duo.diagnosticReport(),context:{appVersion:app.getVersion(),platform:process.platform,arch:process.arch}};
   });
-  ipcMain.handle(IPC.duoCommand, (event, command: DuoCommand) => {
+  ipcMain.handle(IPC.duoCommand, async (event, command: DuoCommand) => {
     assertMainRenderer(event, getMainWindow);
     if (command?.action === 'invitation') return {state:duo.state(),invitation:takeDuoInvitation()};
-    return duo.command(command);
+    const reply = await duo.command(command);
+    if (command?.action === "host" && reply.state.invites[0]) {
+      try {
+        writeSystemClipboardText(reply.state.invites[0]);
+      } catch {
+        // Renderer fallback still attempts clipboard write.
+      }
+    }
+    return reply;
   });
   ipcMain.handle(IPC.duoUploadFiles, async(event,paths:unknown)=>{
     assertMainRenderer(event,getMainWindow);
@@ -415,23 +453,30 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     if (mode !== "reopen" && mode !== "continue") throw new Error("Invalid workspace restore mode.");
     const next = presetRestoreQueue.catch(() => undefined).then(async () => {
       const preset = await workspacePresets.get(id);
-      const cards = await terminals.restoreWorkspaceSessions(preset.sessions, mode);
       let added = 0;
+      let cards: WorkspacePresetRestoreResult["cards"] = [];
       const nextSettings = await settings.updateLatest(latest => {
         const merged = mergePresetLayout(latest, preset.layout);
         added = merged.added;
         return merged.patch;
+      }, async publishLayout => {
+        cards = await terminals.restoreWorkspaceSessions(preset.sessions, mode, publishLayout);
       });
-      agentChatHistory.settingsChanged();
-      getMainWindow()?.webContents.send(IPC.settingsChanged, nextSettings);
-      await applyBrowserSettings(nextSettings);
-      const urls = new Set(browser.getState().tabs.map(tab => tab.url));
       let browserTabsOpened = 0;
       const failures: string[] = [];
-      for (const url of preset.layout.browserUrls) {
-        if (urls.has(url)) continue;
-        try { await browser.newTab(url); urls.add(url); browserTabsOpened++; }
-        catch (error) { failures.push(`${url}: ${error instanceof Error ? error.message : "Could not open tab"}`); }
+      // The layout and sessions are already committed. Report subsequent UI failures in the result.
+      try {
+        agentChatHistory.settingsChanged();
+        getMainWindow()?.webContents.send(IPC.settingsChanged, nextSettings);
+        await applyBrowserSettings(nextSettings);
+        const urls = new Set(browser.getState().tabs.map(tab => tab.url));
+        for (const url of preset.layout.browserUrls) {
+          if (urls.has(url)) continue;
+          try { await browser.newTab(url); urls.add(url); browserTabsOpened++; }
+          catch (error) { failures.push(`${url}: ${error instanceof Error ? error.message : "Could not open tab"}`); }
+        }
+      } catch (error) {
+        failures.push(error instanceof Error ? error.message : "Could not refresh the workspace.");
       }
       return { name: preset.name, cards, surfaces: { added, browserTabsOpened, failures } };
     });
@@ -457,9 +502,42 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) throw new Error("Invalid history card position.");
     return agentChatHistory.resume(provider, id, position);
   });
+  ipcMain.handle(IPC.settingsProjectEnvironment, (event, environment: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    if (environment === null) return projectEnvironmentKey(null);
+    if (!environment || typeof environment !== "object" || Array.isArray(environment)) throw new Error("Invalid project environment.");
+    const choice = environment as import("../../shared/contracts").SessionEnvironmentChoice;
+    if (typeof choice.pluginId !== "string" || choice.pluginId.length > 200 || typeof choice.kind !== "string" || choice.kind.length > 128
+      || (choice.options !== undefined && (!choice.options || typeof choice.options !== "object" || Array.isArray(choice.options)
+        || Object.entries(choice.options).some(([key, value]) => key.length > 200 || (typeof value !== "boolean" && (typeof value !== "string" || value.length > 200)))
+        || Object.keys(choice.options).length > 64))) throw new Error("Invalid project environment.");
+    return projectEnvironmentKey(projectHistoryEnvironment(choice));
+  });
+  ipcMain.handle(IPC.settingsProjectFavorite, async (event, key: unknown, favorite: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    if (typeof key !== "string" || key.length > 10000 || typeof favorite !== "boolean") throw new Error("Invalid project favorite.");
+    let parsed: unknown;
+    try { parsed = JSON.parse(key); } catch { throw new Error("Invalid project favorite."); }
+    if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") {
+      throw new Error("Invalid project favorite.");
+    }
+    const [path, environmentKey] = parsed;
+    const isEnvironment = environmentKey !== projectEnvironmentKey(null);
+    const identity = historyPathIdentity(path, isEnvironment, process.platform);
+    const next = await settings.updateLatest((latest) => ({ projectHistory: latest.projectHistory.map((project) =>
+      projectEnvironmentKey(project.environment) === environmentKey
+        && historyPathIdentity(project.path, Boolean(project.environment), process.platform) === identity
+        ? { ...project, favorite } : project) }));
+    getMainWindow()?.webContents.send(IPC.settingsChanged, next);
+  });
   ipcMain.handle(IPC.settingsUpdate, async (event, patch: Partial<AppSettings>) => {
     assertMainRenderer(event, getMainWindow);
-    const next = await settings.update(patch);
+    const { projectHistory: _projectHistory, ...safePatch } = patch;
+    let next = await settings.update(safePatch);
+    if (safePatch && "providerCliOverrides" in safePatch) {
+      const refreshed = await recheckProviderClis();
+      next = refreshed.settings;
+    }
     agentChatHistory.settingsChanged();
     await applyBrowserSettings(next);
     return next;
@@ -602,7 +680,12 @@ export function registerIpc(ipcMain: IpcRegistrar, {
 
   ipcMain.handle(IPC.limitsGet, (event) => {
     assertMainRenderer(event, getMainWindow);
-    return limits.get();
+    const currentSettings = settings.get();
+    const widgetEnabled = currentSettings.homeLayout.some((placement) => placement.widgetId === "core.limits");
+    if (!widgetEnabled || currentSettings.homeLimitProviders.length === 0) {
+      return { fetchedAt: Date.now(), providers: [] };
+    }
+    return limits.getProviders(currentSettings.homeLimitProviders);
   });
 
   ipcMain.handle(IPC.pluginsSearch, (event, query: string) => {
@@ -1240,6 +1323,37 @@ function isCanvasNavigationPointerBindingInput(
     && typeof input.ctrlKey === "boolean"
     && typeof input.metaKey === "boolean"
     && typeof input.shiftKey === "boolean";
+}
+
+function writeSystemClipboardText(text: string): void {
+  clipboard.writeText(text);
+  if (process.platform !== "linux") return;
+  // On Linux Wayland, Electron's clipboard.writeText() is silently dropped by
+  // compositors when invoked after an async await (expired input serial).
+  // Pipe to wl-copy (detached) so the clipboard update succeeds reliably.
+  if (process.env.WAYLAND_DISPLAY) {
+    try {
+      const child = spawn("wl-copy", [], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+      child.on("error", () => undefined);
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(text);
+      child.unref();
+    } catch {
+      // Ignore if wl-copy is unavailable.
+    }
+    return;
+  }
+  if (process.env.DISPLAY && clipboard.readText() !== text) {
+    try {
+      const child = spawn("xclip", ["-selection", "clipboard"], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+      child.on("error", () => undefined);
+      child.stdin?.on("error", () => undefined);
+      child.stdin?.end(text);
+      child.unref();
+    } catch {
+      // Ignore if xclip is unavailable.
+    }
+  }
 }
 
 function isMainRenderer(

@@ -1,8 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { WallpaperRegistry } from '../src/main/services/WallpaperRegistry.ts';
+import { DEFAULT_WALLPAPER_RECIPE, MAX_WALLPAPER_BYTES } from '../src/shared/wallpaper.ts';
+import { readDuoResource } from '../src/shared/readDuoResource.ts';
 import {buildSync} from 'esbuild';
 import {CanvasDuoService,parseDuoInvite} from '../src/main/services/CanvasDuoService.ts';
-import {duoWorkspace,duoTerminalTransport} from '../src/renderer/src/features/duo/duoWorkspaceRuntime.ts';
+import {duoWorkspace,duoTerminalTransport,duoSession} from '../src/renderer/src/features/duo/duoWorkspaceRuntime.ts';
 import {mergeDuoSnapshot} from '../src/shared/canvasDuo.ts';
 const code=buildSync({stdin:{contents:`export * from './src/shared/duoDocument.ts';export * from './src/main/services/DuoDocumentService.ts';export * from './src/preload/duoDocumentRouter.ts';export {IPC} from './src/shared/contracts.ts';`,resolveDir:process.cwd()},bundle:true,platform:'node',format:'esm',write:false,logLevel:'silent'}).outputFiles[0].text;
 const {pickDuoSettings,duoSettingsOps,applyDuoSettingsOps,DuoDocumentService,createDuoDocumentRouter,IPC}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
@@ -18,7 +25,15 @@ function pair(t,options={}){
  t.after(()=>Promise.all([host.stop(),guest.stop()]));
  return {host,guest,doc,cards,writes,calls,get:()=>settings,set:p=>{settings={...settings,...p};},append:text=>{buffer+=text;}};
 }
-async function connect(p,manage=true){const h=await p.host.command({action:'host',transport:'lan',selected:[],controlled:[],fullCanvas:true,documentSync:true,manage});const i=parseDuoInvite(h.state.invites[0]);i.host='127.0.0.1';return p.guest.command({action:'join',invite:'canvasduo://'+Buffer.from(JSON.stringify(i)).toString('base64url')});}
+function loopbackInvite(state) {
+  const invite = parseDuoInvite(state.invites[0]);
+  invite.host = '127.0.0.1';
+  return 'canvasduo://' + Buffer.from(JSON.stringify(invite)).toString('base64url');
+}
+async function connect(p,manage=true){
+  const h=await p.host.command({action:'host',transport:'lan',selected:[],controlled:[],fullCanvas:true,documentSync:true,manage});
+  return p.guest.command({action:'join',invite:loopbackInvite(h.state)});
+}
 
 test('shared document has no camera, focus, accounts, shortcuts or private profile settings',()=>{
  const doc=pickDuoSettings({...initial(),camera:{x:1,zoom:9},activeSessionId:'private',apiKey:'secret',uiScale:2});
@@ -128,13 +143,13 @@ test('asset capability rejects arbitrary URLs, private media, non-shared plugins
  await assert.rejects(p.doc.resource('protocol',['canvastty-preview://root/file',null],()=>false,false),/not shared/);
 });
 test('large resource chunks are bounded, revocable and removed on disconnect',async()=>{
- const doc=new DuoDocumentService({get:()=>({...initial(),pluginCanvas:[{pluginId:'shared'}]}),update:async()=>initial()},async()=>({data:'x'.repeat(160000)}),async()=>new Response(''),()=>{},async()=>null);
+ const doc=new DuoDocumentService({get:()=>({...initial(),pluginCanvas:[{pluginId:'shared'}]}),update:async()=>initial()},async()=>({data:'x'.repeat(600000)}),async()=>new Response(''),()=>{},async()=>null);
  let allowed = true;
  const authorized = () => allowed;
- const first=await doc.resource(IPC.pluginsPlaylistsWrite,['shared'],authorized,true);assert.equal(first.data.length,128000);
+ const first=await doc.resource(IPC.pluginsPlaylistsWrite,['shared'],authorized,true);assert.equal(first.data.length,512000);
  allowed = false;
- await assert.rejects(doc.resource('chunk',[first.chunk,128000],authorized,false),/revoked/);
- doc.clear();await assert.rejects(doc.resource('chunk',[first.chunk,128000],()=>true,true),/expired/);
+ await assert.rejects(doc.resource('chunk',[first.chunk,512000],authorized,false),/revoked/);
+ doc.clear();await assert.rejects(doc.resource('chunk',[first.chunk,512000],()=>true,true),/expired/);
 });
 
 test('preload keeps rapid note edits pending across old polls, preserves guest profile and restores it on disconnect',async t=>{
@@ -172,4 +187,194 @@ test('view-only guest opens an existing Files card, cannot register a new folder
   await assert.rejects(request(IPC.filesList, [rootId, '']), /not shared/);
   await assert.rejects(request('protocol', [`canvastty-preview://${rootId}/preview.mp4`, null]), /not shared/);
   await request(IPC.filesCloseRoot, [rootId]);
+});
+
+test('host directory handles, participant focus and cursor acknowledgements cross the Duo connection', async t => {
+ const p = pair(t);
+ await connect(p);
+ const selected = await p.guest.command({action:'resource',channel:IPC.filesRegisterRoot,args:[{rootType:'folder',folderPath:'/host/project'}]});
+ const rootId = selected.snapshot.result.value.rootId;
+ const created = await p.guest.command({action:'create',rootId,x:24,y:32});
+ assert.equal(p.cards[0].cwd,'/host/project');
+ const cardId = created.snapshot.createdId;
+ assert.equal(created.snapshot.cards[0].participant,'guest');
+ for (const peer of [p.host,p.guest]) await peer.command({action:'focus',cardId,nickname:'Teo',design:'diamond'});
+ const cursor = await p.guest.command({action:'cursor',cardId:'canvas',x:15,y:2,nickname:'Teo',design:'diamond'});
+ assert.equal(cursor.snapshot.cursors[0].nickname,'Teo 2');
+ assert.notEqual(cursor.snapshot.cursors[0].design,'diamond');
+ assert.equal(cursor.snapshot.partial,true);
+ assert.ok(!cursor.snapshot.document && !cursor.snapshot.cards.length);
+ assert.deepEqual((await p.host.command({action:'snapshot'})).snapshot.cards[0].focusedBy,['Teo','Teo 2']);
+ await p.guest.command({action:'resource',channel:IPC.filesCloseRoot,args:[rootId]});
+ await assert.rejects(p.guest.command({action:'create',rootId,x:0,y:0}),/no longer available/);
+});
+
+test('replacing and rejoining guests see terminal creators relative to the active participant', async t => {
+  const {host, guest: a} = pair(t);
+  const b = new CanvasDuoService({listMetadata: () => []});
+  t.after(() => b.stop());
+  await connect({host, guest: a});
+  const joinRoom = {action: 'join', invite: loopbackInvite(host.state())};
+  const create = {action: 'create', x: 0, y: 0};
+  await host.command(create);
+  await a.command(create);
+  await a.command({action: 'stop'});
+
+  const owners = reply => reply.snapshot.cards.map(card => card.participant);
+  assert.deepEqual(owners(await b.command(joinRoom)), ['host', 'previous-guest']);
+  await host.command({action:'select', selected:[], controlled:[], manage:true});
+  assert.deepEqual(owners(await b.command(create)), ['host', 'previous-guest', 'guest']);
+  await b.command({action: 'stop'});
+  assert.deepEqual(owners(await a.command(joinRoom)), ['host', 'guest', 'previous-guest']);
+  assert.deepEqual(host.state().available.map(card => card.participant), ['host', 'guest', 'previous-guest']);
+});
+
+test('guest reads complete installed MP4 wallpapers at 25 MiB and the 80 MiB media limit', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'canvas-duo-wallpaper-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const registry = new WallpaperRegistry(dir);
+  await registry.initialize();
+  const mp4 = await readFile(new URL('./fixtures/live-skins/background.mp4', import.meta.url));
+  const service = new DuoDocumentService({get:initial}, (_channel, [id]) => registry.read(id));
+  const state = {role:'guest',documentSync:true,workspaceId:'wallpaper-test'};
+  const router = createDuoDocumentRouter(async(channel,request)=>{
+    if(channel===IPC.settingsGet)return initial();
+    return {state,snapshot:{result:await service.resource(request.channel,request.args,()=>true,true)}};
+  },()=>{});
+  await router.accept({state,snapshot:{document:{settings:pickDuoSettings(initial()),materials,plugins:[],browser}}});
+
+  for (const size of [25 * 1024 * 1024, MAX_WALLPAPER_BYTES]) {
+    const media = Buffer.alloc(size, 0x6a);
+    mp4.copy(media);
+    // A legal MP4 padding box preserves the playable track.
+    media.writeUInt32BE(size - mp4.length, mp4.length);
+    media.write('free', mp4.length + 4);
+    const summary = await registry.install({name:'Duo video', bytes:media, width:320, height:200, recipe:DEFAULT_WALLPAPER_RECIPE});
+    const result = await router.invoke(IPC.wallpapersRead, summary.id);
+    assert.deepEqual(result.summary, summary);
+    assert.equal(result.bytes.length, size);
+    const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+    assert.equal(digest(result.bytes), digest(media));
+  }
+});
+
+test('unrelated Duo resources retain their 32 MiB result limit on both sides', async () => {
+  const bytes = new Uint8Array(25 * 1024 * 1024);
+  const service = new DuoDocumentService({get:initial}, async () => bytes);
+  await assert.rejects(service.resource(IPC.pixelSkinsReadAsset, [], () => true, true), /too large/);
+  const calls = [];
+  await assert.rejects(readDuoResource(async channel => {
+    calls.push(channel);
+    return {chunk:'test', offset:0, total:32 * 1024 * 1024 + 1, data:'a'};
+  }, IPC.pixelSkinsReadAsset, []), /Invalid shared resource size/);
+  assert.deepEqual(calls, [IPC.pixelSkinsReadAsset, 'chunk-abandon']);
+});
+
+test('parallel theme assets finish without evicting a still-visible frame', async () => {
+  const bytes = new Uint8Array(150000).fill(0x4b);
+  const doc = new DuoDocumentService({ get: initial }, async () => bytes);
+  const state = { role: 'guest', workspaceId: 'skin-test', documentSync: true };
+  const router = createDuoDocumentRouter(async (_channel, request) => {
+    if (!request) return initial();
+    await new Promise(resolve => setImmediate(resolve));
+    return {state, snapshot:{result:await doc.resource(request.channel, request.args, () => true, true)}};
+  }, () => {});
+  await router.accept({state, snapshot:{document:{settings:pickDuoSettings(initial()),materials,plugins:[],browser}}});
+  const assets = await Promise.all(Array.from({length:12}, () => router.resource(IPC.pixelSkinsReadAsset, ['id','minimal_idle'])));
+  for (const asset of assets) assert.deepEqual(asset, bytes);
+});
+
+test('guest updates skin state and orchestrator detail even when terminal output is unchanged', () => {
+  const card = {id:'skin-state', running:true, title:'Build', provider:'terminal'};
+  assert.equal(duoSession(card).status, 'idle');
+  const working = duoSession({...card, role:'orchestrator', status:'working'});
+  assert.equal(working.role, 'orchestrator');
+  assert.equal(working.status, 'working');
+  assert.equal(duoSession({...card, status:'idle', turnCompleted:true}).turnCompleted, true);
+});
+
+test('revoking control releases temporary folder handles and keeps visible Files cards readable', async () => {
+  const settings = initial();
+  const shared = {rootType:'folder', folderPath:'/project'};
+  settings.fileCards = [{id:'project-card', root:shared}];
+  const closed = [];
+  const doc = new DuoDocumentService({get:() => settings}, async (channel, [arg]) => {
+    if (channel === IPC.filesRegisterRoot) return {rootId:arg.folderPath, folderPath:arg.folderPath};
+    if (channel === IPC.filesCloseRoot) closed.push(arg);
+    if (channel === IPC.filesList) return [];
+  }, undefined, () => {}, async () => null);
+  for (const folder of [shared, {rootType:'folder', folderPath:'/temporary'}]) {
+    await doc.resource(IPC.filesRegisterRoot, [folder], () => true, true);
+  }
+  doc.revokeControl();
+  assert.deepEqual(closed, ['/temporary']);
+  assert.equal(doc.terminalDirectory('/temporary'), undefined);
+  assert.deepEqual(await doc.resource(IPC.filesList, ['/project',''], () => false, false), {value:[]});
+  doc.clear();
+  assert.deepEqual(closed, ['/temporary','/project']);
+});
+
+test('discard an in-flight local skin read when the guest changes rooms', async () => {
+  const pack = {id:'test-pack', bundledSha256:'same-digest'};
+  const state = {role:'guest', documentSync:true, workspaceId:'first'};
+  const document = {settings:pickDuoSettings(initial()), materials, plugins:[], browser};
+  const started = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  const router = createDuoDocumentRouter(async (channel) => {
+    if (channel === IPC.settingsGet) return initial();
+    if (channel === IPC.pixelSkinsList) return [pack];
+    if (channel === IPC.duoCommand) return {state, snapshot:{result:{value:[pack]}}};
+    if (channel === IPC.pixelSkinsReadAsset) { started.resolve(); return read.promise; }
+    assert.fail('Unexpected IPC call');
+  }, () => {});
+  await router.accept({state, snapshot:{document}});
+  const pending = router.invoke(IPC.pixelSkinsReadAsset, pack.id, 'minimal_idle');
+  await started.promise;
+  await router.accept({state:{...state,workspaceId:'second'}, snapshot:{document}});
+  read.resolve(new Uint8Array([1]));
+  await assert.rejects(pending, /workspace changed/);
+});
+
+test('a failed chunk releases only its host slot before the next read', async () => {
+  const bytes = new Uint8Array(600000).fill(11);
+  const service = new DuoDocumentService({get:initial}, async () => bytes);
+  const read = (channel, args) => service.resource(channel, args, () => false, false);
+  const other = await Promise.all(Array.from({length:7}, () => read(IPC.pixelSkinsReadAsset, ['other','background'])));
+  const state = {role:'guest', workspaceId:'transfer-room', documentSync:true};
+  let fail = true;
+  const router = createDuoDocumentRouter(async (channel, request) => {
+    if (channel === IPC.settingsGet) return initial();
+    if (request.channel === 'chunk' && fail) { fail = false; throw Error('interrupted chunk'); }
+    return {state, snapshot:{result:await read(request.channel, request.args)}};
+  }, () => {});
+  await router.accept({state, snapshot:{document:{settings:pickDuoSettings(initial()), materials, plugins:[], browser}}});
+  await assert.rejects(router.resource(IPC.pixelSkinsReadAsset, ['frame','background']), /interrupted chunk/);
+  assert.deepEqual(await router.resource(IPC.pixelSkinsReadAsset, ['replacement','background']), bytes);
+  for (const transfer of other) assert.equal((await read('chunk', [transfer.chunk, transfer.data.length])).chunk, transfer.chunk);
+});
+
+test('a skin cache key must match the source before local or guest IO starts', async () => {
+  const document = {settings:pickDuoSettings(initial()), materials, plugins:[], browser};
+  const local = {role:'idle'};
+  const remote = workspaceId => ({role:'guest', documentSync:true, workspaceId});
+  let reads = 0;
+  const router = createDuoDocumentRouter(async (channel) => {
+    if (channel === IPC.pixelSkinsReadAsset) { reads++; return new Uint8Array([7]); }
+    if (channel === IPC.settingsGet) return initial();
+    if (channel === IPC.materialsSnapshot) return materials;
+    if (channel === IPC.browserGetState) return browser;
+    throw Error('unexpected asset IO');
+  }, () => {});
+  const scoped = source => router.invoke(IPC.pixelSkinsReadAsset, 'pack', 'background', source);
+  await router.accept({state:remote('A'), snapshot:{document}});
+  await router.accept({state:remote('B')});
+  await assert.rejects(scoped('A'), /workspace changed/);
+  await assert.rejects(scoped('B'), /workspace changed/);
+  await router.accept({state:remote('B'), snapshot:{document}});
+  await assert.rejects(scoped('A'), /workspace changed/);
+  await assert.rejects(scoped('local'), /workspace changed/);
+  await router.accept({state:local});
+  await assert.rejects(scoped('B'), /workspace changed/);
+  assert.equal(reads, 0);
+  assert.deepEqual(await scoped('local'), new Uint8Array([7]));
 });

@@ -275,16 +275,17 @@ export class EvenG2Controller {
             peer.transportVersion === 2 &&
             Array.isArray(peer.grant?.sessionIds)
           ) {
+            const allowCreate = this.config.allowCreate && peer.grant.allowCreate === true;
             const grant = this.access.share({
               deviceId: peer.id,
+              // A device permitted to create sessions can also own sessions outside the shared list.
               sessionIds: peer.grant.sessionIds
-                .filter((id: unknown) => typeof id === "string")
+                .filter((id: unknown) => typeof id === "string" && (allowCreate || this.config.sessionIds.includes(id)))
                 .slice(0, 64),
-              allowInput: peer.grant.allowInput === true,
-              allowCreate: peer.grant.allowCreate === true,
-              allowClose: peer.grant.allowClose === true,
-              allowBrowser: peer.grant.allowBrowser === true &&
-                !isUsbOrigin(this.config.publicOrigin, this.port),
+              allowInput: this.config.allowInput && peer.grant.allowInput === true,
+              allowCreate,
+              allowClose: this.config.allowClose && peer.grant.allowClose === true,
+              allowBrowser: this.config.allowBrowser && peer.grant.allowBrowser === true,
             });
             this.peers.push({
               id: peer.id,
@@ -378,33 +379,40 @@ export class EvenG2Controller {
       speechModel: value.speechModel,
     };
   }
-  private grant(id: string, ids = this.config.sessionIds): CompanionGrant {
-    return this.access.share({
-      deviceId: id,
-      sessionIds: ids,
-      allowInput: this.config.allowInput,
-      allowCreate: this.config.allowCreate,
-      allowClose: this.config.allowClose,
-      allowBrowser: this.config.allowBrowser,
-    });
+  private grantScope(config: EvenG2Config) {
+    return {
+      sessionIds: config.sessionIds,
+      allowInput: config.allowInput,
+      allowCreate: config.allowCreate,
+      allowClose: config.allowClose,
+      allowBrowser: config.allowBrowser,
+    };
   }
-  private save(config: EvenG2Config = this.config): Promise<void> {
-    const payload = JSON.stringify(
-      {
-        version: 1,
-        config,
-        peers: this.peers.map((p) => ({ ...p, grant: this.access.get(p.id) })),
-      },
-      null,
-      2,
-    );
+  private save(nextConfig?: EvenG2Config): Promise<void> {
     const operation = this.saveQueue.then(async () => {
+      const payload = JSON.stringify(
+        {
+          version: 1,
+          config: nextConfig ?? this.config,
+          peers: this.peers.map((peer) => {
+            const grant = this.access.get(peer.id);
+            return { ...peer, grant: nextConfig ? { ...grant, ...this.grantScope(nextConfig) } : grant };
+          }),
+        },
+        null,
+        2,
+      );
       await mkdir(resolve(this.file, ".."), { recursive: true, mode: 0o700 });
       const temporary =
         this.file + "." + randomBytes(8).toString("hex") + ".tmp";
       try {
         await writeFile(temporary, payload, { mode: 0o600, flag: "wx" });
         await rename(temporary, this.file);
+        if (nextConfig) {
+          this.config = nextConfig;
+          for (const peer of this.peers)
+            peer.grant = this.access.share({ deviceId: peer.id, ...this.grantScope(nextConfig) });
+        }
       } finally {
         await rm(temporary, { force: true });
       }
@@ -466,10 +474,8 @@ export class EvenG2Controller {
         // Saved before it is applied: a configuration that cannot be saved changes nothing (like approve).
         await this.save(config);
         this.speech.cancelAll();
-        this.config = config;
         this.pairing = null;
         this.localLink.clearBootstraps();
-        for (const peer of this.peers) peer.grant = this.grant(peer.id);
         this.speech.configure(config.speechExecutable, config.speechModel);
         if (config.enabled) await this.start();
         else await this.stop();
@@ -525,7 +531,7 @@ export class EvenG2Controller {
           this.pairing!.expiresAt < Date.now()
         )
           throw new Error("pairing-expired");
-        pending.grant = this.grant(pending.id);
+        pending.grant = this.access.share({ deviceId: pending.id, ...this.grantScope(this.config) });
         this.peers.push(pending);
         this.pairing = null;
         this.localLink.clearBootstraps();

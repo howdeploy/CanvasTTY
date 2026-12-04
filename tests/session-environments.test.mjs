@@ -271,6 +271,38 @@ test("wrap output is validated: program, no shell string, env rules, secrets, cw
   assert.match((await wrap({ refuse: { reason: "box is paused" } })).reason, /Env: box is paused/u);
 });
 
+test("project history observes only successfully spawned user agents, including deferred environments", async (t) => {
+  const { registry } = registryFixture({ answers: defaultAnswers() });
+  const { manager, calls } = await managerFixture(t, registry);
+  const launches = [];
+  manager.configureProjectLaunch((path, environment) => launches.push({ path, environment }));
+  manager.create({ provider: "terminal", profile: "normal", cwd, position: at });
+  manager.create({ provider: "claude", profile: "normal", cwd, position: at }, { origin: "plugin" });
+  assert.deepEqual(launches, []);
+  const direct = manager.create({ provider: "claude", profile: "normal", cwd, position: at });
+  assert.throws(() => manager.create({ provider: "claude", profile: "normal", cwd: join(cwd, "missing-project-history-folder"), position: at }));
+  assert.equal(launches.length, 1);
+  const selected = { ...choice, options: { name: "two" } };
+  manager.create({ provider: "claude", profile: "normal", cwd, position: at, environment: selected });
+  assert.equal(launches.length, 1);
+  await waitFor(() => launches.length === 2);
+  assert.deepEqual(launches[1], { path: cwd, environment: selected });
+  const count = launches.length;
+  calls[2].exit(0);
+  manager.restart(direct.id);
+  assert.equal(launches.length, count);
+});
+
+test("a refused environment does not record a project launch", async (t) => {
+  const { registry } = registryFixture({ answers: { prepare: { refuse: { reason: "unavailable" } } } });
+  const { manager } = await managerFixture(t, registry);
+  const launches = [];
+  manager.configureProjectLaunch((...args) => launches.push(args));
+  const session = manager.create({ provider: "claude", profile: "normal", cwd, position: at, environment: choice });
+  await waitFor(() => card(manager, session.id).status === "failed");
+  assert.deepEqual(launches, []);
+});
+
 test("lifecycle: prepare, wrap, describe, saved ref; the environment never sees reserved variables", async (t) => {
   const { registry, requests } = registryFixture({ answers: defaultAnswers() });
   const { manager, calls, storeDirectory } = await managerFixture(t, registry);

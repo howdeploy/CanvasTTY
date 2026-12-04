@@ -167,7 +167,7 @@ test("master terminal openings keep output within the themed frame", async () =>
   assert.match(css, /\.terminal-card\[data-pixel-skin="true"\] \.terminal-card__header\s*\{[^}]*z-index:\s*4;/s);
   assert.match(css, /--pixel-skin-top-inset/);
   assert.match(css, /--pixel-skin-bottom-inset/);
-  assert.match(css, /\.terminal-card__skin-drag--top\s*\{[^}]*height:\s*var\(--pixel-skin-top-inset\);/s);
+  assert.match(css, /\.terminal-card__skin-drag--top\s*\{[^}]*height:\s*[^;]*var\(--pixel-skin-top-inset\)/s);
   assert.match(css, /\.terminal-card\[data-pixel-skin="true"\]\s*\{[^}]*outline:\s*none;/s);
   assert.match(css, /\.terminal-card\[data-pixel-skin="true"\] \.terminal-card__summary\s*\{[^}]*inset:\s*var\(--pixel-skin-top-inset\)/s);
   assert.match(card, /skinDetailLevel\(skinDetail, forceMasterDetail \|\| session\.role === "orchestrator"\)/);
@@ -224,7 +224,7 @@ test("skin changes retain decoded artwork while loading, ignore stale loads and 
     },
     useEffect: effect, useLayoutEffect: effect,
     isPixelSkinPackId: () => true, isPixelSkinThemeId: () => false,
-    usePixelSkinPackAssets: () => ({ minimal_idle: "idle", minimal_working: "working", minimal_completed: "completed" }),
+    usePixelSkinPackAsset: (_id, slot) => ({ url: slot.slice("minimal_".length) }),
     pixelSkinStateForSession, pixelSkinSurfaceBounds,
     acquireSkinImage(url) {
       const load = { url, released: false };

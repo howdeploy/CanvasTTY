@@ -1,9 +1,25 @@
 import {useEffect,useRef,useState} from 'react';
 import type {LocaleId} from '../../../../shared/contracts';
 import type {DuoSurfaceInput} from '../../../../shared/duoSurface';
+import {duoInputChunk} from '../../../../shared/canvasDuo';
 import {duoKeyCode} from '../../../../shared/duoSurface';
 import {duoResource} from './duoResource';
 import {useDuoWorkspace} from './duoWorkspaceRuntime';
+
+const encoder = new TextEncoder();
+const queueLimit = 256;
+
+/** Leave room for the command envelope and base64 expansion on the LAN transport. */
+function takeBrowserInput(queue: DuoSurfaceInput[]): DuoSurfaceInput[] {
+  let count = 0;
+  let bytes = 0;
+  for (const event of queue) {
+    bytes += encoder.encode(JSON.stringify(event)).length + 1;
+    if (count === 32 || bytes > 32_768) break;
+    count++;
+  }
+  return queue.splice(0, count);
+}
 
 /** Only the page is remote. Its card, camera, navigation controls and focus are local. */
 export function DuoRemoteBrowser({tabId,visible,locale}:{tabId:string;visible:boolean;locale:LocaleId}):React.JSX.Element{
@@ -20,16 +36,31 @@ export function DuoRemoteBrowser({tabId,visible,locale}:{tabId:string;visible:bo
       else if(event.type==='text'&&previous?.type==='text'&&previous.text.length+event.text.length<=4096)previous.text+=event.text;
       else input.current.push(event);
     }
-    if(input.current.length>256){input.current=[{type:'release'}];setError(ru ? "Ввод слишком быстрый. Повторите действие." : "Input too fast. Repeat the action.");}
+    if(input.current.length>queueLimit){input.current=[{type:'release'}];setError(ru ? "Ввод слишком быстрый. Повторите действие." : "Input too fast. Repeat the action.");}
     if(sending.current)return;sending.current=true;
     const workspace=owner.current.workspace;
     void(async()=>{
       try{while(input.current.length){
         if(!owner.current.allowed||owner.current.tabId!==tabId||owner.current.workspace!==workspace){input.current=[];break;}
-        await duoResource('browser-input',[tabId,input.current.splice(0,32)]);
+        await duoResource('browser-input',[tabId,takeBrowserInput(input.current)]);
+        if(input.current.length)await new Promise(resolve=>setTimeout(resolve,60));
       }}catch(e){input.current=[];setError(String(e));}
       finally{sending.current=false;}
     })();
+  };
+  const sendText = (text: string): void => {
+    if (!text || !allowed) return;
+    const chunks: DuoSurfaceInput[] = [];
+    for (let start = 0; start < text.length;) {
+      if (chunks.length + input.current.length >= queueLimit) {
+        setError(ru ? 'Слишком большой объём ввода. Вставьте текст частями.' : 'Too much input. Paste the text in smaller parts.');
+        return;
+      }
+      const chunk = duoInputChunk(text, start);
+      chunks.push({type: 'text', text: chunk});
+      start += chunk.length;
+    }
+    send(chunks);
   };
   useEffect(()=>{
     let disposed=false,timer:ReturnType<typeof setTimeout>;
@@ -55,14 +86,14 @@ export function DuoRemoteBrowser({tabId,visible,locale}:{tabId:string;visible:bo
     if(type==='mouseUp'&&e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId);
   };
   return <div ref={root} tabIndex={0} className="duo-remote-browser" aria-label={ru ? "Общая страница браузера" : "Shared browser page"} contentEditable={allowed} suppressContentEditableWarning
-    onBeforeInput={e=>{e.preventDefault();const text=(e.nativeEvent as InputEvent).data;if(text)send([{type:'text',text:text.slice(0,4096)}]);}}
-    onCompositionEnd={e=>{if(e.data)send([{type:'text',text:e.data.slice(0,4096)}]);}}
+    onBeforeInput={e=>{e.preventDefault();const text=(e.nativeEvent as InputEvent).data;if(text)sendText(text);}}
+    onCompositionEnd={e=>{if(e.data)sendText(e.data);}}
     onPointerDown={e=>pointer(e,'mouseDown')} onPointerMove={e=>pointer(e,'mouseMove')} onPointerUp={e=>pointer(e,'mouseUp')}
     onContextMenu={e=>e.preventDefault()} onBlur={()=>send([{type:'release'}])}
     onWheel={e=>{if(e.ctrlKey||e.metaKey||e.altKey)return;e.stopPropagation();const r=e.currentTarget.getBoundingClientRect();send([{type:'mouseWheel',x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height,deltaX:Math.max(-2000,Math.min(2000,-e.deltaX)),deltaY:Math.max(-2000,Math.min(2000,-e.deltaY)),modifiers:modifiers(e)}]);}}
     onKeyDown={e=>{if(!allowed||e.nativeEvent.isComposing)return;e.stopPropagation();if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='v')return;e.preventDefault();if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey)send([{type:'text',text:e.key}]);else if(duoKeyCode(e.key))send([{type:'keyDown',key:e.key,modifiers:modifiers(e)}]);}}
     onKeyUp={e=>{e.stopPropagation();if(e.nativeEvent.isComposing)return;if(duoKeyCode(e.key)&&!(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey))send([{type:'keyUp',key:e.key,modifiers:modifiers(e)}]);}}
-    onPaste={e=>{e.preventDefault();e.stopPropagation();const text=e.clipboardData.getData('text/plain');if(text)send([{type:'text',text:text.slice(0,4096)}]);}}>
+    onPaste={e=>{e.preventDefault();e.stopPropagation();const text=e.clipboardData.getData('text/plain');if(text)sendText(text);}}>
     {image && <img src={image} alt="" draggable={false} />}
     {error && <small className="duo-remote-browser__error" role="status">{error}</small>}
   </div>;

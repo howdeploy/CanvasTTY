@@ -109,7 +109,7 @@ export function shouldKeepNativeKeyboardInput(
 export function handleMacNativeSelectAll(event: KeyboardEvent, isMacOS: boolean): boolean {
   if (!isMacOS || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
     || !matchesPhysicalOrLayoutKey(event, "KeyA", "a") || !(event.target instanceof Element)) return false;
-  if (isShortcutCaptureTarget(event.target) || event.target.closest(".xterm")) return false;
+  if (isShortcutCaptureTarget(event.target) || event.target.closest(".xterm, .ghostty-terminal")) return false;
   const field = event.target.closest("input, textarea");
   if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.select();
   else {
@@ -125,20 +125,13 @@ export function handleMacNativeSelectAll(event: KeyboardEvent, isMacOS: boolean)
   return true;
 }
 
-/**
- * An action shortcut as the hints panel and the shortcut reference show it: arrows as glyphs, Meta as Command or
- * Super. Key by key, so the Comma key is not looked for inside "Command".
- */
 export function displayShortcutBinding(binding: string, isMacOS: boolean): string {
-  const names: Record<string, string> = { Meta: isMacOS ? "Command" : "Super", Comma: ",", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" };
+  const names: Record<string, string> = {
+    Meta: isMacOS ? "Command" : globalThis.window?.canvasTTY?.window.platform === "win32" ? "Win" : "Super",
+    Alt: isMacOS ? "Option" : "Alt",
+    Comma: ",", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→"
+  };
   return binding.split("+").map((key) => names[key] ?? key).join("+");
 }
 
-export function displayCanvasNavigationBinding(binding: string, isMacOS: boolean): string {
-  if (!isMacOS) return binding;
-  return binding.split("+").map((part) => {
-    if (part === "Alt") return "Option";
-    if (part === "Meta") return "Command";
-    return part;
-  }).join("+");
-}
+export const displayCanvasNavigationBinding = displayShortcutBinding;

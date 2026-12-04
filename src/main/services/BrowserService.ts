@@ -130,6 +130,7 @@ interface SleepingTab {
 
 interface DownloadWaiter {
   tabId: string | null;
+  downloadId: string | undefined;
   startedAt: number;
   resolve(value: BrowserDownloadSnapshot): void;
   reject(error: unknown): void;
@@ -1387,18 +1388,21 @@ export class BrowserService {
     signal?: AbortSignal
   ): Promise<BrowserDownloadSnapshot> {
     const startedAt = this.now();
-    const recent = [...this.downloads].reverse().find((download) => (
-      download.completedAt !== null
-      && download.completedAt >= startedAt - 5_000
-      && (tabId === null || download.tabId === tabId)
-    ));
-    if (recent) return Promise.resolve(structuredClone(recent));
     const active = [...this.downloads].reverse().find((download) => (
       download.completedAt === null && (tabId === null || download.tabId === tabId)
     ));
+    if (!active) {
+      const recent = [...this.downloads].reverse().find((download) => (
+        download.completedAt !== null
+        && download.completedAt >= startedAt - 5_000
+        && (tabId === null || download.tabId === tabId)
+      ));
+      if (recent) return Promise.resolve(structuredClone(recent));
+    }
     return new Promise((resolve, reject) => {
       const waiter: DownloadWaiter = {
         tabId,
+        downloadId: active?.id,
         startedAt: active?.startedAt ?? startedAt,
         resolve,
         reject,
@@ -1423,6 +1427,7 @@ export class BrowserService {
 
   private resolveDownloadWaiters(download: BrowserDownloadSnapshot): void {
     for (const waiter of [...this.downloadWaiters]) {
+      if (waiter.downloadId !== undefined && download.id !== waiter.downloadId) continue;
       if (download.startedAt < waiter.startedAt) continue;
       if (waiter.tabId !== null && download.tabId !== waiter.tabId) continue;
       this.cleanupDownloadWaiter(waiter);

@@ -14,9 +14,10 @@ interface TitleBarProps {
   actionsRef?: React.Ref<HTMLDivElement>;
   windowState: WindowState;
   onWindowStateChange(state: WindowState): void;
+  onRequestClose?(): void;
 }
 
-export function TitleBar({ actionsRef, locale, windowState, onWindowStateChange }: TitleBarProps): React.JSX.Element | null {
+export function TitleBar({ actionsRef, locale, windowState, onWindowStateChange, onRequestClose }: TitleBarProps): React.JSX.Element | null {
   const toggleMaximize = async (): Promise<void> => {
     const state = await window.canvasTTY.window.toggleMaximize();
     onWindowStateChange(state);
@@ -30,7 +31,7 @@ export function TitleBar({ actionsRef, locale, windowState, onWindowStateChange 
       <button type="button" onClick={() => void toggleMaximize()} aria-label="Maximize">
         <UiIcon name={windowState.maximized ? "restore" : "maximize"} size={16} />
       </button>
-      <button className="titlebar__close" type="button" onClick={() => window.canvasTTY.window.close()} aria-label="Close"><UiIcon name="close" size={18} /></button>
+      <button className="titlebar__close" type="button" onClick={() => (onRequestClose ? onRequestClose() : window.canvasTTY.window.close())} aria-label="Close"><UiIcon name="close" size={18} /></button>
     </div>
   );
 

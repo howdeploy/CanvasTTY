@@ -4,11 +4,12 @@ export const DUO_FILE_READ_CHANNELS = new Set<string>([IPC.filesList, IPC.filesR
 export const DUO_READ_CHANNELS = new Set<string>([
   ...DUO_FILE_READ_CHANNELS,
   IPC.materialsSnapshot,IPC.browserGetState,IPC.pluginsList,
-  IPC.wallpapersList,IPC.wallpapersRead,IPC.pixelSkinsList,IPC.pixelSkinsReadAsset,
+  IPC.authorThemesList,IPC.authorThemesPreview,IPC.wallpapersList,IPC.wallpapersRead,IPC.pixelSkinsList,IPC.pixelSkinsReadAsset,
   IPC.terminalBorderSkinsList,IPC.terminalBorderSkinsGet,IPC.mediaRead,IPC.pluginsStorageGet,
   IPC.pluginsMediaListLibraries,IPC.pluginsPlaylistsList,IPC.pluginsPlaylistsRead
 ]);
 export const DUO_WRITE_CHANNELS = new Set<string>([
+  IPC.authorThemesApply,
   IPC.filesLocations,IPC.filesListRoots,IPC.filesRegisterRoot,IPC.filesResolvePath,IPC.filesCloseRoot,
   IPC.materialsAddPaths,IPC.materialsSetBounds,IPC.materialsSetBoundsBatch,IPC.materialsRemove,IPC.materialsPinVersion,
   IPC.materialsAddRemark,IPC.materialsUpdateRemark,IPC.materialsDeleteRemark,
@@ -18,3 +19,6 @@ export const DUO_WRITE_CHANNELS = new Set<string>([
   IPC.pluginsMediaScanLibrary,IPC.pluginsPlaylistsWrite,IPC.pluginsFileDropText
 ]);
 export const DUO_LOCAL_BROWSER_SENDS = new Set<string>([IPC.browserSetViewport,IPC.browserFocus,IPC.browserSetInputFocused]);
+
+/** Maximum concurrent chunked results retained for a connected guest. */
+export const DUO_RESOURCE_TRANSFER_LIMIT = 8;

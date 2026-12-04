@@ -1,9 +1,10 @@
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
+import { normalizeProjectHistory } from "./projectHistory.ts";
 import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shared/canvasDuo.ts";
 import { homedir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isWallpaperId } from "../../shared/wallpaper.ts";
 import { isHomeMediaPath } from "./homeMedia.ts";
 import { normalizeBackgroundOverrides, normalizeBackgroundPresets } from "../../shared/terminalBackgroundAppearance.ts";
@@ -43,6 +44,7 @@ import type {
   SessionRestoreMode,
   SessionRowColorMode,
   ShortcutBindings,
+  TerminalEngineId,
   TerminalLinkOpenMode,
   StickyNote,
   TerminalBorderSkinId,
@@ -61,6 +63,7 @@ import {
   keyboardPresetShortcuts,
   shortcutsShareContext,
   DEFAULT_UI_SCALE,
+  FILE_CARD_MAX_SIZE,
   HOME_GRID_MAX_COLUMNS,
   HOME_GRID_MAX_ROWS,
   PROVIDER_SECRET_IDS,
@@ -113,6 +116,7 @@ const EDGE_PAN_SPEEDS = new Set<EdgePanSpeed>(["slow", "normal", "fast"]);
 const ZOOM_SENSITIVITIES = new Set<ZoomSensitivity>(["slow", "normal", "fast"]);
 const FOCUS_ACTIVATIONS = new Set<FocusActivation>(["off", "single", "double"]);
 const TERMINAL_LINK_OPEN_MODES = new Set<TerminalLinkOpenMode>(["canvas", "external", "ask"]);
+const TERMINAL_ENGINES = new Set<TerminalEngineId>(["ghostty", "xterm"]);
 const CANVAS_WHEEL_CAPTURE_MODES = new Set<CanvasWheelCaptureMode>(["off", "always", "key"]);
 const CANVAS_OVERLAY_PLACEMENTS = new Set<CanvasOverlayPlacement>([
   "top-left",
@@ -123,9 +127,12 @@ const CANVAS_OVERLAY_PLACEMENTS = new Set<CanvasOverlayPlacement>([
 const MINIMAP_INTERACTION_MODES = new Set<MinimapInteractionMode>(["click", "drag"]);
 const SHORTCUT_MODIFIERS = new Set(["Ctrl", "Alt", "Shift", "Meta"]);
 
+type CommitSettings = (publish: () => Promise<void>) => Promise<void>;
+
 export class SettingsStore {
   private readonly filePath: string;
   private readonly platform: CanvasNavigationPlatform;
+  private readonly projectPlatform: string;
   private value: AppSettings;
   private hasPersistedLegacyWheelCapture = false;
   private writeQueue = Promise.resolve();
@@ -136,6 +143,7 @@ export class SettingsStore {
   constructor(userDataPath: string, systemLocale: string, platform: string = process.platform, availability?: AgentCliAvailability) {
     this.filePath = join(userDataPath, "settings.json");
     this.platform = canvasNavigationPlatform(platform);
+    this.projectPlatform = platform;
     this.availableProviders = new Set(availability
       ? AGENT_PROVIDERS.filter((provider) => availability[provider])
       : AGENT_PROVIDERS);
@@ -201,6 +209,10 @@ export class SettingsStore {
         || !("grokAcpEnabled" in source)
         || !("kimiAcpEnabled" in source)
         || !("baseProtectionEnabled" in source)
+        || !("confirmCloseWindow" in source)
+        || !("systemWindowPosition" in source)
+        || !("terminalPadding" in source)
+        || !("terminalPaddingPx" in source)
         || !("uiScale" in source)
         || !("canvasColor" in source)
         || !("canvasBackground" in source)
@@ -217,7 +229,9 @@ export class SettingsStore {
         || !("agentChatHistorySearchSessions" in source)
         || !("agentControlEnabled" in source)
         || !("defaultLaunchProfiles" in source)
+        || !("providerCliOverrides" in source)
         || !("sessionRestoreMode" in source)
+        || !("terminalEngine" in source)
         || !("terminalLinkOpenMode" in source)
         || !("persistCanvasRegions" in source)
         || !("persistStickyNotes" in source)
@@ -275,7 +289,7 @@ export class SettingsStore {
       const normalized = normalizeSettings(migratedCandidate, {
         ...this.value,
         useScrollWheelToZoom: true
-      }, this.platform);
+      }, this.platform, this.projectPlatform);
       this.value = filterUnavailableProviders(normalized, this.availableProviders);
       const availabilityChanged = providerSelectionsChanged(normalized, this.value);
       if (!this.value.persistCanvasRegions) this.value.canvasRegions = [];
@@ -337,12 +351,12 @@ export class SettingsStore {
     return this.enqueueUpdate(() => updatePatch);
   }
 
-  /** Derive a patch from the state at the head of the persistence queue. */
-  async updateLatest(derive: (latest: AppSettings) => Partial<AppSettings>): Promise<AppSettings> {
-    return this.enqueueUpdate(() => derive(this.get()));
+  /** Derive from the head of the write queue. A companion transaction can publish the staged file on success. */
+  async updateLatest(derive: (latest: AppSettings) => Partial<AppSettings>, commitWith?: CommitSettings): Promise<AppSettings> {
+    return this.enqueueUpdate(() => derive(this.get()), commitWith);
   }
 
-  private async enqueueUpdate(derive: () => Partial<AppSettings>): Promise<AppSettings> {
+  private async enqueueUpdate(derive: () => Partial<AppSettings>, commitWith?: CommitSettings): Promise<AppSettings> {
     const write = this.writeQueue.catch(() => undefined).then(async () => {
       const updatePatch = derive();
       const nextHasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture
@@ -353,11 +367,11 @@ export class SettingsStore {
         ? { ...updatePatch, canvasWheelOverride: defaultCanvasWheelBinding(this.platform) }
         : updatePatch;
       const nextValue = filterUnavailableProviders(
-        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform),
+        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform),
         this.availableProviders
       );
 
-      await this.persist(nextValue, nextHasPersistedLegacyWheelCapture);
+      await this.persist(nextValue, nextHasPersistedLegacyWheelCapture, commitWith);
       this.value = nextValue;
       this.hasPersistedLegacyWheelCapture = nextHasPersistedLegacyWheelCapture;
     });
@@ -378,7 +392,8 @@ export class SettingsStore {
 
   private persist(
     value: AppSettings = this.value,
-    hasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture
+    hasPersistedLegacyWheelCapture = this.hasPersistedLegacyWheelCapture,
+    commitWith?: CommitSettings
   ): Promise<void> {
     if (this.persistenceError) return Promise.reject(this.persistenceError);
     const persistedValue: Partial<AppSettings> & {
@@ -398,8 +413,15 @@ export class SettingsStore {
 
     return (async () => {
       await mkdir(dirname(this.filePath), { recursive: true });
-      await writeFile(temporaryPath, snapshot, "utf8");
-      await rename(temporaryPath, this.filePath);
+      try {
+        await writeFile(temporaryPath, snapshot, "utf8");
+        const publish = () => rename(temporaryPath, this.filePath);
+        if (commitWith) await commitWith(publish);
+        else await publish();
+      } catch (error) {
+        await rm(temporaryPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     })();
   }
 }
@@ -446,11 +468,17 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     grokAcpEnabled: false,
     kimiAcpEnabled: false,
     baseProtectionEnabled: false,
+    confirmCloseWindow: true,
+    systemWindowPosition: "center",
+    terminalPadding: "comfortable",
+    terminalPaddingPx: 16,
     uiScale: DEFAULT_UI_SCALE,
+    uiFont: "",
+    monoFont: "",
     canvasColor: "sage",
     canvasBackground: "none",
     canvasBackgroundPaused: false,
-    canvasBackgroundFit: "contain",
+    canvasBackgroundFit: "cover",
     pattern: "dots",
     terminalBorderSkin: "classic",
     terminalBackground: "none",
@@ -477,6 +505,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     appSkin: "classic",
     snapToGrid: true,
     copyOnSelect: false,
+    terminalEngine: "ghostty",
     terminalLinkOpenMode: "ask",
     invertTerminalWheel: false,
     invertCanvasWheel: false,
@@ -500,6 +529,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     mediaPath: null,
     mediaFit: "cover",
     lastDirectory: homedir(),
+    projectHistory: [],
     acknowledgedDangerousProfiles: [],
     apiProfiles: [],
     homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
@@ -527,7 +557,8 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     orchestrationMaxDepth: DEFAULT_ORCHESTRATION_MAX_DEPTH,
     orchestrationMaxSubagents: DEFAULT_ORCHESTRATION_MAX_SUBAGENTS,
     defaultLaunchProfile: "auto",
-    defaultLaunchProfiles: {}
+    defaultLaunchProfiles: {},
+    providerCliOverrides: {}
   };
 }
 
@@ -585,7 +616,8 @@ export function normalizeApiProfiles(
 export function normalizeSettings(
   candidate: unknown,
   fallback: AppSettings,
-  platform: CanvasNavigationPlatform = canvasNavigationPlatform(process.platform)
+  platform: CanvasNavigationPlatform = canvasNavigationPlatform(process.platform),
+  projectPlatform: string = process.platform
 ): AppSettings {
   if (!candidate || typeof candidate !== "object") {
     return fallback;
@@ -659,6 +691,10 @@ export function normalizeSettings(
     source.defaultLaunchProfiles,
     fallback.defaultLaunchProfiles ?? {}
   );
+  const providerCliOverrides = normalizeProviderCliOverrides(
+    source.providerCliOverrides,
+    fallback.providerCliOverrides ?? {}
+  );
   const palette = PALETTES.has(source.palette as PaletteId) ? source.palette as PaletteId : fallback.palette;
   const canvasColorCandidate = (source as Record<string, unknown>).canvasColor;
   const canvasColor = canvasColorCandidate === undefined || canvasColorCandidate === "palette"
@@ -714,7 +750,27 @@ export function normalizeSettings(
     baseProtectionEnabled: typeof source.baseProtectionEnabled === "boolean"
       ? source.baseProtectionEnabled
       : fallback.baseProtectionEnabled ?? false,
+    confirmCloseWindow: typeof source.confirmCloseWindow === "boolean"
+      ? source.confirmCloseWindow
+      : fallback.confirmCloseWindow ?? true,
+    systemWindowPosition: source.systemWindowPosition === "left" || source.systemWindowPosition === "right"
+      ? source.systemWindowPosition
+      : source.systemWindowPosition === "center"
+        ? "center"
+        : fallback.systemWindowPosition ?? "center",
+    terminalPadding: source.terminalPadding === "none" || source.terminalPadding === "spacious" || source.terminalPadding === "comfortable" || source.terminalPadding === "custom"
+      ? source.terminalPadding
+      : fallback.terminalPadding ?? "comfortable",
+    terminalPaddingPx: typeof source.terminalPaddingPx === "number" && Number.isFinite(source.terminalPaddingPx)
+      ? Math.max(0, Math.min(48, Math.round(source.terminalPaddingPx)))
+      : fallback.terminalPaddingPx ?? 16,
     uiScale: normalizeUiScale(source.uiScale, fallback.uiScale ?? DEFAULT_UI_SCALE),
+    uiFont: typeof source.uiFont === "string"
+      ? source.uiFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
+      : fallback.uiFont ?? "",
+    monoFont: typeof source.monoFont === "string"
+      ? source.monoFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
+      : fallback.monoFont ?? "",
     canvasColor,
     canvasBackground,
     homeAvatarWallpaper: isWallpaperId(source.homeAvatarWallpaper) ? source.homeAvatarWallpaper : null,
@@ -726,7 +782,7 @@ export function normalizeSettings(
     appearanceFont: source.appearanceFont === "mono" || source.appearanceFont === "serif" ? source.appearanceFont : "default",
     homeClockFont: ["mono", "sans", "serif", "pixel"].includes(source.homeClockFont as string) ? source.homeClockFont as AppSettings["homeClockFont"] : "mono",
     canvasBackgroundPaused: typeof source.canvasBackgroundPaused === "boolean" ? source.canvasBackgroundPaused : fallback.canvasBackgroundPaused ?? false,
-    canvasBackgroundFit: source.canvasBackgroundFit === "cover" || source.canvasBackgroundFit === "contain" ? source.canvasBackgroundFit : fallback.canvasBackgroundFit ?? "contain",
+    canvasBackgroundFit: source.canvasBackgroundFit === "cover" || source.canvasBackgroundFit === "contain" ? source.canvasBackgroundFit : fallback.canvasBackgroundFit ?? "cover",
     pattern: PATTERNS.has(source.pattern as CanvasPatternId)
       ? source.pattern as CanvasPatternId
       : fallback.pattern,
@@ -783,6 +839,9 @@ export function normalizeSettings(
       : fallback.appSkin,
     snapToGrid: typeof source.snapToGrid === "boolean" ? source.snapToGrid : fallback.snapToGrid,
     copyOnSelect: typeof source.copyOnSelect === "boolean" ? source.copyOnSelect : fallback.copyOnSelect,
+    terminalEngine: TERMINAL_ENGINES.has(source.terminalEngine as TerminalEngineId)
+      ? source.terminalEngine as TerminalEngineId
+      : fallback.terminalEngine,
     terminalLinkOpenMode: TERMINAL_LINK_OPEN_MODES.has(source.terminalLinkOpenMode as TerminalLinkOpenMode)
       ? source.terminalLinkOpenMode as TerminalLinkOpenMode
       : fallback.terminalLinkOpenMode,
@@ -838,6 +897,7 @@ export function normalizeSettings(
     lastDirectory: typeof source.lastDirectory === "string" && source.lastDirectory.length > 0
       ? source.lastDirectory
       : fallback.lastDirectory,
+    projectHistory: normalizeProjectHistory(source.projectHistory ?? fallback.projectHistory, projectPlatform),
     acknowledgedDangerousProfiles: [...new Set(acknowledged)],
   apiProfiles: normalizeApiProfiles(source.apiProfiles, fallback.apiProfiles ?? []),
     homeGridSize,
@@ -901,8 +961,29 @@ export function normalizeSettings(
     defaultLaunchProfile: isDefaultLaunchProfile(source.defaultLaunchProfile)
       ? source.defaultLaunchProfile
       : isDefaultLaunchProfile(fallback.defaultLaunchProfile) ? fallback.defaultLaunchProfile : "auto",
-    defaultLaunchProfiles
+    defaultLaunchProfiles,
+    providerCliOverrides
   };
+}
+
+function normalizeProviderCliOverrides(
+  candidate: unknown,
+  fallback: Partial<Record<AgentProviderId, string>>
+): Partial<Record<AgentProviderId, string>> {
+  if (candidate === undefined) return { ...fallback };
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return {};
+
+  const source = candidate as Record<string, unknown>;
+  const result: Partial<Record<AgentProviderId, string>> = {};
+  for (const provider of AGENT_PROVIDERS) {
+    const raw = source[provider];
+    if (typeof raw !== "string") continue;
+    const trimmed = raw.trim();
+    if (trimmed.length > 0 && trimmed.length <= 1024) {
+      result[provider] = trimmed;
+    }
+  }
+  return result;
 }
 
 function normalizeDefaultLaunchProfiles(
@@ -1218,8 +1299,9 @@ export function normalizeFileCards(
       expandedFolders,
       position: { x: source.position.x, y: source.position.y },
       size: {
-        width: clamp(source.size.width, 240, 1_600),
-        height: clamp(source.size.height, 140, 1_100)
+        // Older settings and presets can store cards smaller than the current resize handles allow.
+        width: clamp(source.size.width, 240, FILE_CARD_MAX_SIZE.width),
+        height: clamp(source.size.height, 140, FILE_CARD_MAX_SIZE.height)
       }
     });
     ids.add(source.id);

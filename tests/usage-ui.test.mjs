@@ -303,7 +303,7 @@ test("App mounts the trigger beside the title bar and portals the overlay outsid
   assert.match(app, /<div ref=\{setOverlayHost\} className=\{(?:rootClasses|`\$\{rootClasses\})/);
   assert.match(app, /<TitleBar[^\n]*\/>\n\s*<UsageHistoryPanel\n\s*locale=\{settings\.locale\}\n\s*open=\{usageHistoryOpen\}\n\s*container=\{overlayHost\}/);
   const browserVisibility = app.match(/browserViewVisible=\{([^\n]+)\}/)?.[1] ?? "";
-  assert.match(browserVisibility, /!settingsOpen && !usageHistoryOpen && /);
+  assert.match(browserVisibility, /!settingsOpen && (?:!closeConfirmOpen && )?!usageHistoryOpen && /);
   assert.match(app, /if \(usageHistoryOpen\) return;/);
   assert.match(app, /if \(shortcutReferenceOpen \|\| usageHistoryOpen \|\| handoffRemarkIds !== null\) return;/);
   const workspaceIndex = app.indexOf("<WorkspaceCanvas");

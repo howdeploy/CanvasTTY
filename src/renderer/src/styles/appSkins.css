@@ -388,7 +388,7 @@
   [data-app-skin="midnight"]
 ) :is(
   input[type="text"],
-  input[type="search"],
+  input[type="search"]:not(.host-folder-picker__search, .settings-search__input),
   input[type="number"],
   select,
   textarea,
@@ -412,7 +412,7 @@
   [data-app-skin="midnight"]
 ) :is(
   input[type="text"],
-  input[type="search"],
+  input[type="search"]:not(.host-folder-picker__search, .settings-search__input),
   input[type="number"],
   select,
   textarea,
@@ -589,7 +589,37 @@
 [data-app-skin]:not([data-app-skin="classic"]) .canvas-command-palette,
 [data-app-skin]:not([data-app-skin="classic"]) .canvas-menu,
 [data-app-skin]:not([data-app-skin="classic"]) .terminal-link-dialog { border: 1px solid var(--skin-border-base); }
-[data-app-skin]:not([data-app-skin="classic"]) .canvas-command-palette__search input { background: transparent; border: 0; box-shadow: none; }
+[data-app-skin]:not([data-app-skin="classic"]) .settings-search__field {
+  background: var(--skin-bg-surface-soft);
+  border-color: var(--skin-border-base);
+}
+[data-app-skin]:not([data-app-skin="classic"]) .settings-search__field:focus-within {
+  border-color: var(--skin-border-focus);
+  box-shadow: 0 0 0 2px var(--skin-accent-soft);
+}
+[data-app-skin]:not([data-app-skin="classic"]) :is(
+  .canvas-command-palette__search input,
+  .settings-search__input,
+  .setting-dropdown__search input,
+  .file-browser-card__tree-search input,
+  .host-folder-picker__search,
+  .terminal-card__title-input
+),
+[data-app-skin]:not([data-app-skin="classic"]) :is(
+  .canvas-command-palette__search input,
+  .settings-search__input,
+  .setting-dropdown__search input,
+  .file-browser-card__tree-search input,
+  .host-folder-picker__search,
+  .terminal-card__title-input
+):focus-visible {
+  background: transparent;
+  background-color: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  outline: none;
+}
 
 /* ==========================================================================
    7. App Skin Switcher Component

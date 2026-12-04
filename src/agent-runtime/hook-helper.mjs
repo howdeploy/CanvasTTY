@@ -48,7 +48,8 @@ const threadId = firstString(
   input?.thread_id,
   input?.threadId,
   input?.conversation_id,
-  input?.conversationId
+  input?.conversationId,
+  process.env.ANTIGRAVITY_CONVERSATION_ID
 );
 const finalAnswer = state === "idle" && event === "Stop" && typeof input?.last_assistant_message === "string"
   ? input.last_assistant_message
@@ -61,8 +62,17 @@ if (captureResult && finalAnswer !== null) {
 const lastAssistantMessage = captureAnswer && finalAnswer !== null
   ? boundedText(finalAnswer, MAX_ANSWER_CHARS)
   : undefined;
+const AUTO_PERMISSION_MODES = new Set(["auto", "bypasspermissions", "dontask"]);
+const permissionMode = typeof input?.permission_mode === "string"
+  ? input.permission_mode.trim().toLowerCase()
+  : typeof input?.permissionMode === "string"
+    ? input.permissionMode.trim().toLowerCase()
+    : "";
+const effectiveState = state === "needs_approval" && event === "PermissionRequest" && AUTO_PERMISSION_MODES.has(permissionMode)
+  ? "working"
+  : state;
 await reportLifecycle({
-  state,
+  state: effectiveState,
   event,
   turnId,
   ...(threadId ? { threadId } : {}),

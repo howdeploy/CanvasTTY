@@ -128,6 +128,7 @@ const api: CanvasTTYApi = {
     completeOpenBrowser: (requestId, ok) => send(IPC.evenG2BrowserResponse, { requestId, ok })
   },
   appVersion: () => invoke(IPC.appVersion),
+  systemFonts: () => invoke(IPC.systemFontsList),
   clipboard: {
     readText: () => invoke(IPC.clipboardRead),
     hasImage: () => invoke(IPC.clipboardHasImage),
@@ -139,6 +140,8 @@ const api: CanvasTTYApi = {
   settings: {
     get: () => invoke(IPC.settingsGet),
     update: (patch: Partial<AppSettings>) => invoke(IPC.settingsUpdate, patch),
+    setProjectFavorite: (key, favorite) => invoke(IPC.settingsProjectFavorite, key, favorite),
+    projectEnvironmentKey: (environment) => invoke(IPC.settingsProjectEnvironment, environment),
     onChanged: (listener: (settings: AppSettings) => void) => subscribe(IPC.settingsChanged, listener)
   },
   authorThemes: {
@@ -164,7 +167,7 @@ const api: CanvasTTYApi = {
     list: () => invoke(IPC.pixelSkinsList),
     install: (request: PixelSkinPackInstallRequest) => invoke(IPC.pixelSkinsInstall, request),
     installZip: (request: PixelSkinZipInstallRequest) => invoke(IPC.pixelSkinsInstallZip, request),
-    readAsset: (id: PixelTerminalBorderSkinId, slot: PixelSkinSlot) => invoke(IPC.pixelSkinsReadAsset, id, slot),
+    readAsset: (id: PixelTerminalBorderSkinId, slot: PixelSkinSlot, source?: string) => invoke(IPC.pixelSkinsReadAsset, id, slot, source),
     onChanged: (listener: () => void) => subscribe<void>(IPC.pixelSkinsChanged, listener)
   },
   agents: {

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomBytes, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, open, readFile, writeFile } from "node:fs/promises";
+import { constants, existsSync, realpathSync } from "node:fs";
+import { mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -18,7 +18,11 @@ export function defaultConnectionPath(environment = process.env, platform = proc
   const config = platform === "darwin" ? join(homedir(), "Library", "Application Support")
     : platform === "win32" ? environment.APPDATA || join(homedir(), "AppData", "Roaming")
       : environment.XDG_CONFIG_HOME || join(homedir(), ".config");
-  return join(config, "canvastty", "agent-control", "connection.json");
+  const releasePath = join(config, "canvastty", "agent-control", "connection.json");
+  if (existsSync(releasePath)) return releasePath;
+  const devPath = join(config, "CanvasTTY-Dev", "agent-control", "connection.json");
+  if (existsSync(devPath)) return devPath;
+  return releasePath;
 }
 
 async function privateFile(path, maximum = 16 * 1024) {
@@ -49,41 +53,69 @@ export async function connectionScope(connectionPath) {
   catch { return "person"; }
 }
 
-export async function controlRequest({ connectionPath, clientPath, method, params = {}, requestId = randomUUID(), timeoutMs = method === "send" ? SEND_TIMEOUT_MS : 8000 }) {
+export async function controlRequest({ connectionPath, clientPath, autoRotateClient = false, method, params = {}, requestId = randomUUID(), timeoutMs = method === "send" ? SEND_TIMEOUT_MS : 8000 }) {
   let connection;
   try { connection = JSON.parse(await privateFile(connectionPath)); }
   catch (error) {
     if (error.code === "ENOENT") throw new Error("Agent control is unavailable. Enable agent orchestration in CanvasTTY Settings → Agents (or start it with --agent-control) and select its connection file.");
     throw error;
   }
+  const connectionDir = await realpath(dirname(connectionPath)).catch(() => resolve(dirname(connectionPath)));
+  const expectedTokenFile = join(connectionDir, `token-${connection.instanceId}`);
+  const actualTokenFile = typeof connection.tokenFile === "string"
+    ? await realpath(connection.tokenFile).catch(() => resolve(connection.tokenFile))
+    : "";
+  const tokenPathMatches = process.platform === "win32"
+    ? actualTokenFile.toLowerCase() === expectedTokenFile.toLowerCase()
+    : actualTokenFile === expectedTokenFile;
   if (connection.v !== 1 || connection.service !== "canvastty-agent-control"
       || typeof connection.instanceId !== "string" || !/^[a-f0-9]{32}$/.test(connection.instanceId)
       || typeof connection.endpoint !== "string"
       || (process.platform === "win32" ? !connection.endpoint.startsWith("\\\\.\\pipe\\") : !isAbsolute(connection.endpoint))
-      || connection.tokenFile !== join(dirname(connectionPath), `token-${connection.instanceId}`)) {
+      || !tokenPathMatches) {
     throw new Error("Invalid local control descriptor.");
   }
   const token = (await privateFile(connection.tokenFile, 128)).trim();
   if (!HEX_TOKEN.test(token)) throw new Error("Invalid local control credential.");
   let controller;
-  try { controller = JSON.parse(await privateFile(clientPath)); }
-  catch (error) {
-    if (error.code !== "ENOENT") throw error;
+  const createControllerFile = async (replaceExisting = false) => {
     const candidate = { v: 1, controller: randomBytes(32).toString("hex"), instanceId: connection.instanceId };
     await mkdir(dirname(clientPath), { recursive: true, mode: 0o700 });
+    if (replaceExisting) {
+      const tempPath = `${clientPath}.${randomBytes(8).toString("hex")}.tmp`;
+      try {
+        await writeFile(tempPath, JSON.stringify(candidate) + "\n", { flag: "wx", mode: 0o600 });
+        await rename(tempPath, clientPath);
+        return candidate;
+      } catch (error) {
+        await rm(tempPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
+    }
     try { await writeFile(clientPath, JSON.stringify(candidate) + "\n", { flag: "wx", mode: 0o600 }); }
     catch (writeError) { if (writeError.code !== "EEXIST") throw writeError; }
     // A concurrent creator may have opened the private file but not finished its first write.
     for (let attempt = 0; ; attempt++) {
-      try { controller = JSON.parse(await privateFile(clientPath)); break; }
+      try { return JSON.parse(await privateFile(clientPath)); }
       catch (readError) {
         if (!(readError instanceof SyntaxError) || attempt >= 20) throw readError;
         await delay(10);
       }
     }
+  };
+  try { controller = JSON.parse(await privateFile(clientPath)); }
+  catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    controller = await createControllerFile(false);
   }
   if (controller.v !== 1 || !HEX_TOKEN.test(controller.controller)) throw new Error("Invalid controller identity.");
-  if (controller.instanceId !== connection.instanceId) throw new Error("CanvasTTY restarted. Use a new --client-file; old session grants do not carry across app instances.");
+  if (controller.instanceId !== connection.instanceId) {
+    if (autoRotateClient && connection.scope !== "session") {
+      controller = await createControllerFile(true);
+    } else {
+      throw new Error("CanvasTTY restarted. Use a new --client-file; old session grants do not carry across app instances.");
+    }
+  }
   const payload = JSON.stringify({ v: 1, id: requestId, instanceId: connection.instanceId,
     token, controller: controller.controller, method, params }) + "\n";
   if (Buffer.byteLength(payload) > 128 * 1024) throw new Error("Control request is too large.");
@@ -100,7 +132,10 @@ export async function controlRequest({ connectionPath, clientPath, method, param
     };
     const timer = setTimeout(() => finish(new Error("Control request timed out; inspect status before retrying with the same request ID.")), timeoutMs);
     socket.on("connect", () => socket.write(payload));
-    socket.on("error", () => finish(new Error("Cannot connect to the local CanvasTTY control endpoint.")));
+    socket.on("error", (err) => {
+      const detail = err?.code ? ` (${err.code})` : "";
+      finish(new Error(`Cannot connect to the local CanvasTTY control endpoint${detail}: ${connection.endpoint}`));
+    });
     socket.on("close", () => finish(new Error("Control connection closed without a response.")));
     socket.on("data", (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -125,16 +160,27 @@ export function parseArguments(argv) {
   const options = {};
   const positional = [];
   const flags = new Set(["--connection", "--client-file", "--request-id", "--cwd", "--title", "--provider", "--profile", "--model", "--effort", "--prompt-file", "--text", "--after", "--choice", "--revision", "--archive", "--name", "--apertures", "--detail", "--package", "--target"]);
+  let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
+    if (afterDoubleDash) { positional.push(arg); continue; }
+    if (arg === "--") { afterDoubleDash = true; continue; }
     if (arg === "--json") continue;
     if (arg === "--yolo") { options.yolo = true; continue; }
     if (arg === "--activate") { options.activate = true; continue; }
     if (arg === "--help" || arg === "-h") { options.help = true; continue; }
     if (arg.startsWith("--")) {
-      if (!flags.has(arg) || i + 1 === argv.length) throw new Error("Unknown option or missing option value.");
-      if (Object.hasOwn(options, arg.slice(2))) throw new Error("Duplicate option.");
-      options[arg.slice(2)] = argv[++i];
+      const eq = arg.indexOf("=");
+      const name = eq >= 0 ? arg.slice(0, eq) : arg;
+      if (!flags.has(name)) throw new Error(`Unknown option: ${name}`);
+      const key = name.slice(2);
+      if (Object.hasOwn(options, key)) throw new Error(`Duplicate option: ${name}`);
+      if (eq >= 0) {
+        options[key] = arg.slice(eq + 1);
+      } else {
+        if (i + 1 === argv.length) throw new Error(`Missing value for option: ${name}`);
+        options[key] = argv[++i];
+      }
     } else positional.push(arg);
   }
   return { options, positional };
@@ -209,7 +255,8 @@ export async function runCli(argv) {
   if (method === "wallpaper-install") ["package", "target"].forEach(key => allowed.add(key));
   if (method === "wallpaper-select") allowed.add("target");
   if (method === "skin-select") allowed.add("detail");
-  if (Object.keys(options).some((key) => !allowed.has(key))) throw new Error("Option does not apply to this command.");
+  const unknownOption = Object.keys(options).find((key) => !allowed.has(key));
+  if (unknownOption) throw new Error(`Option --${unknownOption} does not apply to ${method}.`);
   let params = ["list", "providers", "skin-list", "skin-install", "wallpaper-list", "wallpaper-install"].includes(method) ? {} : { sessionId };
   if (method === "create") {
     if (!options.cwd) throw new Error("create requires --cwd.");
@@ -252,21 +299,36 @@ export async function runCli(argv) {
     if (!options.package) throw new Error("wallpaper-install requires --package.");
     params = { packagePath: resolve(options.package), ...(options.target ? { target: options.target } : {}) };
   }
-  if (method === "wallpaper-select") params = { wallpaperId: sessionId, target: options.target };
+  if (method === "wallpaper-select") {
+    if (!options.target) throw new Error("wallpaper-select requires --target.");
+    params = { wallpaperId: sessionId, target: options.target };
+  }
   if (method === "skin-select") {
     params = { skinId: sessionId, ...(options.detail ? { detail: options.detail } : {}) };
   }
   const connectionPath = resolve(options.connection || defaultConnectionPath());
+  const autoRotateClient = !options["client-file"];
   const clientPath = resolve(options["client-file"] || join(dirname(connectionPath), "controller.json"));
   const requestId = options["request-id"] || randomUUID();
   try {
-    const result = await controlRequest({ connectionPath, clientPath, method, params, requestId,
+    const result = await controlRequest({ connectionPath, clientPath, autoRotateClient, method, params, requestId,
       ...(["skin-install", "wallpaper-install"].includes(method) ? { timeoutMs: 120_000 } : {}) });
     return { requestId, result };
   } catch (error) { error.requestId = requestId; throw error; }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+function isDirectCliRun() {
+  if (!process.argv[1]) return false;
+  try {
+    const entry = realpathSync(resolve(process.argv[1]));
+    const self = realpathSync(fileURLToPath(import.meta.url));
+    return process.platform === "win32" ? entry.toLowerCase() === self.toLowerCase() : entry === self;
+  } catch {
+    return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectCliRun()) {
   try {
     const result = await runCli(process.argv.slice(2));
     console.log(result.help || JSON.stringify(result, null, 2));

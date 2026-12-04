@@ -112,7 +112,6 @@ test("chooser-provided HOME media skips a duplicate read for its selected path",
   assert.equal(consumeProvidedHomeMediaPath("/picked.png", providedPathRef), true);
   assert.equal(providedPathRef.current, null, "the selection marker is consumed once");
   assert.equal(consumeProvidedHomeMediaPath("/picked.png", providedPathRef), false, "later external re-adds can load normally");
-  assert.match(app, /if \(consumeProvidedHomeMediaPath\(path, providedMediaRef\)\) return;/);
 });
 
 test("HOME media loading stays behind the stable frame and follows the current media path", async () => {

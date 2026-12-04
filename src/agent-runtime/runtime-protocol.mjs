@@ -39,7 +39,7 @@ export function normalizeThreadId(provider, value) {
     const uuid = value.startsWith("session_") ? value.slice(8) : value.startsWith("ses_") ? value.slice(4) : value;
     return CANONICAL_UUID_RE.test(uuid) ? value.toLowerCase() : undefined;
   }
-  if (["codex", "claude", "grok", "qwen", "pi", "omp", "cursor"].includes(provider)) {
+  if (["codex", "claude", "grok", "qwen", "pi", "omp", "cursor", "antigravity"].includes(provider)) {
     return CANONICAL_UUID_RE.test(value) ? value.toLowerCase() : undefined;
   }
   if (provider === "opencode") return OPENCODE_SESSION_RE.test(value) ? value : undefined;

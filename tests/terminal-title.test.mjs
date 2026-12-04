@@ -143,6 +143,7 @@ async function rendererCard(initial) {
     createElement, visibleTerminalTitle, compactPath, renameCommit, visibleTitleRef,
     useRef: () => visibleTitleRef, useCallback: (callback) => callback,
     renameInput: { current: null }, renameInitial: { current: "" }, renameClosed: { current: false }, renameInFlight: { current: false },
+    ghosttySurfaceRef: { current: { blur: noop } },
     terminalRef: { current: { blur: noop } }, session,
     onRename: async (id, title) => { assert.equal(id, "rename-card"); renames.push(title); session = { ...session, title, titleCustomized: true }; },
     onRenameEnd: () => { ended++; editing = false; },

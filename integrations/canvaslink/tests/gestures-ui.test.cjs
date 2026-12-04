@@ -119,6 +119,7 @@ test('trackpad long-press drag releases once on touchcancel and cannot fire afte
  await touch('touchStart',[[0,a.x,a.y]]);
  await page.waitForFunction(()=>__uiFixture.calls.some(c=>c.input?.action==='down'),{},{timeout:1500});
  await touch('touchMove',[[0,a.x+40,a.y+20]]);await touch('touchCancel',[]);
+ await page.waitForFunction(()=>__uiFixture.calls.some(c=>c.input?.action==='up'),{},{timeout:1500});
  assert.deepEqual((await inputs(page)).filter(c=>c.input.action!=='move').map(c=>c.input.action),['down','up']);
  assert.ok((await inputs(page)).some(c=>c.input.action==='move'&&c.input.drag===true),'held cursor moves as a drag');
  await clear(page);await touch('touchStart',[[0,a.x-30,a.y]]);

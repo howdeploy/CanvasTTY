@@ -102,7 +102,7 @@ try {
     await waitForExit(child, 2_000).catch(() => child.kill("SIGKILL"));
   }
   await fixture?.close();
-  await rm(userDataPath, { recursive: true, force: true });
+  await rm(userDataPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
 async function buildHudInput(directory) {

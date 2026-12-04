@@ -145,3 +145,37 @@ test('fast repeated typing across shared terminals is coalesced below the host f
   assert.ok(sent.every((at,i)=>i===0||at-sent[i-1]>=45),'all terminal queues share one input cadence');
   assert.equal(duoWorkspace.get().error,'');
 });
+
+test('demo guest replays main-process updates once and preserves UTF-8 input at the chunk boundary', {timeout: 5000}, async t => {
+  const {port, output, shared} = fixture();
+  output.set(shared, 'abc');
+  const ready = Promise.withResolvers();
+  const service = new CanvasDuoService(port, {
+    document: {snapshot: async () => ({}), clear() {}},
+    onChanged(reply) {
+      duoWorkspace.publish(reply);
+      const card = reply.snapshot?.cards.find(c => c.id === shared);
+      if (card?.output?.outputOffset === 4) ready.resolve(card.output);
+    }
+  });
+  t.after(async () => { await service.stop(); delete globalThis.window; });
+  const joined = await service.command({action:'demo', demoRole:'guest', sharedFolders:[]});
+  duoWorkspace.publish(joined);
+  output.set(shared, 'abcd');
+  const transport = duoTerminalTransport({});
+  const {promise, resolve} = Promise.withResolvers();
+  const parts = [];
+  globalThis.window = {canvasTTY:{duo:{command: async command => {
+    parts.push(Buffer.from(command.text));
+    if (parts.length === 2) resolve();
+    return {state: joined.state};
+  }}}};
+  const guard = setTimeout(() => ready.reject(Error('No main-process update')), 3000);
+  t.after(() => clearTimeout(guard));
+  assert.equal((await ready.promise).buffer, 'abcd');
+  assert.equal((await transport.readBuffer(shared)).buffer, 'abcd');
+  const paste = 'x'.repeat(4095) + '😀';
+  transport.input(shared, paste);
+  await promise;
+  assert.equal(Buffer.concat(parts).toString('utf8'), paste);
+});

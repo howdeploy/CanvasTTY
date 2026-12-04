@@ -7,6 +7,8 @@ test('delta history handles overlap, gaps, reset, stale delivery and terminal re
  const base=snapshot([card('a','ABCDE')]);
  const delta={...snapshot([{...card('a','DEFGH',8),output:{...card('a','DEFGH',8).output,startOffset:3}}],2),incremental:true,document:undefined};
  const merged=mergeDuoSnapshot(base,delta);assert.equal(merged.cards[0].output.buffer,'ABCDEFGH');assert.equal(merged.document,base.document);
+ assert.equal(merged.cards[0].output.startOffset, 0);
+ assert.equal(mergeDuoSnapshot(base,merged).cards[0].output.buffer,'ABCDEFGH','renderer can consume a snapshot already expanded by main');
  assert.equal(mergeDuoSnapshot(merged,delta).cards[0].output.buffer,'ABCDEFGH');
  assert.equal(mergeDuoSnapshot(merged,{...delta,sequence:0}),merged);
  const gap={...delta,sequence:3,cards:[{...card('a','XYZ',50),output:{...card('a','XYZ',50).output,startOffset:47}}]};

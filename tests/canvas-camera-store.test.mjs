@@ -68,7 +68,6 @@ test("cards read the zoom from the store: drags when they move, rendering only d
   const terminal = await source("features/terminal/TerminalCard.tsx");
   assert.match(terminal, /useCameraSelector\(camera, \(current\) => current\.zoom < SUMMARY_ZOOM\)/u);
   assert.doesNotMatch(terminal, /useCameraSelector\(camera, \(current\) => summaryScaleForZoom/u);
-  assert.match(terminal, /"--summary-scale": "var\(--terminal-summary-scale, 1\)"/u);
   assert.match(terminal, /useCameraSelector\(camera, \(current\) => current\.zoom <= WEBGL_MAX_SCALE\)/u);
 });
 

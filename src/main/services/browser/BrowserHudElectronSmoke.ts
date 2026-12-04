@@ -108,6 +108,15 @@ export async function runBrowserHudElectronSmoke(
       return getComputedStyle(actions).display === "flex" && style.display === "flex" && style.position === "static";
     })()`));
     await click(await panelPoint(view, trigger));
+    if (trigger === ".duo-launch") {
+      await until("the Duo beta notice owns keyboard focus", () => render(`
+        document.hasFocus() && document.querySelector(".duo-beta-alert[role=alertdialog]")?.contains(document.activeElement)
+      `));
+      const confirm = await render<Rect>(`
+        document.querySelector(".duo-beta-alert .duo-action--primary").getBoundingClientRect().toJSON()
+      `);
+      await click(center(confirm));
+    }
     await until(`${trigger} opens and focuses the owner dialog`, () => render(`
       document.hasFocus() && document.querySelector(${JSON.stringify(ready)})
         && document.querySelector(${JSON.stringify(dialog)})?.contains(document.activeElement)
@@ -125,6 +134,7 @@ export async function runBrowserHudElectronSmoke(
   // Openbox reserves Alt + left drag for moving the entire window.
   const panKey = process.platform === "linux" ? "Control" : "Alt";
   await updateSettings({
+    confirmCloseWindow: true,
     showShortcutHints: true,
     shortcutHintsPlacement: "bottom-right",
     minimapPlacement: "bottom-right",
@@ -142,7 +152,7 @@ export async function runBrowserHudElectronSmoke(
     await useTitlebarAction(".usage-history-trigger", ".usage-history[role=dialog]", ".usage-history__close");
     // Electron can restore the previous slot before the native focus request resolves.
     await render(`window.addEventListener("focus", () => {
-      if (!document.querySelector(".duo-panel")) {
+      if (!document.querySelector(".duo-panel, .duo-beta-alert")) {
         document.querySelector('[data-browser-hud-slot="titlebar"]').focus({ preventScroll: true });
       }
     }, { once: true })`);
@@ -336,6 +346,22 @@ export async function runBrowserHudElectronSmoke(
     const titlebar = await panel("titlebar");
     const maximize = '.titlebar__controls button[aria-label="Maximize"]';
     const minimize = '.titlebar__controls button[aria-label="Minimize"]';
+    for (const dismiss of ["Escape", "Cancel"]) {
+      await click(await panelPoint(titlebar, ".titlebar__close"));
+      await until("the close confirmation owns keyboard focus above the HUD", async () => !titlebar.getVisible() && await render(`
+        document.hasFocus() && document.querySelector("dialog.close-confirm-backdrop[open]")?.contains(document.activeElement)
+      `));
+      if (dismiss === "Escape") await key("Escape");
+      else {
+        const cancel = await render<Rect>(`
+          document.querySelector(".close-confirm-dialog .terminal-link-dialog__actions button").getBoundingClientRect().toJSON()
+        `);
+        await click(center(cancel));
+      }
+      await until(`${dismiss} dismisses the confirmation and returns focus to Close`, async () =>
+        !await render("Boolean(document.querySelector('.close-confirm-dialog'))")
+        && await titlebar.webContents.executeJavaScript("document.hasFocus() && document.activeElement.matches('.titlebar__close')"));
+    }
     await click(await panelPoint(titlebar, maximize));
     try {
       await until("the titlebar button maximizes the native window", async () => window.isMaximized());
@@ -680,18 +706,27 @@ export async function runBrowserHudElectronSmoke(
     try {
       window.webContents.send(IPC.terminalSession, { session });
       const queue = await panel("attention-queue");
-      for (const action of ["selecting", "reselecting"]) {
-        await click(await panelPoint(queue, ".attention-queue__item"));
-        await until(`${action} an attention item focuses the terminal input`, () =>
-          render("document.hasFocus() && document.activeElement?.matches('.xterm-helper-textarea')"));
+      for (const terminalEngine of ["ghostty", "xterm"] as const) {
+        await updateSettings({ terminalEngine });
+        const field = terminalEngine === "ghostty" ? ".ghostty-terminal__ime" : ".xterm-helper-textarea";
+        const selector = JSON.stringify(`[data-session-id="${session.id}"] ${field}`);
+        await until(`${terminalEngine} mounts in the test card`, () => render(`Boolean(document.querySelector(${selector}))`));
+        for (const action of ["selecting", "reselecting"]) {
+          await click(await panelPoint(queue, ".attention-queue__item"));
+          await until(`${action} an attention item focuses ${terminalEngine}`, () =>
+            render(`document.hasFocus() && document.activeElement?.matches(${selector})`));
+        }
+        await render(`
+          globalThis.hudTerminalKey = false;
+          document.addEventListener("keydown", event => {
+            globalThis.hudTerminalKey = event.target.matches(${selector});
+            event.preventDefault();
+            event.stopImmediatePropagation();
+          }, { capture: true, once: true })
+        `);
+        await key("a");
+        await until(`the next native key reaches ${terminalEngine}`, () => render("globalThis.hudTerminalKey"));
       }
-      await render(`document.addEventListener("keydown", event => {
-        globalThis.hudTerminalKey = event.target.matches(".xterm-helper-textarea");
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }, { capture: true, once: true })`);
-      await key("a");
-      await until("the next native key reaches the terminal", () => render("globalThis.hudTerminalKey"));
       const controls = (await panel("controls")).webContents;
       controls.focus();
       await controls.executeJavaScript("document.querySelector('.canvas-controls button').focus()");

@@ -9,39 +9,40 @@ import { TerminalSessionStore } from "../src/main/services/TerminalSessionStore.
 import { IPC } from "../src/shared/contracts.ts";
 import { AttentionNotifications } from "../src/main/services/AttentionNotifications.ts";
 
-test("approval notifications need one uninterrupted second; duplicate snapshots do not postpone or repeat them", (t) => {
-  t.mock.timers.enable({ apis: ["setTimeout"] });
+test("approval notifications need one uninterrupted delay; duplicate snapshots do not postpone or repeat them", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
   const sent = [];
   const notifications = new AttentionNotifications((id, status) => sent.push([id, status]), () => true);
   t.after(() => notifications.dispose());
 
   notifications.observe("brief", "needs_approval");
-  t.mock.timers.tick(800);
+  t.mock.timers.tick(2_000);
   notifications.observe("brief", "working");
-  t.mock.timers.tick(1_000);
+  t.mock.timers.tick(3_000);
   assert.deepEqual(sent, []);
 
   notifications.observe("brief", "needs_approval");
-  t.mock.timers.tick(800);
+  t.mock.timers.tick(2_000);
   notifications.observe("brief", "idle");
   notifications.observe("brief", "needs_approval");
-  t.mock.timers.tick(200);
+  t.mock.timers.tick(500);
   assert.deepEqual(sent, [], "a new approval request starts its own full waiting interval");
   notifications.observe("brief", "done");
 
   notifications.observe("real", "needs_approval");
-  t.mock.timers.tick(999);
+  t.mock.timers.tick(2_499);
   notifications.observe("real", "needs_approval");
   assert.deepEqual(sent, []);
   t.mock.timers.tick(1);
   notifications.observe("real", "needs_approval");
-  t.mock.timers.tick(2_000);
+  t.mock.timers.tick(2_500);
   assert.deepEqual(sent, [["real", "needs_approval"]]);
 
+  t.mock.timers.tick(15_000);
   notifications.observe("real", "idle");
   notifications.observe("real", "needs_approval");
-  t.mock.timers.tick(1_000);
-  assert.equal(sent.length, 2, "a new genuine request can notify again");
+  t.mock.timers.tick(2_500);
+  assert.equal(sent.length, 2, "a new genuine request can notify again after cooldown");
 });
 
 test("closing, disabling notifications, and shutdown cancel pending approval alerts", (t) => {

@@ -4,6 +4,7 @@ import type {
   CanvasNavigationPointerBindingInput
 } from "../../shared/contracts.ts";
 import {
+  type CanvasNavigationModifier,
   canvasNavigationMouseButtonFromElectronButton,
   canvasNavigationModifierFromKey,
   isCanvasNavigationModifierActive,
@@ -90,8 +91,20 @@ export class CanvasNavigationOverrideTracker {
 
   update(input: CanvasNavigationKeyboardInput): CanvasNavigationOverrideTransition {
     if (this.suspended) return { active: false, changed: false, reserved: false };
+    // XKB/Wayland layout switches (e.g. Alt+Shift -> GroupNext / ISO_Next_Group) can swallow or
+    // rewrite the modifier keyUp event; clear override state so Alt/Ctrl never sticks on.
+    if (
+      input.key === "GroupNext"
+      || input.key === "GroupPrevious"
+      || input.key === "ISO_Next_Group"
+      || input.key === "ISO_Prev_Group"
+      || input.key === "ModeSwitch"
+    ) {
+      return this.clearState();
+    }
     const previous = this.isActive;
-    const modifier = canvasNavigationModifierFromKey(input.key);
+    const modifier = canvasNavigationModifierFromKey(input.key)
+      ?? modifierFromPhysicalCode(input.code);
     this.modifiers = {
       altKey: input.alt,
       ctrlKey: input.control,
@@ -106,7 +119,7 @@ export class CanvasNavigationOverrideTracker {
       else this.modifiers.shiftKey = pressed;
     }
     const key = normalizeCanvasNavigationInputKey(input.key, input.code);
-    let reserved = modifier !== null && isCanvasNavigationBindingKey(input.key, this.binding);
+    let reserved = modifier !== null && isCanvasNavigationBindingKey(modifier, this.binding);
     if (modifier === null && key && isCanvasNavigationBindingKey(key, this.binding)) {
       if (input.type === "keyDown") {
         const alreadyOwned = this.pressedKeys.has(key);
@@ -396,4 +409,12 @@ function topFrameFocused(contents: WebContents): boolean {
   const focused = (contents as { focusedFrame?: unknown }).focusedFrame;
   const top = (contents as { mainFrame?: unknown }).mainFrame;
   return focused === undefined || focused === null || top === undefined || focused === top;
+}
+
+function modifierFromPhysicalCode(code?: string): CanvasNavigationModifier | null {
+  if (code === "AltLeft" || code === "AltRight") return "Alt";
+  if (code === "ControlLeft" || code === "ControlRight") return "Ctrl";
+  if (code === "ShiftLeft" || code === "ShiftRight") return "Shift";
+  if (code === "MetaLeft" || code === "MetaRight") return "Meta";
+  return null;
 }

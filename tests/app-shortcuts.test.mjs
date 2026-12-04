@@ -144,7 +144,7 @@ test("App restores native Command+A before its native-input guard without interc
       return this.parent?.isContentEditable ?? false;
     }
     closest(selector) {
-      if (selector === ".xterm") return this.terminal ? this : this.parent?.closest(selector) ?? null;
+      if (selector.includes(".xterm")) return this.terminal ? this : this.parent?.closest(selector) ?? null;
       if (selector.includes("data-shortcut-capture")) return this.capture ? this : this.parent?.closest(selector) ?? null;
       if (selector.includes("data-terminal-rename")) return null;
       if (selector === "[contenteditable]") return this.editable !== null ? this : this.parent?.closest(selector) ?? null;
@@ -167,10 +167,10 @@ test("App restores native Command+A before its native-input guard without interc
   const actions = [];
   const window = { canvasTTY: { window: { isMacOS: true } } };
   const settings = { shortcuts: { toggleFullscreen: "Meta+F", home: "Home", renameWindow: "F2" } };
-  const createHandler = new Function("window", "settings", "performShortcut", "handleMacNativeSelectAll", "shouldKeepNativeKeyboardInput", "isShortcutCaptureTarget", "isRenameInputTarget", "matchesShortcut", "shortcutReferenceOpen", "handoffRemarkIds", "usageHistoryOpen", "duoOpen", "settingsModal", "clockEditorPresent", `return (event) => {${body}}`);
-  const appHandler = ({ handoffRemarkIds = null, settingsModal = false, clockEditorPresent = false } = {}) =>
+  const createHandler = new Function("window", "settings", "performShortcut", "handleMacNativeSelectAll", "shouldKeepNativeKeyboardInput", "isShortcutCaptureTarget", "isRenameInputTarget", "matchesShortcut", "shortcutReferenceOpen", "handoffRemarkIds", "usageHistoryOpen", "duoOpen", "settingsModal", "clockEditorPresent", "closeConfirmOpen", `return (event) => {${body}}`);
+  const appHandler = ({ handoffRemarkIds = null, settingsModal = false, clockEditorPresent = false, closeConfirmOpen = false } = {}) =>
     createHandler(window, settings, (action) => actions.push(action), handleMacNativeSelectAll, shouldKeepNativeKeyboardInput,
-      isShortcutCaptureTarget, isRenameInputTarget, matchesShortcut, false, handoffRemarkIds, false, false, settingsModal, clockEditorPresent);
+      isShortcutCaptureTarget, isRenameInputTarget, matchesShortcut, false, handoffRemarkIds, false, false, settingsModal, clockEditorPresent, closeConfirmOpen);
   const handler = appHandler();
   const event = (target, changes = {}) => {
     const state = { prevented: false, stopped: false };
@@ -204,6 +204,14 @@ test("App restores native Command+A before its native-input guard without interc
     handler(event(new ElementTarget({ parent: independent })));
     assert.equal(selected.at(-1), independent, "an editor inside a false island selects its own contents");
   }
+  const ghostty = new TextareaTarget();
+  ghostty.closest = selector => selector.includes(".ghostty-terminal") || selector === "input, textarea" ? ghostty : null;
+  handler(event(ghostty));
+  assert.equal(ghostty.selectionStart, 4, "Ghostty keeps its native selection shortcut");
+  const blockedByClose = new InputTarget();
+  appHandler({ closeConfirmOpen: true })(event(blockedByClose));
+  assert.equal(blockedByClose.selectionStart, 4, "the close dialog blocks shortcuts in the underlying HUD");
+
   const terminal = new TextareaTarget();
   terminal.terminal = true;
   const native = event(terminal);

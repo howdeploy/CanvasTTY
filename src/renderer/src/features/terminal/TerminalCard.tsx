@@ -13,6 +13,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { drawTerminalWebglSnapshot } from "./terminalWebglFrames";
 import { cacheTerminalRenderers } from "./terminalRendererCache";
+import { GhosttyTerminalSurface } from "./ghostty/GhosttyTerminalSurface";
 import { Terminal } from "@xterm/xterm";
 import {
   INITIAL_TERMINAL_COLS,
@@ -27,10 +28,12 @@ import type {
   FocusActivation,
   SessionBounds,
   SessionSnapshot,
+  TerminalPadding,
   Size,
   PixelSkinPreferredDetail,
   ShortcutBindings,
-  TerminalBorderSkinId
+  TerminalBorderSkinId,
+  TerminalEngineId
 } from "../../../../shared/contracts";
 import { usePluginCardDecorations } from "../plugins/cardDecorations";
 import { ProviderIcon } from "../../components/ProviderIcon";
@@ -119,6 +122,10 @@ interface TerminalCardProps {
   focusActivation: FocusActivation;
   invertTerminalWheel: boolean;
   copyOnSelect: boolean;
+  terminalEngine?: TerminalEngineId;
+  terminalPadding?: TerminalPadding;
+  terminalPaddingPx?: number;
+  onChangeTerminalPadding?(patch: { terminalPadding?: TerminalPadding; terminalPaddingPx?: number }): Promise<void> | void;
   captureCanvasWheelOverWidgets: boolean;
   focused: boolean;
   focusChangeSource: "explicit" | "hover";
@@ -219,6 +226,10 @@ function TerminalCardView({
   focusActivation,
   invertTerminalWheel,
   copyOnSelect,
+  terminalEngine = "ghostty",
+  terminalPadding = "comfortable",
+  terminalPaddingPx = 16,
+  onChangeTerminalPadding,
   captureCanvasWheelOverWidgets,
   focused,
   focusChangeSource,
@@ -250,6 +261,7 @@ function TerminalCardView({
   const terminalHost = useRef<HTMLDivElement>(null);
   const backgroundOutputActivity = useRef<(() => void) | null>(null);
   const terminalRef = useRef<Terminal | null>(null);
+  const ghosttySurfaceRef = useRef<GhosttyTerminalSurface | null>(null);
   const terminalWriterRef = useRef<((data: string) => void) | null>(null);
   const shortcutsRef = useRef(shortcuts);
   shortcutsRef.current = shortcuts;
@@ -279,6 +291,33 @@ function TerminalCardView({
   captureCanvasWheelRef.current = captureCanvasWheelOverWidgets;
   const dragState = useRef<DragState | null>(null);
   const resizeState = useRef<ResizeState | null>(null);
+  const remoteDrag = useDuoStore(duoWorkspace.subscribe, () => {
+    const view = duoWorkspace.get();
+    if (!view.connected) return undefined;
+    const myRole = view.reply?.state.role;
+    if (!myRole || myRole === "idle") return undefined;
+    const active = view.reply?.snapshot?.drags?.find((entry) => entry.cardId === session.id);
+    return active && active.author !== myRole ? active : undefined;
+  });
+  const remoteDragRef = useRef(remoteDrag);
+  remoteDragRef.current = remoteDrag;
+  const remoteDragMotion = useRef<{ x: number; y: number; tx: number; ty: number; frame: number; lastTime: number; active: boolean }>({
+    x: session.position.x,
+    y: session.position.y,
+    tx: session.position.x,
+    ty: session.position.y,
+    frame: 0,
+    lastTime: 0,
+    active: false
+  });
+  const duoDragStream = useRef<{
+    active: boolean;
+    inFlight: boolean;
+    lastSentAt: number;
+    lastSentPos: { x: number; y: number } | null;
+    latestPos: { x: number; y: number } | null;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({ active: false, inFlight: false, lastSentAt: 0, lastSentPos: null, latestPos: null, timer: null });
   const [position, setPosition] = useState(session.position);
   const [size, setSize] = useState(session.size);
   const [fullscreenSize, setFullscreenSize] = useState<Size | null>(null);
@@ -315,7 +354,7 @@ function TerminalCardView({
   const pluginDecorations = usePluginCardDecorations(session);
   const [actionRunning, setActionRunning] = useState(false);
   const [actionToast, setActionToast] = useState<PluginCardActionResult | null>(null);
-  const hasOptions = restoreEnabled || pluginDecorations.actions.length > 0;
+  const hasOptions = restoreEnabled || pluginDecorations.actions.length > 0 || Boolean(onChangeTerminalPadding);
   const runPluginAction = (action: PluginCardActionEntry): void => {
     setOptionsOpen(false);
     setActionRunning(true);
@@ -466,6 +505,8 @@ function TerminalCardView({
     setRestarting(true);
     try {
       await onRestart(session.id, resume);
+      const ghostty = ghosttySurfaceRef.current;
+      if (ghostty) terminalRuntime.resize(session.id, ghostty.cols, ghostty.rows);
       const terminal = terminalRef.current;
       if (terminal) terminalRuntime.resize(session.id, terminal.cols, terminal.rows);
     } finally {
@@ -474,12 +515,82 @@ function TerminalCardView({
   };
 
   useEffect(() => {
-    if ((dragState.current || resizeState.current)) return;
+    if (dragState.current || resizeState.current || remoteDragRef.current) return;
     const bounds = { position: session.position, size: session.size };
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
   }, [session.position, session.size]);
+
+  useEffect(() => {
+    const motion = remoteDragMotion.current;
+    if (!remoteDrag || dragState.current || resizeState.current) {
+      if (motion.frame) {
+        cancelAnimationFrame(motion.frame);
+        motion.frame = 0;
+      }
+      if (motion.active) {
+        motion.active = false;
+        const settled = { x: motion.tx, y: motion.ty };
+        liveBounds.current = { position: settled, size: liveBounds.current.size };
+        setPosition(settled);
+      }
+      return;
+    }
+    if (!motion.active) {
+      motion.x = liveBounds.current.position.x;
+      motion.y = liveBounds.current.position.y;
+      motion.active = true;
+      motion.lastTime = performance.now();
+    }
+    motion.tx = remoteDrag.x;
+    motion.ty = remoteDrag.y;
+    if (Math.hypot(motion.tx - motion.x, motion.ty - motion.y) > 1600) {
+      motion.x = motion.tx;
+      motion.y = motion.ty;
+    }
+    const tick = (now: number): void => {
+      motion.frame = 0;
+      if (!motion.active) return;
+      const dt = Math.min(64, Math.max(1, now - motion.lastTime));
+      motion.lastTime = now;
+      const alpha = 1 - Math.exp(-dt / 60);
+      const dx = motion.tx - motion.x;
+      const dy = motion.ty - motion.y;
+      if (Math.hypot(dx, dy) < 0.35) {
+        motion.x = motion.tx;
+        motion.y = motion.ty;
+      } else {
+        motion.x += dx * alpha;
+        motion.y += dy * alpha;
+        motion.frame = requestAnimationFrame(tick);
+      }
+      const el = card.current;
+      if (el && !fullscreen) {
+        el.style.transform = `translate3d(${motion.x}px, ${motion.y}px, 0)`;
+      }
+    };
+    if (!motion.frame) {
+      motion.lastTime = performance.now();
+      motion.frame = requestAnimationFrame(tick);
+    }
+  }, [remoteDrag, fullscreen]);
+
+  useEffect(() => {
+    return () => {
+      const motion = remoteDragMotion.current;
+      if (motion.frame) cancelAnimationFrame(motion.frame);
+      const stream = duoDragStream.current;
+      if (stream.timer) clearTimeout(stream.timer);
+      if (stream.active) {
+        stream.active = false;
+        const view = duoWorkspace.get();
+        if (view.connected && view.reply?.state.role && view.reply.state.role !== "idle") {
+          void duoWorkspace.command({ action: "drag", cardId: session.id, active: false }).catch(() => undefined);
+        }
+      }
+    };
+  }, [session.id]);
 
   useEffect(() => {
     const host = terminalHost.current;
@@ -496,6 +607,315 @@ function TerminalCardView({
     const resolveMonoFont = (): string =>
       getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
       || '"JetBrains Mono", "Cascadia Code", monospace';
+
+    if (terminalEngine === "ghostty") {
+      setOscTitle(null);
+      let lastReportedGrid = "";
+      const reportGrid = (cols: number, rows: number): void => {
+        const grid = `${cols}x${rows}`;
+        if (grid === lastReportedGrid) return;
+        lastReportedGrid = grid;
+        terminalRuntime.resize(session.id, cols, rows);
+      };
+
+      const pinnedInput = document.createElement("div");
+      pinnedInput.className = "terminal-card__pinned-input";
+      pinnedInput.hidden = true;
+      pinnedInput.setAttribute("aria-hidden", "true");
+      host.append(pinnedInput);
+
+      let pinnedRows = 0;
+      let onScreen = true;
+      let pinnedLayoutChanged = true;
+      let maxPinnedRows = 1;
+      let renderedPinnedInput: (PinnedTerminalInput & { cols: number }) | null = null;
+      let ghosttySurface: GhosttyTerminalSurface | null = null;
+
+      const renderPinnedInput = (): void => {
+        const surface = ghosttySurface;
+        // Skip transient DEC 2026 / CSI 3 J redraw frames; pinnedInput is a pure bottom overlay
+        // on Ghostty and never resizes the PTY grid or triggers SIGWINCH.
+        if (!surface || surface.isRedrawing) return;
+        const completePinned = pinnedTerminalInput(surface.getBufferLike(), surface.rows);
+        const previous = renderedPinnedInput;
+        if (!completePinned && previous === null) return;
+        const layoutChanged = pinnedLayoutChanged || previous === null;
+        if (completePinned && layoutChanged) maxPinnedRows = Math.max(1, Math.floor(host.clientHeight / (14 * 1.2) / 2));
+        const pinned = completePinned ? limitPinnedTerminalInput(completePinned, maxPinnedRows) : null;
+        const nextRows = pinned?.rows.length ?? 0;
+        const changed = pinned && (!previous || previous.cols !== surface.cols
+          || previous.cursorRow !== pinned.cursorRow || previous.cursorColumn !== pinned.cursorColumn
+          || previous.rows.length !== pinned.rows.length
+          || pinned.rows.some((text, index) => text !== previous.rows[index]));
+        if (pinned && !changed && !layoutChanged) return;
+        const width = pinned && layoutChanged ? host.clientWidth : 0;
+        pinnedLayoutChanged = false;
+        if ((pinned !== null) !== (previous !== null)) {
+          pinnedInput.hidden = pinned === null;
+          host.classList.toggle("terminal-card__surface--pinned-input", pinned !== null);
+        }
+        if (pinned) {
+          if (nextRows !== pinnedRows) {
+            host.style.setProperty("--pinned-input-height", `calc(${nextRows} * 1.2em)`);
+            pinnedInput.style.setProperty("--pinned-row-count", String(nextRows));
+          }
+          if (layoutChanged) {
+            pinnedInput.style.left = "0px";
+            pinnedInput.style.width = `${width}px`;
+          }
+          if (previous?.cols !== surface.cols) pinnedInput.style.setProperty("--pinned-terminal-columns", String(surface.cols));
+          if (changed) {
+            pinnedInput.replaceChildren(...pinned.rows.map((text, rowIndex) => {
+              const row = document.createElement("div");
+              row.className = "terminal-card__pinned-input-row";
+              for (const part of text.match(/\s+|\S+/gu) ?? []) {
+                if (/^\s+$/u.test(part)) row.append(document.createTextNode(part));
+                else {
+                  const word = document.createElement("span");
+                  word.textContent = part;
+                  row.append(word);
+                }
+              }
+              if (rowIndex === pinned.cursorRow) {
+                const cursorColumn = Math.min(pinned.cursorColumn, Math.max(0, surface.cols - 1));
+                row.classList.add("terminal-card__pinned-input-row--cursor");
+                row.dataset.cursorColumn = String(cursorColumn);
+                row.style.setProperty("--pinned-cursor-column", String(cursorColumn));
+              }
+              return row;
+            }));
+            renderedPinnedInput = { ...pinned, cols: surface.cols };
+          }
+        } else {
+          host.style.removeProperty("--pinned-input-height");
+          if (renderedPinnedInput !== null) {
+            pinnedInput.replaceChildren();
+            renderedPinnedInput = null;
+          }
+          pinnedInput.style.removeProperty("--pinned-terminal-columns");
+          pinnedInput.style.removeProperty("--pinned-row-count");
+        }
+        pinnedRows = nextRows;
+      };
+
+      const pinnedRefresh = createPinnedInputRefresh({
+        isLive: () => surfaceIsLive(lifecycleRef.current) && onScreen && !document.hidden,
+        refresh: renderPinnedInput,
+        requestFrame: (callback) => requestAnimationFrame(callback),
+        cancelFrame: (frame) => cancelAnimationFrame(frame)
+      });
+      const updatePinnedInput = pinnedRefresh.schedule;
+      const invalidatePinnedLayout = (): void => {
+        pinnedLayoutChanged = true;
+        updatePinnedInput();
+      };
+      const pinnedVisibility = new IntersectionObserver(([entry]) => {
+        onScreen = entry.isIntersecting;
+        if (onScreen) invalidatePinnedLayout();
+      });
+      pinnedVisibility.observe(host);
+      document.addEventListener("visibilitychange", invalidatePinnedLayout);
+      pinnedInputRefreshRef.current = invalidatePinnedLayout;
+
+      ghosttySurface = new GhosttyTerminalSurface({
+        host,
+        initialCols: INITIAL_TERMINAL_COLS,
+        initialRows: INITIAL_TERMINAL_ROWS,
+        fontFamily: resolveMonoFont(),
+        fontSize: 14,
+        lineHeight: 1.2,
+        scrollbackLines: 5_000,
+        theme: terminalTheme(palette, pixelSkinTheme, hasAsciiBackground),
+        asciiReadable: hasAsciiBackground && backgroundReadability,
+        readabilityStrength: backgroundReadabilityStrength / 100,
+        isMacOS: window.canvasTTY.window.isMacOS,
+        getCopyOnSelect: () => copyOnSelectRef.current,
+        getInvertWheel: () => invertTerminalWheelRef.current,
+        getCaptureCanvasWheel: () => captureCanvasWheelRef.current,
+        getSuppressFocusReport: () => suppressFocusReport.current,
+        onData: (data, isReply = false) => {
+          if (suppressFocusReport.current && (data === TERMINAL_FOCUS_IN || data === TERMINAL_FOCUS_OUT)) return;
+          const text = data.startsWith("\u001b[200~")
+            ? data.slice(6).replace(/\u001b\[201~$/, "") : data;
+          if (!isReply && !text.startsWith("\u001b") && /[^\u0000-\u001f\u007f]/.test(text)) {
+            window.dispatchEvent(new CustomEvent("canvastty:terminal-input", { detail: { sessionId: session.id } }));
+          }
+          terminalRuntime.input(session.id, data, isReply);
+        },
+        onResize: (cols, rows) => {
+          reportGrid(cols, rows);
+          invalidatePinnedLayout();
+        },
+        onTitleChange: (title) => setOscTitle(title),
+        onOpenUrl: (uri) => onOpenUrlRef.current(uri),
+        onOpenFile: openFile,
+        canOpenFile: (reference) => terminalRuntime.canOpenFile(session.id, reference),
+        onSearchResults: (results) => setSearchMatches(results),
+        onViewportOrCursorChange: updatePinnedInput,
+        customKeyEventHandler: (event) => {
+          const surface = ghosttySurface;
+          if (!surface || event.isComposing) return true;
+          const editor = nativeEditorRef.current;
+          const editorAction = editor && (
+            [editor.submit, editor.submitAlternate, editor.submitSuper].some((binding) => matchesShortcut(event, binding)) ? "submit"
+              : matchesShortcut(event, editor.newline) ? "newline"
+                : matchesShortcut(event, editor.selectAll) ? "selectAll" : null
+          );
+          if (editor && editorAction && event.type === "keydown" && !event.isComposing) {
+            const sequence = (editorAction === "submit" ? editor.submitSequence
+              : editorAction === "newline" ? editor.newlineSequence : undefined) ?? codexShortcutSequence(event);
+            if (sequence !== null) {
+              event.preventDefault();
+              event.stopPropagation();
+              if (matchesShortcut(event, editor.selectAll)) surface.clearSelection();
+              terminalRuntime.input(session.id, sequence);
+              return false;
+            }
+          }
+          const selectCodexDraft = nativeEditorRef.current?.selectAll ? false
+            : shouldSelectCodexDraft(event, window.canvasTTY.window.isMacOS, session.provider);
+          if (selectCodexDraft) {
+            event.preventDefault();
+            event.stopPropagation();
+            surface.clearSelection();
+            terminalRuntime.input(session.id, CODEX_SELECT_ALL_SEQUENCE);
+            return false;
+          }
+          if (matchesShortcut(event, shortcutsRef.current.toggleDetail)
+            && terminalHost.current?.closest(".terminal-card")?.getAttribute("data-pixel-skin") === "true") {
+            return false;
+          }
+          if (shouldSearchTerminalOutput(event, shortcutsRef.current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (searchOpenRef.current) {
+              searchInputRef.current?.focus();
+              searchInputRef.current?.select();
+            } else {
+              setSearchOpen(true);
+            }
+            return false;
+          }
+          if (shouldRestartExitedTerminal(event, sessionExited.current, shortcutsRef.current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            void restartAction.current();
+            return false;
+          }
+          if (!nativeEditorRef.current && shouldSendTerminalLineBreak(event)) {
+            event.preventDefault();
+            event.stopPropagation();
+            terminalRuntime.input(session.id, SHIFT_ENTER_SEQUENCE);
+            return false;
+          }
+          const pageDirection = shouldScrollTerminalPage(event, shortcutsRef.current);
+          if (pageDirection !== 0 && surface.getBufferLike().type === "normal") {
+            event.preventDefault();
+            event.stopPropagation();
+            surface.scrollPages(pageDirection);
+            return false;
+          }
+          if (shouldCopyTerminalSelection(event, surface.hasSelection() || session.provider === "codex", shortcutsRef.current)) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (surface.hasSelection()) window.canvasTTY.clipboard.writeText(surface.getSelection());
+            else if (session.provider === "codex") terminalRuntime.input(session.id,
+              event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.code === "KeyC"
+                ? "\u0003" : "\u001b[99;9u");
+            return false;
+          }
+          const windowsCodexImagePaste = window.canvasTTY.window.platform === "win32"
+            && session.provider === "codex" && event.type === "keydown" && !event.isComposing
+            && matchesShortcut(event, "Ctrl+V");
+          const clipboardPaste = shouldPasteTerminalClipboard(event, shortcutsRef.current);
+          if (!clipboardPaste && !windowsCodexImagePaste) {
+            const codexEnter = codexEnterSequence(event, session.provider);
+            if (codexEnter !== null) {
+              event.preventDefault();
+              event.stopPropagation();
+              terminalRuntime.input(session.id, codexEnter);
+              return false;
+            }
+            return true;
+          }
+
+          event.preventDefault();
+          event.stopPropagation();
+          const pasteStartedAt = sessionStartedAt.current;
+          const acceptsPaste = () => ghosttySurfaceRef.current === surface && !sessionExited.current
+            && sessionStartedAt.current === pasteStartedAt;
+          if (!acceptsPaste()) return false;
+          void window.canvasTTY.clipboard.hasImage()
+            .then(async (hasImage) => {
+              if (!acceptsPaste()) return;
+              if (hasImage) {
+                terminalRuntime.input(session.id, "\u0016");
+                return;
+              }
+              if (!clipboardPaste) {
+                terminalRuntime.input(session.id, "\u0016");
+                return;
+              }
+              const text = await window.canvasTTY.clipboard.readText();
+              if (text && acceptsPaste()) surface.paste(text);
+            })
+            .catch(() => setActionToast({ tone: "error", message: t(locale, "clipboardReadFailed") }));
+          return false;
+        },
+      });
+
+      ghosttySurfaceRef.current = ghosttySurface;
+      ghosttySurface.setLive(surfaceIsLive(lifecycleRef.current));
+      fitRef.current = () => ghosttySurface?.fit();
+
+      const outputWriter = terminalWriteScheduler().create(
+        (data, parsed) => ghosttySurface?.write(data, parsed),
+        (error) => {
+          console.error("CanvasTTY could not parse terminal output.", error);
+          setActionToast({ tone: "error", message: error instanceof Error ? error.message : String(error) });
+        },
+        // libghostty-vt WASM parses tens of MB/s; keep full TUI DEC 2026 frames intact instead of slicing at 8 KB.
+        { chunkSize: 262_144 }
+      );
+      terminalWriterRef.current = outputWriter.write;
+
+      const unsubscribe = attachTerminalOutput(
+        terminalRuntime,
+        session.id,
+        (data, parsed) => {
+          backgroundOutputActivity.current?.();
+          outputWriter.write(data, parsed);
+        },
+        (error) => {
+          console.error("CanvasTTY could not load terminal history.", error);
+          outputWriter.write(`\r\n[CanvasTTY] ${t(locale, "terminalHistoryFailed")}\r\n`);
+        },
+        (missing) => t(locale, "terminalReplayTrimmed").replace("{count}", String(missing))
+      );
+
+      markBootOnce("restoredTerminalInteractive");
+      const fontsReady = document.fonts?.ready.then(() => {
+        if (ghosttySurfaceRef.current === ghosttySurface) ghosttySurface?.refreshMetrics();
+      });
+      void fontsReady;
+
+      return () => {
+        fitRef.current = null;
+        unsubscribe();
+        if (terminalWriterRef.current === outputWriter.write) terminalWriterRef.current = null;
+        outputWriter.dispose();
+        pinnedVisibility.disconnect();
+        document.removeEventListener("visibilitychange", invalidatePinnedLayout);
+        pinnedRefresh.dispose();
+        if (pinnedInputRefreshRef.current === invalidatePinnedLayout) pinnedInputRefreshRef.current = null;
+        host.classList.remove("terminal-card__surface--pinned-input");
+        host.style.removeProperty("--pinned-input-height");
+        pinnedInput.remove();
+        renderedPinnedInput = null;
+        if (ghosttySurfaceRef.current === ghosttySurface) ghosttySurfaceRef.current = null;
+        ghosttySurface?.dispose();
+      };
+    }
 
     const terminal = new Terminal({
       cols: INITIAL_TERMINAL_COLS,
@@ -559,12 +979,14 @@ function TerminalCardView({
     pinnedInput.setAttribute("aria-hidden", "true");
     host.append(pinnedInput);
     let pinnedRows = 0;
+    let redrawViewportPending = false;
     let pinnedFitFrame: number | null = null;
     let onScreen = false;
     let pinnedLayoutChanged = true;
     let maxPinnedRows = 1;
     let renderedPinnedInput: (PinnedTerminalInput & { cols: number }) | null = null;
     const renderPinnedInput = (): void => {
+      if (terminal.modes?.synchronizedOutputMode || redrawViewportPending) return;
       // Include reserved rows so showing the pinned input cannot sustain its own visibility.
       const completePinned = pinnedTerminalInput(terminal.buffer.active, terminal.rows + pinnedRows);
       const previous = renderedPinnedInput;
@@ -642,6 +1064,7 @@ function TerminalCardView({
       requestFrame: (callback) => requestAnimationFrame(callback),
       cancelFrame: (frame) => cancelAnimationFrame(frame)
     });
+    let redrawPendingTimer: number | null = null;
     const updatePinnedInput = pinnedRefresh.schedule;
     const invalidatePinnedLayout = (): void => {
       pinnedLayoutChanged = true;
@@ -658,7 +1081,24 @@ function TerminalCardView({
     const pinnedCursor = terminal.onCursorMove(updatePinnedInput);
     const pinnedOutput = terminal.onWriteParsed(updatePinnedInput);
     setOscTitle(null);
-    const detachRedrawViewport = attachTerminalRedrawViewport(terminal);
+    const detachRedrawViewport = attachTerminalRedrawViewport(terminal, (pending) => {
+      redrawViewportPending = pending;
+      if (redrawPendingTimer !== null) {
+        window.clearTimeout(redrawPendingTimer);
+        redrawPendingTimer = null;
+      }
+      if (pending) {
+        redrawPendingTimer = window.setTimeout(() => {
+          redrawPendingTimer = null;
+          if (redrawViewportPending && !terminal.modes.synchronizedOutputMode) {
+            redrawViewportPending = false;
+            updatePinnedInput();
+          }
+        }, 250);
+      } else {
+        updatePinnedInput();
+      }
+    });
     const restoreSelectionRedraws = skipEmptySelectionRedraws(terminal);
     let lastReportedGrid = "";
     const reportGrid = (cols: number, rows: number): void => {
@@ -904,6 +1344,7 @@ function TerminalCardView({
       pinnedVisibility.disconnect();
       document.removeEventListener("visibilitychange", invalidatePinnedLayout);
       pinnedRefresh.dispose();
+      if (redrawPendingTimer !== null) window.clearTimeout(redrawPendingTimer);
       if (pinnedFitFrame !== null) cancelAnimationFrame(pinnedFitFrame);
       if (pinnedInputRefreshRef.current === invalidatePinnedLayout) pinnedInputRefreshRef.current = null;
       host.classList.remove("terminal-card__surface--pinned-input");
@@ -922,16 +1363,17 @@ function TerminalCardView({
       if (rendererCacheRef.current === rendererCache) rendererCacheRef.current = null;
       terminal.dispose();
     };
-  }, [session.id]);
+  }, [session.id, terminalEngine]);
 
   useEffect(() => {
     const onFontsChanged = (event: Event): void => {
-      const terminal = terminalRef.current;
-      if (!terminal) return;
       const detail = (event as CustomEvent<{ monoFontStack?: string }>).detail;
       const nextFont = detail?.monoFontStack
         || getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
         || '"JetBrains Mono", "Cascadia Code", monospace';
+      ghosttySurfaceRef.current?.setFontFamily(nextFont);
+      const terminal = terminalRef.current;
+      if (!terminal) return;
       if (terminal.options.fontFamily !== nextFont) {
         terminal.options.fontFamily = nextFont;
         terminal.refresh(0, Math.max(0, terminal.rows - 1));
@@ -944,7 +1386,7 @@ function TerminalCardView({
   useEffect(() => {
     const terminal = terminalRef.current;
     const host = terminalHost.current;
-    if (!hasAsciiBackground || !terminal || !host) return;
+    if (terminalEngine === "ghostty" || !hasAsciiBackground || !terminal || !host) return;
     let disposed = false;
     let detach = () => {};
     import("./terminalTextBackdrop").then((module) => {
@@ -953,12 +1395,18 @@ function TerminalCardView({
       }
     });
     return () => { disposed = true; detach(); };
-  }, [session.id, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength, lifecycle]);
+  }, [session.id, terminalEngine, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength, lifecycle]);
 
   useEffect(() => {
+    const nextTheme = terminalTheme(palette, pixelSkinTheme, hasAsciiBackground);
+    ghosttySurfaceRef.current?.setTheme(
+      nextTheme,
+      hasAsciiBackground && backgroundReadability,
+      backgroundReadabilityStrength / 100
+    );
     const terminal = terminalRef.current;
     if (terminal) {
-      terminal.options.theme = terminalTheme(palette, pixelSkinTheme, hasAsciiBackground);
+      terminal.options.theme = nextTheme;
       terminal.refresh(0, terminal.rows - 1);
     }
   }, [palette, pixelSkinTheme, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength]);
@@ -977,7 +1425,6 @@ function TerminalCardView({
       const transitionElement = beginRendererTransition(terminal);
       rendererCacheRef.current?.webgl(webglAddonRef.current);
       terminal.element?.setAttribute("data-renderer", "webgl");
-      fitRef.current?.();
       if (transitionElement) revealRendererTransition(terminal, transitionElement);
       return true;
     }
@@ -1005,7 +1452,8 @@ function TerminalCardView({
     }
     webglAddonRef.current = webgl;
     terminal.element?.setAttribute("data-renderer", "webgl");
-    fitRef.current?.();
+    // Keep the DOM-fitted cols/rows instead of inflating cols to WebGL's pixel-snapped
+    // cell width: crossing WEBGL_MAX_SCALE or moving pool slots then avoids SIGWINCH redraws.
     if (transitionElement) revealRendererTransition(terminal, transitionElement);
     return true;
   };
@@ -1045,16 +1493,18 @@ function TerminalCardView({
   };
 
   useEffect(() => {
+    if (terminalEngine === "ghostty") return;
     // The pool gives WebGL to on-screen cards in priority order. Above WEBGL_MAX_SCALE the canvas raster
     // would be an upscale, and in summary mode the terminal is not drawn, so those cards stay on DOM.
     // ASCII scenes keep their existing DOM renderer path.
     webglContextPool().update(session.id, { eligible: !hasAsciiBackground && !summaryMode && webglScaleAllowed, focused });
-  }, [session.id, focused, summaryMode, webglScaleAllowed, hasAsciiBackground]);
+  }, [session.id, terminalEngine, focused, summaryMode, webglScaleAllowed, hasAsciiBackground]);
 
   useEffect(() => {
+    if (terminalEngine === "ghostty") return;
     // Moving or resizing the card changes what it covers on screen.
     webglContextPool().viewportChanged();
-  }, [position, size]);
+  }, [terminalEngine, position, size]);
 
   // The card's surface lifecycle: suspended while it draws no terminal (summary thumbnail, HOME editing).
   // Off-screen and minimized cards stay live on purpose: the main process can replay only its scrollback
@@ -1070,11 +1520,21 @@ function TerminalCardView({
   }, [session.id]);
   useEffect(() => {
     deliveryGate.current?.set(lifecycle);
+    const live = surfaceIsLive(lifecycle);
+    const ghostty = ghosttySurfaceRef.current;
+    if (ghostty) {
+      ghostty.setLive(live);
+      if (live) {
+        pinnedInputRefreshRef.current?.();
+        const frame = requestAnimationFrame(() => fitRef.current?.());
+        return () => cancelAnimationFrame(frame);
+      }
+      return;
+    }
     // The suspended surface hides xterm's screen so its IntersectionObserver pauses painting;
     // output still advances the parser and scrollback. Keep the host's geometry for fitting.
     const terminal = terminalRef.current;
     if (!terminal) return;
-    const live = surfaceIsLive(lifecycle);
     terminal.options.cursorBlink = live;
     if (live) {
       pinnedInputRefreshRef.current?.();
@@ -1082,23 +1542,27 @@ function TerminalCardView({
       const frame = requestAnimationFrame(() => fitRef.current?.());
       return () => cancelAnimationFrame(frame);
     }
-  }, [session.id, lifecycle]);
+  }, [session.id, terminalEngine, lifecycle]);
 
   useEffect(() => {
     if (!surfaceIsLive(lifecycle)) restoreRendererTransition();
   }, [lifecycle]);
 
   useEffect(() => {
+    const ghostty = ghosttySurfaceRef.current;
     const terminal = terminalRef.current;
-    if (!terminal) return;
+    if (!ghostty && !terminal) return;
     suppressFocusReport.current = focusChangeSource === "hover";
-    if (focused && !renaming && !summaryMode) terminal.focus();
-    else if (!focused) {
-      terminal.blur();
+    if (focused && !renaming && !summaryMode) {
+      ghostty?.focus();
+      terminal?.focus();
+    } else if (!focused) {
+      ghostty?.blur();
+      terminal?.blur();
       renameInput.current?.blur();
     }
     suppressFocusReport.current = false;
-  }, [focusChangeSource, focusRevision, focused, renaming, summaryMode]);
+  }, [focusChangeSource, focusRevision, focused, renaming, summaryMode, terminalEngine]);
 
   useEffect(() => {
     searchOpenRef.current = searchOpen;
@@ -1128,13 +1592,58 @@ function TerminalCardView({
     renameInitial.current = initial;
     renameClosed.current = false;
     input.value = initial;
+    ghosttySurfaceRef.current?.blur();
     terminalRef.current?.blur();
     input.focus({ preventScroll: true });
     input.select();
   }, []);
 
+  const flushDuoDrag = (): void => {
+    const stream = duoDragStream.current;
+    if (!stream.active || stream.inFlight || stream.timer || !stream.latestPos) return;
+    const wait = 65 - (performance.now() - stream.lastSentAt);
+    if (wait > 0) {
+      stream.timer = setTimeout(() => {
+        stream.timer = null;
+        flushDuoDrag();
+      }, wait);
+      return;
+    }
+    const point = stream.latestPos;
+    stream.latestPos = null;
+    if (stream.lastSentPos && Math.hypot(point.x - stream.lastSentPos.x, point.y - stream.lastSentPos.y) < 1) return;
+    const view = duoWorkspace.get();
+    if (!view.connected || !view.reply?.state.role || view.reply.state.role === "idle") return;
+    stream.inFlight = true;
+    stream.lastSentAt = performance.now();
+    stream.lastSentPos = point;
+    void duoWorkspace.command({ action: "drag", cardId: session.id, active: true, x: point.x, y: point.y })
+      .catch(() => undefined)
+      .finally(() => {
+        stream.inFlight = false;
+        flushDuoDrag();
+      });
+  };
+
+  const stopDuoDragStream = (): void => {
+    const stream = duoDragStream.current;
+    if (stream.timer) {
+      clearTimeout(stream.timer);
+      stream.timer = null;
+    }
+    stream.latestPos = null;
+    stream.lastSentPos = null;
+    if (!stream.active) return;
+    stream.active = false;
+    const view = duoWorkspace.get();
+    if (view.connected && view.reply?.state.role && view.reply.state.role !== "idle") {
+      void duoWorkspace.command({ action: "drag", cardId: session.id, active: false }).catch(() => undefined);
+    }
+  };
+
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if ((event.target as HTMLElement).closest("button, input")) return;
+    if (remoteDragRef.current) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     dragState.current = {
       pointerId: event.pointerId,
@@ -1142,6 +1651,15 @@ function TerminalCardView({
       startBounds: liveBounds.current,
       snapTargets: snapEnabled ? getSnapTargets() : []
     };
+    const view = duoWorkspace.get();
+    if (view.connected && view.reply?.state.role && view.reply.state.role !== "idle") {
+      const stream = duoDragStream.current;
+      stream.active = true;
+      stream.lastSentAt = 0;
+      stream.lastSentPos = null;
+      stream.latestPos = liveBounds.current.position;
+      flushDuoDrag();
+    }
   };
 
   const drag = (event: React.PointerEvent<HTMLElement>, final = false): void => {
@@ -1157,6 +1675,10 @@ function TerminalCardView({
       ? snapMove(rawPosition, state.startBounds.size, state.snapTargets)
       : rawPosition;
     applyLiveBounds({ position: nextPosition, size: state.startBounds.size });
+    if (!final && duoDragStream.current.active) {
+      duoDragStream.current.latestPos = nextPosition;
+      flushDuoDrag();
+    }
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
@@ -1167,6 +1689,7 @@ function TerminalCardView({
     }
     drag(event, true);
     dragState.current = null;
+    stopDuoDragStream();
     onBoundsChange(session.id, liveBounds.current);
   };
 
@@ -1177,6 +1700,7 @@ function TerminalCardView({
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
     if (!dragState.current || (event && dragState.current.pointerId !== event.pointerId)) return;
     dragState.current = null;
+    stopDuoDragStream();
     applyLiveBounds({ position: session.position, size: session.size });
   };
 
@@ -1187,6 +1711,7 @@ function TerminalCardView({
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
+    if (remoteDragRef.current) return;
     event.preventDefault();
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -1293,8 +1818,17 @@ function TerminalCardView({
   };
 
   const runSearch = (query: string, direction: "next" | "previous", incremental: boolean): void => {
-    const addon = searchAddonRef.current;
     setSearchQuery(query);
+    const ghostty = ghosttySurfaceRef.current;
+    if (ghostty) {
+      if (!query) {
+        ghostty.clearSearch();
+        return;
+      }
+      ghostty.search(query, direction);
+      return;
+    }
+    const addon = searchAddonRef.current;
     if (!addon) return;
     if (!query) {
       addon.clearDecorations();
@@ -1310,9 +1844,13 @@ function TerminalCardView({
     setSearchOpen(false);
     setSearchQuery("");
     setSearchMatches({ current: 0, total: 0 });
+    ghosttySurfaceRef.current?.clearSearch();
     searchAddonRef.current?.clearDecorations();
     // Hand the keyboard back to the terminal so the next keystrokes reach the PTY.
-    if (!renaming && !summaryMode) terminalRef.current?.focus();
+    if (!renaming && !summaryMode) {
+      ghosttySurfaceRef.current?.focus();
+      terminalRef.current?.focus();
+    }
   };
 
   const toggleSearch = (): void => {
@@ -1385,7 +1923,8 @@ function TerminalCardView({
   return (
     <article
       ref={card}
-      className={`terminal-card terminal-card--${session.provider} ${summaryMode ? "terminal-card--summary" : ""} ${selected || groupSelected ? "terminal-card--selected" : ""} ${session.status === "needs_approval" || session.status === "failed" ? "terminal-card--attention" : ""} ${fullscreen ? "terminal-card--fullscreen" : ""}`}
+      className={`terminal-card terminal-card--${session.provider} ${summaryMode ? "terminal-card--summary" : ""} ${selected || groupSelected ? "terminal-card--selected" : ""} ${session.status === "needs_approval" || session.status === "failed" ? "terminal-card--attention" : ""} ${fullscreen ? "terminal-card--fullscreen" : ""} ${remoteDrag ? "terminal-card--duo-remote-drag" : ""}`}
+      data-duo-drag-design={remoteDrag ? (remoteDrag.design ?? (remoteDrag.author === "host" ? "blob" : "circle")) : undefined}
       data-interactive="true"
       data-canvas-layer-id={`terminal:${session.id}`}
       data-canvas-widget-id={terminalCanvasWidgetId(session.id)}
@@ -1400,6 +1939,7 @@ function TerminalCardView({
       onPointerDownCapture={(event) => {
         onSelect(session.id);
         if (!renaming && !summaryMode && !(event.target as HTMLElement).closest("button, input, .terminal-card__skin-drag")) {
+          ghosttySurfaceRef.current?.focus();
           terminalRef.current?.focus();
         }
       }}
@@ -1423,38 +1963,68 @@ function TerminalCardView({
         if (!event.dataTransfer.types.includes("Files") && !event.dataTransfer.types.includes("application/x-canvastty-file")) return;
         event.preventDefault();
         event.stopPropagation();
+        const ghostty = ghosttySurfaceRef.current;
         const terminal = terminalRef.current;
-        if (!terminal || sessionExited.current || renaming) return;
+        if ((!ghostty && !terminal) || sessionExited.current || renaming) return;
         try {
           const token = event.dataTransfer.types.includes("application/x-canvastty-file")
             ? event.dataTransfer.getData("application/x-canvastty-file") : "";
           const text = token ? await window.canvasTTY.plugins.fileDropText(token)
             : await terminalRuntime.fileDropText(Array.from(event.dataTransfer.files));
           // Resolving a plugin handle crosses IPC; the target may have closed meanwhile.
-          if (terminalRef.current !== terminal || sessionExited.current || renaming) return;
+          if ((ghostty ? ghosttySurfaceRef.current !== ghostty : terminalRef.current !== terminal) || sessionExited.current || renaming) return;
           onSelect(session.id);
-          terminal.focus();
-          terminal.paste(text);
+          if (ghostty) {
+            ghostty.focus();
+            ghostty.paste(text);
+          } else if (terminal) {
+            terminal.focus();
+            terminal.paste(text);
+          }
         } catch {
           terminalWriterRef.current?.(`\r\n[CanvasTTY] ${t(locale, "terminalFileDropFailed")}\r\n`);
         }
       }}
-      style={{
-        width: size.width,
-        height: size.height,
-        zIndex: stackIndex,
-        transform: `translate(${position.x}px, ${position.y}px)`,
-        "--summary-scale": "var(--terminal-summary-scale, 1)",
-        "--summary-content-width": `max(0px, calc(${(pixelSurfaceBounds ? pixelSurfaceBounds.right - pixelSurfaceBounds.left : size.width) - 72}px / var(--terminal-summary-scale, 1)))`,
-        "--terminal-background": terminalBackground,
-        "--terminal-text-backdrop-strength": backgroundReadabilityStrength / 100,
-        "--terminal-foreground": terminalForeground,
-        "--pixel-skin-left-inset": `${pixelSurfaceBounds?.left ?? 28}px`,
-        "--pixel-skin-right-inset": `${skinSize.width - (pixelSurfaceBounds?.right ?? (skinSize.width - 28))}px`,
-        "--pixel-skin-top-inset": `${pixelSurfaceBounds?.top ?? 70}px`,
-        "--pixel-skin-bottom-inset": `${skinSize.height - (pixelSurfaceBounds?.bottom ?? (skinSize.height - 58))}px`
-      } as React.CSSProperties}
+      style={(() => {
+        const summaryBoxWidth = pixelSurfaceBounds
+          ? Math.max(0, pixelSurfaceBounds.right - pixelSurfaceBounds.left)
+          : size.width;
+        const summaryBoxHeight = pixelSurfaceBounds
+          ? Math.max(0, pixelSurfaceBounds.bottom - pixelSurfaceBounds.top)
+          : Math.max(0, size.height - 54);
+        const maxSummaryScale = Math.min(
+          2.5,
+          Math.max(0.55, (summaryBoxWidth - 44) / 310),
+          Math.max(0.55, (summaryBoxHeight - 32) / 136)
+        );
+        const clampedSummaryScale = `min(var(--terminal-summary-scale, 1), ${maxSummaryScale.toFixed(3)})`;
+        return {
+          width: size.width,
+          height: size.height,
+          zIndex: stackIndex,
+          transform: `translate(${position.x}px, ${position.y}px)`,
+          "--summary-scale": clampedSummaryScale,
+          "--summary-content-width": `max(0px, calc(${Math.max(0, summaryBoxWidth - 44)}px / ${clampedSummaryScale}))`,
+          "--terminal-background": terminalBackground,
+          "--terminal-text-backdrop-strength": backgroundReadabilityStrength / 100,
+          "--terminal-foreground": terminalForeground,
+          "--pixel-skin-left-inset": `${pixelSurfaceBounds?.left ?? 28}px`,
+          "--pixel-skin-right-inset": `${skinSize.width - (pixelSurfaceBounds?.right ?? (skinSize.width - 28))}px`,
+          "--pixel-skin-top-inset": `${pixelSurfaceBounds?.top ?? 70}px`,
+          "--pixel-skin-bottom-inset": `${skinSize.height - (pixelSurfaceBounds?.bottom ?? (skinSize.height - 58))}px`
+        } as React.CSSProperties;
+      })()}
     >
+      {remoteDrag && !fullscreen && (
+        <div className="terminal-card__duo-drag-badge" aria-live="polite">
+          <span className="terminal-card__duo-drag-dot" aria-hidden="true" />
+          <span>
+            {(remoteDrag.nickname || (remoteDrag.author === "host" ? (locale === "ru" ? "Хост" : "Host") : (locale === "ru" ? "Гость" : "Guest")))}
+            {" "}
+            {locale === "ru" ? "двигает…" : "moving…"}
+          </span>
+        </div>
+      )}
       {fullscreen && !pixelSkinTheme && (
         <button
           className="terminal-card__exit-fullscreen"
@@ -1573,6 +2143,41 @@ function TerminalCardView({
       {pixelControls && terminalActions}
       {optionsOpen && hasOptions && (
         <div className="terminal-card__menu" role="menu" onKeyDown={(event) => { if (event.key === "Escape") setOptionsOpen(false); }}>
+          {onChangeTerminalPadding && (
+            <div className="terminal-card__menu-section" role="group" aria-label={t(locale, "terminalPadding")}>
+              <span className="terminal-card__menu-heading">{t(locale, "terminalPadding")}</span>
+              <div className="terminal-card__menu-presets">
+                {([
+                  ["none", t(locale, "terminalPaddingNone")],
+                  ["comfortable", t(locale, "terminalPaddingComfortable")],
+                  ["spacious", t(locale, "terminalPaddingSpacious")],
+                  ["custom", t(locale, "terminalPaddingCustom")]
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={terminalPadding === value ? "terminal-card__menu-preset terminal-card__menu-preset--active" : "terminal-card__menu-preset"}
+                    aria-pressed={terminalPadding === value}
+                    onClick={() => void onChangeTerminalPadding({ terminalPadding: value })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div className="terminal-card__menu-slider">
+                <input
+                  type="range"
+                  min={0}
+                  max={48}
+                  step={1}
+                  aria-label={t(locale, "terminalPaddingCustomValue")}
+                  value={terminalPadding === "none" ? 0 : terminalPadding === "comfortable" ? 12 : terminalPadding === "spacious" ? 20 : terminalPaddingPx}
+                  onChange={(event) => void onChangeTerminalPadding({ terminalPadding: "custom", terminalPaddingPx: Number(event.target.value) })}
+                />
+                <output>{terminalPadding === "none" ? 0 : terminalPadding === "comfortable" ? 12 : terminalPadding === "spacious" ? 20 : terminalPaddingPx} px</output>
+              </div>
+            </div>
+          )}
           {restoreEnabled && (
             <label role="menuitemcheckbox" aria-checked={session.skipRestore === true}>
               <input
@@ -1596,9 +2201,18 @@ function TerminalCardView({
         </div>
       )}
       {actionToast && !summaryMode && (
-        <div className={`terminal-card__note terminal-card__toast terminal-card__toast--${actionToast.tone}`} role="status">
+        <div
+          className={`terminal-card__note terminal-card__toast terminal-card__toast--${actionToast.tone}`}
+          role="status"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
           <span>{actionToast.message}</span>
-          <button type="button" onClick={() => setActionToast(null)} aria-label={t(locale, "close")}>
+          <button
+            type="button"
+            onClick={(event) => { event.stopPropagation(); setActionToast(null); }}
+            aria-label={t(locale, "close")}
+          >
             <UiIcon name="close" size="1em" />
           </button>
         </div>
@@ -1619,11 +2233,20 @@ function TerminalCardView({
         <GitRiskNotice report={session.gitRisk} locale={locale} className="terminal-card__git-risk" />
       )}
       {session.restoreNote && noteDismissed !== session.restoreNote && !summaryMode && (
-        <div className="terminal-card__note" role="status">
+        <div
+          className="terminal-card__note"
+          role="status"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
           <span>{t(locale, session.restoreNote === "fresh-shared-folder" ? "restoreNoteSharedFolder"
             : session.restoreNote === "plugin-unavailable" ? "restoreNotePlugin"
               : session.restoreNote === "environment-pending" ? "restoreNoteEnvironmentPending" : "restoreNoteEnvironment")}</span>
-          <button type="button" onClick={() => setNoteDismissed(session.restoreNote ?? null)} aria-label={t(locale, "close")}>
+          <button
+            type="button"
+            onClick={(event) => { event.stopPropagation(); setNoteDismissed(session.restoreNote ?? null); }}
+            aria-label={t(locale, "close")}
+          >
             <UiIcon name="close" size="1em" />
           </button>
         </div>
@@ -1691,8 +2314,8 @@ function TerminalCardView({
           <ProviderIcon provider={session.provider} size="large" />
           <div className="terminal-card__summary-copy">
             <strong>{visibleTitle}</strong>
-            {summaryMode && <DuoTerminalParticipants sessionId={session.id} locale={locale} />}
-            <span>{sessionStatusLabel(locale, session.status, session.provider)}</span>
+            {summaryMode && <DuoTerminalParticipants sessionId={session.id} locale={locale} inSummary />}
+            <span className="terminal-card__summary-status">{sessionStatusLabel(locale, session.status, session.provider)}</span>
           </div>
         </div>
       </button>
@@ -1727,7 +2350,7 @@ function isCardControl(target: EventTarget): boolean {
 }
 
 
-function DuoTerminalParticipants({ sessionId, locale }: { sessionId: string; locale: string }) {
+function DuoTerminalParticipants({ sessionId, locale, inSummary = false }: { sessionId: string; locale: string; inSummary?: boolean }) {
   const viewer = useDuoStore(duoWorkspace.subscribe, () => duoWorkspace.get().reply?.state.role);
   const participant = useDuoStore(duoWorkspace.subscribe, () => {
     const view = duoWorkspace.get();
@@ -1739,13 +2362,15 @@ function DuoTerminalParticipants({ sessionId, locale }: { sessionId: string; loc
     const names = view.connected && view.reply?.snapshot?.cards.find(card => card.id === sessionId)?.focusedBy;
     return names ? names.map(name => name === "host" ? (locale === "ru" ? "Хост" : "Host") : name === "guest" ? (locale === "ru" ? "Гость" : "Guest") : name).join(", ") : "";
   });
+  if (!participant && !focusedBy) return null;
   const ru = locale === "ru";
   const ownerLabel = participant === viewer ? (ru ? "Мой терминал" : "My terminal")
     : participant === "previous-guest" ? (ru ? "Терминал предыдущего гостя" : "Previous guest’s terminal")
     : participant === "guest" ? (ru ? "Терминал гостя" : "Guest terminal") : (ru ? "Терминал хоста" : "Host terminal");
-  return <>
+  const badges = <>
     {participant && <span className="terminal-card__role duo-terminal-owner" data-duo-participant={participant}
-      title={ru ? "Кто создал терминал" : "Terminal creator"}>{ownerLabel}</span>}
-    {focusedBy && <span className="terminal-card__role">{ru ? "Выбран" : "Selected"} · {focusedBy}</span>}
+      title={ru ? "Кто создал терминал" : "Terminal creator"}><span className="duo-terminal-owner__label">{ownerLabel}</span></span>}
+    {focusedBy && <span className="terminal-card__role duo-terminal-focus" title={focusedBy}>{focusedBy}</span>}
   </>;
+  return inSummary ? <div className="terminal-card__summary-badges">{badges}</div> : badges;
 }

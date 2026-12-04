@@ -69,6 +69,8 @@ const assets = createReleasingCache<string, PackAsset>({
   delayMs: 30_000
 });
 
+const SKIN_RETRY_DELAYS_MS = [900, 2200, 4500] as const;
+
 export function usePixelSkinPackAsset(id: PixelTerminalBorderSkinId | null, slot: PixelSkinSlot): PackAsset | null {
   const source = useSyncExternalStore(duoWorkspace.subscribe, skinSource);
   const key = id && `${id}/${slot}/${source}`;
@@ -76,12 +78,31 @@ export function usePixelSkinPackAsset(id: PixelTerminalBorderSkinId | null, slot
   useEffect(() => {
     if (!key) return;
     let active = true;
-    const acquired = assets.acquire(key);
-    void acquired.value.then(asset => {
-      if (active) setLoaded({ key, asset });
-    }).catch(() => { if (active) setLoaded(null); });
-    return () => { active = false; acquired.release(); };
-  }, [key]);
+    let attempt = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let currentRelease: (() => void) | undefined;
+    const loadAsset = (): void => {
+      const acquired = assets.acquire(key);
+      currentRelease = acquired.release;
+      void acquired.value.then(asset => {
+        if (active) setLoaded({ key, asset });
+      }).catch(() => {
+        if (!active) return;
+        setLoaded(null);
+        acquired.release();
+        currentRelease = undefined;
+        if (source !== "local" && attempt < SKIN_RETRY_DELAYS_MS.length) {
+          retryTimer = setTimeout(loadAsset, SKIN_RETRY_DELAYS_MS[attempt++]);
+        }
+      });
+    };
+    loadAsset();
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      currentRelease?.();
+    };
+  }, [key, source]);
   return loaded && loaded.key === key ? loaded.asset : null;
 }
 

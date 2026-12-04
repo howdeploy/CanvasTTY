@@ -4,7 +4,9 @@ import test from "node:test";
 import { transformSync } from "esbuild";
 import { constrainCanvasRegionBounds, snapCanvasRegionBounds } from "../src/renderer/src/features/workspace/canvasRegions.ts";
 import { canvasWorldRect } from "../src/renderer/src/features/workspace/canvasSelectionGesture.ts";
-import { snapMove } from "../src/renderer/src/features/workspace/snap.ts";
+import { FILE_CARD_MIN_SIZE, FILE_CARD_MAX_SIZE } from "../src/shared/contracts.ts";
+import { normalizeFileCards } from "../src/main/services/SettingsStore.ts";
+import { snapMove, snapResize } from "../src/renderer/src/features/workspace/snap.ts";
 
 // Execute the production handlers, including pointer-id, cancellation and snapping paths.
 async function terminalHandlers(isMacOS, zoom = 1) {
@@ -15,11 +17,12 @@ async function terminalHandlers(isMacOS, zoom = 1) {
   const initial = { position: { x: 100, y: 200 }, size: { width: 800, height: 500 } };
   const liveBounds = { current: initial };
   const commits = [];
-  const handlers = new Function("window", "dragState", "resizeState", "liveBounds", "session", "camera", "snapEnabled", "getSnapTargets", "snapMove", "setPosition", "setSize", "onBoundsChange",
+  const handlers = new Function("window", "dragState", "resizeState", "liveBounds", "session", "camera", "snapEnabled", "getSnapTargets", "snapMove", "setPosition", "setSize", "onBoundsChange", "remoteDragRef", "duoWorkspace", "duoDragStream", "flushDuoDrag", "stopDuoDragStream",
     code + ";return {startDrag, drag, endDrag, cancelDrag, startResize, endResize};")(
       { canvasTTY: { window: { isMacOS } } }, { current: null }, { current: null }, liveBounds,
       { id: "own-test", ...initial }, { get: () => ({ zoom }) }, false, () => [], snapMove,
-      () => {}, () => {}, (id, bounds) => commits.push({ id, bounds }));
+      () => {}, () => {}, (id, bounds) => commits.push({ id, bounds }),
+      { current: undefined }, { get: () => ({ connected: false, reply: null }) }, { current: { active: false } }, () => {}, () => {});
   return { ...handlers, liveBounds, commits, initial };
 }
 const event = (x, y, extra = {}) => ({
@@ -147,4 +150,75 @@ test("marquee includes a note reached only by the release event", async () => {
     assert.equal(rect.position.x + rect.size.width >= note.position.x, true);
     assert.equal(state.current, null);
   }
+});
+
+async function fileHandlers(zoom = 1, snapEnabled = false, position = { x: 10, y: 15 }) {
+  const source = await readFile(new URL("../src/renderer/src/features/files/FileBrowserCard.tsx", import.meta.url), "utf8");
+  const handlers = source.slice(source.indexOf("  const applyBounds ="), source.indexOf("  const effectiveError ="));
+  const constraints = source.slice(source.indexOf("function constrainFileBrowserResize("));
+  const code = transformSync(handlers + constraints, { loader: "ts" }).code;
+  const initial = { position, size: { width: 780, height: 520 } };
+  const liveBounds = { current: initial };
+  const commits = [];
+  const env = {
+    dragState: { current: null }, resizeState: { current: null }, liveBounds, zoom, snapEnabled,
+    snapMove, snapResize, FILE_CARD_MIN_SIZE, FILE_CARD_MAX_SIZE, getSnapTargets: () => [],
+    setPosition() {}, setSize() {}, onChangeBounds: bounds => commits.push(bounds)
+  };
+  const build = new Function(...Object.keys(env), code + ";return {startDrag,drag,endDrag,cancelDrag,startResize,resize,endResize,cancelResize};");
+  return { ...build(...Object.values(env)), initial, liveBounds, commits };
+}
+
+test("Files drag and resize use the release coordinates including the final unreported movement", async () => {
+  for (const zoom of [0.5, 1, 2]) {
+    const h = await fileHandlers(zoom);
+    h.startDrag(event(0, 0));
+    h.drag(event(10, 10));
+    h.endDrag(event(100, 50, { type: "pointerup", buttons: 0 }));
+    const position = { x: 10 + 100 / zoom, y: 15 + 50 / zoom };
+    assert.deepEqual(h.commits, [{ position, size: h.initial.size }]);
+    h.startResize(event(0, 0), "se");
+    h.endResize(event(140, 80, { type: "pointerup", buttons: 0 }));
+    assert.deepEqual(h.commits[1], { position, size: { width: 780 + 140 / zoom, height: 520 + 80 / zoom } });
+  }
+});
+
+test("cancelled Files gestures and capture loss restore their starting bounds", async () => {
+  for (const drag of [true, false]) {
+    for (const type of ["pointercancel", "lostpointercapture"]) {
+      const h = await fileHandlers();
+      if (drag) { h.startDrag(event(0, 0)); h.drag(event(40, 50)); }
+      else { h.startResize(event(0, 0), "se"); h.resize(event(40, 50)); }
+      assert.notDeepEqual(h.liveBounds.current, h.initial);
+      const cancel = type === "pointercancel" ? (drag ? h.endDrag : h.endResize) : (drag ? h.cancelDrag : h.cancelResize);
+      cancel(event(0, 0, { type, buttons: 0, pointerId: 2 }));
+      assert.notDeepEqual(h.liveBounds.current, h.initial);
+      cancel(event(0, 0, { type, buttons: 0 }));
+      assert.deepEqual(h.liveBounds.current, h.initial);
+      assert.deepEqual(h.commits, []);
+    }
+  }
+});
+
+test("Files minimum and maximum sizes survive settings normalization with or without snapping", async () => {
+  for (const snapped of [true, false]) {
+    for (const [delta, expected] of [[2000, { width: 1600, height: 1200 }], [-2000, { width: 480, height: 360 }]]) {
+      const h = await fileHandlers(1, snapped, { x: 0, y: 0 });
+      h.startResize(event(0, 0), "se");
+      h.endResize(event(delta, delta, { type: "pointerup", buttons: 0 }));
+      const bounds = h.commits[0];
+      assert.deepEqual(bounds.size, expected);
+      const card = { id: "files", root: { rootType: "folder" }, ...bounds };
+      assert.deepEqual(normalizeFileCards([card])[0].size, expected);
+    }
+  }
+});
+
+test("clicking a Files card or resize handle preserves its existing off-grid bounds", async () => {
+  const h = await fileHandlers(1, true);
+  h.startDrag(event(0, 0));
+  h.endDrag(event(0, 0, { type: "pointerup", buttons: 0 }));
+  h.startResize(event(0, 0), "se");
+  h.endResize(event(0, 0, { type: "pointerup", buttons: 0 }));
+  assert.deepEqual(h.commits, [h.initial, h.initial]);
 });

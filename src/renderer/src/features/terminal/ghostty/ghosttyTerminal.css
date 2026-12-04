@@ -1,0 +1,90 @@
+.ghostty-terminal {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  outline: none;
+  cursor: text;
+  user-select: none;
+  -webkit-user-select: none;
+  background: transparent;
+}
+
+/* Keep Ghostty's grid height stable when pinned input is shown: pinned input renders as a pure bottom overlay
+   so scrolling never shrinks the viewport or sends SIGWINCH to the PTY (matching standalone Ghostty). */
+
+.terminal-card__surface[data-suspended="true"] .ghostty-terminal__canvas {
+  display: none;
+}
+
+.ghostty-terminal--link-hover {
+  cursor: pointer;
+}
+
+.ghostty-terminal__canvas {
+  display: block;
+  position: relative;
+  z-index: 1;
+  background: transparent;
+  pointer-events: none;
+}
+
+.ghostty-terminal__ime {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 14px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  opacity: 0;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  pointer-events: none;
+  z-index: 0;
+  font-size: 14px;
+  line-height: 1.2;
+}
+
+.ghostty-terminal__scrollbar {
+  position: absolute;
+  top: 0;
+  right: 9px;
+  bottom: 0;
+  width: 12px;
+  z-index: 25;
+  opacity: 0;
+  transition: opacity 140ms ease;
+  cursor: pointer;
+}
+
+.terminal-card--fullscreen .ghostty-terminal__scrollbar {
+  right: 2px;
+}
+
+.terminal-card:hover .ghostty-terminal__scrollbar--visible,
+.ghostty-terminal:hover .ghostty-terminal__scrollbar--visible,
+.ghostty-terminal__scrollbar--visible:hover,
+.ghostty-terminal__scrollbar--dragging {
+  opacity: 1;
+}
+
+.ghostty-terminal__scrollbar-thumb {
+  position: absolute;
+  right: 2px;
+  width: 7px;
+  min-height: 24px;
+  border-radius: 4px;
+  background: rgba(247, 244, 236, 0.32);
+  transition: background-color 120ms ease;
+}
+
+.ghostty-terminal__scrollbar:hover .ghostty-terminal__scrollbar-thumb,
+.ghostty-terminal__scrollbar--dragging .ghostty-terminal__scrollbar-thumb {
+  background: rgba(247, 244, 236, 0.5);
+}

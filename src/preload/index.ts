@@ -10,6 +10,7 @@ import type {
   BrowserCanvasWheelEvent,
   BrowserCommand,
   BrowserStateEvent,
+  BrowserTabAction,
   BrowserViewportBounds,
   CanvasNavigationOverrideStateEvent,
   CanvasNavigationPointerBindingInput,
@@ -141,6 +142,8 @@ const api: CanvasTTYApi = {
   settings: {
     get: () => invoke(IPC.settingsGet),
     update: (patch: Partial<AppSettings>) => invoke(IPC.settingsUpdate, patch),
+    setProjectFavorite: (key, favorite) => invoke(IPC.settingsProjectFavorite, key, favorite),
+    projectEnvironmentKey: (environment) => invoke(IPC.settingsProjectEnvironment, environment),
     onChanged: (listener: (settings: AppSettings) => void) => subscribe(IPC.settingsChanged, listener)
   },
   authorThemes: {
@@ -323,6 +326,8 @@ const api: CanvasTTYApi = {
     newTab: (url?: string) => invoke(IPC.browserNewTab, url),
     selectTab: (id: string) => invoke(IPC.browserSelectTab, id),
     closeTab: (id: string) => invoke(IPC.browserCloseTab, id),
+    tabAction: (action) => invoke(IPC.browserTabAction, action),
+    onTabShortcut: (listener) => subscribe<BrowserTabAction>(IPC.browserTabShortcut, listener),
     navigate: (id: string, value: string) => invoke(IPC.browserNavigate, id, value),
     back: (id: string) => invoke(IPC.browserBack, id),
     forward: (id: string) => invoke(IPC.browserForward, id),

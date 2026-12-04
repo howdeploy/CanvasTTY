@@ -13,10 +13,24 @@ const DEFAULT_LIMIT_PROVIDERS = LIMIT_PROVIDERS;
 export type LimitsLoadState = "loading" | "ready" | "error";
 export type HomeLimitReason = LimitUnavailableReason | "percentage-unavailable" | "reset-unavailable" | "refresh-error";
 
+export interface HomeLimitBucketWindow {
+  id: string;
+  windowMinutes: number | null;
+  usedPercent: number;
+  resetsAt: number | null;
+}
+
+export interface HomeLimitBucket {
+  id: string;
+  label: string;
+  window: HomeLimitBucketWindow;
+}
+
 export interface HomeLimitRow {
   provider: LimitProviderId;
   state: "loading" | "available" | "stale" | "unavailable" | "error";
   window: HomeLimitWindow | null;
+  buckets?: HomeLimitBucket[];
   reason: HomeLimitReason | null;
 }
 
@@ -101,9 +115,9 @@ function selectProviderLimit(
   if (!providerSnapshot) {
     return {
       provider,
-      state: "error",
+      state: loadState === "loading" ? "loading" : "error",
       window: null,
-      reason: "refresh-error"
+      reason: loadState === "loading" ? null : "refresh-error"
     };
   }
 
@@ -117,8 +131,9 @@ function selectProviderLimit(
   }
 
   const window = selectPreferredWindow(providerSnapshot.windows, currentTime);
+  const buckets = selectProviderBuckets(providerSnapshot.windows, currentTime);
   const refreshFailed = loadState === "error";
-  if (!window) {
+  if (!window && buckets.length === 0) {
     const hasDefaultUsage = providerSnapshot.windows.some((candidate) => (
       candidate.isDefaultBucket
       && candidate.usedPercent !== null
@@ -142,12 +157,66 @@ function selectProviderLimit(
     provider,
     state: providerSnapshot.state === "stale" || refreshFailed ? "stale" : "available",
     window,
+    ...(buckets.length > 1 ? { buckets } : {}),
     reason: providerSnapshot.state === "stale"
       ? providerSnapshot.reason
       : refreshFailed
         ? "refresh-error"
         : null
   };
+}
+
+function formatBucketLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^gemini\s+models?$/i.test(trimmed)) return "Gemini";
+  if (/^claude\s+and\s+gpt\s+models?$/i.test(trimmed)) return "Claude / GPT";
+  return trimmed.replace(/\s+models?$/i, "").trim() || trimmed;
+}
+
+function selectProviderBuckets(windows: readonly LimitWindow[], currentTime: number): HomeLimitBucket[] {
+  const grouped = new Map<string, { label: string; windows: LimitWindow[] }>();
+  for (const candidate of windows) {
+    if (!candidate.bucketLabel) continue;
+    let group = grouped.get(candidate.bucketId);
+    if (!group) {
+      group = { label: candidate.bucketLabel, windows: [] };
+      grouped.set(candidate.bucketId, group);
+    }
+    group.windows.push(candidate);
+  }
+  if (grouped.size <= 1) return [];
+
+  const result: HomeLimitBucket[] = [];
+  for (const [id, group] of grouped) {
+    const usable = group.windows.filter((candidate) => (
+      candidate.usedPercent !== null && Number.isFinite(candidate.usedPercent)
+    ));
+    if (usable.length === 0) continue;
+    usable.sort((left, right) => {
+      const leftMinutes = left.windowMinutes ?? -1;
+      const rightMinutes = right.windowMinutes ?? -1;
+      if (leftMinutes !== rightMinutes) return rightMinutes - leftMinutes;
+      const leftHasReset = left.resetsAt !== null && Number.isFinite(left.resetsAt) && left.resetsAt > currentTime ? 0 : 1;
+      const rightHasReset = right.resetsAt !== null && Number.isFinite(right.resetsAt) && right.resetsAt > currentTime ? 0 : 1;
+      if (leftHasReset !== rightHasReset) return leftHasReset - rightHasReset;
+      return left.id.localeCompare(right.id);
+    });
+    const best = usable[0]!;
+    const resetsAt = best.resetsAt !== null && Number.isFinite(best.resetsAt) && best.resetsAt > currentTime - 3_600_000
+      ? best.resetsAt
+      : null;
+    result.push({
+      id,
+      label: formatBucketLabel(group.label),
+      window: {
+        id: best.id,
+        windowMinutes: best.windowMinutes,
+        usedPercent: Math.max(0, Math.min(100, best.usedPercent!)),
+        resetsAt
+      }
+    });
+  }
+  return result;
 }
 
 function selectPreferredWindow(windows: readonly LimitWindow[], currentTime: number): HomeLimitWindow | null {

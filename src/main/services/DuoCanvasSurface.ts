@@ -130,7 +130,7 @@ export class DuoCanvasSurface implements DuoSurfacePort {
       if (document.querySelector('.duo-panel')) return true;
       const target = ${JSON.stringify(target ?? null)};
       if (!target) return false;
-      const localHud = '.duo-launch,.duo-workspace-hud,.duo-shared-comments,.titlebar,[data-browser-hud-slot="titlebar"]';
+      const localHud = '.duo-launch,.duo-info-banner,.duo-shared-comments,.titlebar,[data-browser-hud-slot="titlebar"]';
       if (target === 'keys') return Boolean(document.activeElement?.closest(localHud));
       const bounds = document.querySelector('.app__content')?.getBoundingClientRect();
       if (!bounds || target.x < bounds.left || target.x >= bounds.right || target.y < bounds.top || target.y >= bounds.bottom) return true;

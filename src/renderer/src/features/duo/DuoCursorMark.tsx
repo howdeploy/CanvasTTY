@@ -32,6 +32,12 @@ export function DuoCursorMark({ design, author, nickname, locale }: {
   const label = author === "host" ? (locale === "ru" ? "Хост" : "Host") : (locale === "ru" ? "Гость" : "Guest");
   return <span className="duo-cursor-mark" data-design={id} aria-hidden="true">
     <span className="duo-cursor-mark__arrow" />
+    <svg className="duo-cursor-mark__glyph duo-cursor-mark__glyph--resize" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M1.5 12 8 6.5V10h8V6.5l6.5 5.5-6.5 5.5V14H8v3.5L1.5 12Z" />
+    </svg>
+    <svg className="duo-cursor-mark__glyph duo-cursor-mark__glyph--text" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M9 4h6M9 20h6M12 4v16" />
+    </svg>
     <span className="duo-cursor-mark__mascot"><span className="duo-cursor-mark__eyes" /></span>
     {author && <span className="duo-cursor-mark__label" dir="auto">{normalizeDuoCursorNickname(nickname) ?? label}</span>}
   </span>;

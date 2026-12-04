@@ -135,8 +135,7 @@ export class BrowserTabLifecycle {
     entry.visible = visible;
     if (visible) {
       entry.hiddenSince = null;
-      this.touch(entry);
-      if (entry.state !== "active") void this.ensureLive(tabId).catch(this.onError);
+      void this.ensureLive(tabId).catch(this.onError);
       return;
     }
     entry.hiddenSince = this.now();

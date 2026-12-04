@@ -23,14 +23,14 @@ async function persistenceStartup() {
     let resolve, reject;
     const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
     loads[name] = { resolve, reject };
-    return { [method]: () => { started.push(name); return promise; } };
+    return { [method]: () => { started.push(name); return promise; }, get: () => ({}) };
   };
   const context = {
     session: { defaultSession: {
       setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {}
     } },
     providerClis: null,
-    buildProviderCliRegistry: () => ({}),
+    buildProviderCliRegistry: () => ({ setOverrides() {} }),
     providerCliAvailability: () => ({}),
     resolveHermesHomeDirectory: () => "/fixture/hermes",
     resolveKimiHomeDirectory: () => "/fixture/kimi",

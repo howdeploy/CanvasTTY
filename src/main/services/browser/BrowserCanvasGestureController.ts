@@ -22,11 +22,13 @@ import {
   type BrowserCanvasRectangle
 } from "./BrowserCanvasFreeze.ts";
 import { sampleSnapshot, SnapshotCadence, type SnapshotRegion } from "./BrowserSnapshotMotion.ts";
+import type { NativeWheelEvent } from "./BrowserHistoryGestureMonitor.ts";
 import type { BrowserCanvasSinkViewportController } from "./BrowserCanvasSinkViewport.ts";
 import {
   BrowserPageWheelSequence,
   browserPageWheelClientPoint,
   browserWheelOwner,
+  clampDelta,
   toCanvasPageWheelInput,
   type BrowserWheelDecision
 } from "./BrowserCanvasWheel.ts";
@@ -62,6 +64,7 @@ export interface BrowserCanvasGestureHost {
   getOverrideState(): { wheelActive: boolean; navigationActive: boolean };
   getCursorScreenPoint(): Point;
   requestSurfaceSync(): void;
+  canRelayNativeWheel?(): boolean;
   beforeSequenceEnd(): void;
   shouldDeferIdleEnd(): boolean;
   sendWheel(payload: BrowserCanvasWheelEvent): void;
@@ -100,6 +103,9 @@ export class BrowserCanvasGestureController {
   private freezeActive = false;
   private freezeTabId: string | null = null;
   private freezeEventGeneration = 0;
+  // Keep the source page stable while the canvas scales its preview. Resizing a
+  // hidden Chromium view can leave its compositor at the previous dimensions.
+  private relay: { tabId: string; source: BrowserViewportBounds; awaitingFrame: boolean } | null = null;
   private nativeSink: BrowserCanvasNativeWheelSink | null = null;
 
   constructor(
@@ -110,6 +116,10 @@ export class BrowserCanvasGestureController {
     this.captureMode = options.captureMode;
     this.snapshotFps = options.snapshotFps ?? 30;
     this.now = options.now ?? Date.now;
+  }
+
+  get pinnedSource(): BrowserViewportBounds | undefined {
+    return this.relay?.source;
   }
 
   get activeNativeSink(): BrowserCanvasNativeWheelSink | null {
@@ -184,6 +194,33 @@ export class BrowserCanvasGestureController {
     });
   }
 
+  // AppKit keeps momentum addressed to the original page after it is hidden.
+  // Consume only the continuation of a sequence already assigned to the canvas.
+  relayNativeWheel(event: NativeWheelEvent): boolean {
+    if (!this.relay) return false;
+    // A new physical scroll must go through ownership arbitration again. Momentum
+    // has its own phase and continues the existing gesture.
+    if (!event.magnify && (event.phase & (1 | 16))) {
+      this.endSequence();
+      return false;
+    }
+    if (this.ownerSequence.expired(this.now())
+      || this.host.isDisposed() || !this.host.isVisible() || this.host.getViewport().surface === "hidden"
+      || this.host.getActiveTab()?.id !== this.relay.tabId) return false;
+    const { x, y, deltaX, deltaY } = event;
+    if (![x, y, deltaX, deltaY].every(Number.isFinite) || (!deltaX && !deltaY)) return false;
+    const { tabId, source } = this.relay;
+    const scale = event.magnify ? 1 : source.canvasScale ?? 1;
+    this.beginOwnerSequence({ x, y });
+    this.host.sendWheel({
+      tabId, clientX: x, clientY: y,
+      deltaX: clampDelta(deltaX / scale),
+      deltaY: clampDelta(deltaY / scale),
+      ctrlKey: event.ctrlKey, metaKey: event.metaKey
+    });
+    return true;
+  }
+
   resetPageWheelOwnership(): void { this.pageSequence.reset(); }
 
   consumeHistorySwipe(sender: WebContents, input: unknown, nativeGesture = false): "back" | "forward" | null {
@@ -240,7 +277,9 @@ export class BrowserCanvasGestureController {
     const transition = this.ownerSequence.begin(point, this.now());
     this.scheduleEnd();
     if (transition.started) {
-      const proposedSink = preserveNativeTarget
+      this.relay = preserveNativeTarget && this.host.canRelayNativeWheel?.()
+        ? { tabId: tab.id, source: viewport, awaitingFrame: false } : null;
+      const proposedSink = preserveNativeTarget && !this.relay
         ? createBrowserCanvasNativeWheelSink(tab.id, viewport, point)
         : null;
       const sinkTab = proposedSink ? this.host.getTab(proposedSink.tabId) : undefined;
@@ -248,6 +287,9 @@ export class BrowserCanvasGestureController {
         ? proposedSink
         : null;
       this.refreshFrame();
+      // Keep the native page on screen until the first capture settles. Otherwise
+      // activating the preview cancels that capture and briefly shows an empty card.
+      if (this.relay) this.relay.awaitingFrame = Boolean(this.capturePromise);
     }
     this.host.requestSurfaceSync();
   }
@@ -264,12 +306,21 @@ export class BrowserCanvasGestureController {
     this.ownerSequence.end();
     this.pageSequence.reset();
     this.nativeSink = null;
+    const previousSource = this.relay?.source;
+    if (previousSource && !sameBrowserCanvasFrameViewport(previousSource, this.host.getViewport())) {
+      this.frameStore.cancelCapture();
+      this.resetSnapshotCadence();
+      this.captureAfterSequence = true;
+    }
+    this.relay = null;
     if (sync && !this.host.isDisposed()) this.host.requestSurfaceSync();
     if (nativeSinkTabId) this.host.getTab(nativeSinkTabId)?.canvasSinkViewport.restore();
     if (wasFrozen && frozenTabId && this.freezeTabId === frozenTabId) {
       this.freezeActive = false;
       this.freezeTabId = null;
-      this.sendFreezeFrame(frozenTabId);
+      // If a panel still covers the page, keep the last gesture frame on screen
+      // until the resized compositor supplies its replacement.
+      this.sendFreezeFrame(frozenTabId, this.snapshotRegion ? previousSource : undefined);
     }
     if (this.captureAfterSequence) {
       this.captureAfterSequence = false;
@@ -406,7 +457,7 @@ export class BrowserCanvasGestureController {
       this.inputFocused = false;
       this.endSequence(false);
     }
-    if (!sameBrowserCanvasFrameViewport(previous, next)) {
+    if (!this.relay && !sameBrowserCanvasFrameViewport(previous, next)) {
       this.invalidateCapture();
     } else if (previous.cardOcclusion !== next.cardOcclusion) {
       this.sendFreezeFrame();
@@ -419,6 +470,7 @@ export class BrowserCanvasGestureController {
     ownerSize: Size
   ): BrowserCanvasSurfaceDecision {
     if (!this.ownerSequence.shouldFreeze(visibleRectangle)) return { kind: "normal" };
+    if (this.relay?.awaitingFrame) return { kind: "normal" };
     this.activateFreezeFrame(tabId);
     const layout = this.nativeSink?.tabId === tabId
       ? browserCanvasNativeWheelSinkLayout(this.nativeSink, ownerSize)
@@ -445,7 +497,7 @@ export class BrowserCanvasGestureController {
     const tab = this.host.getActiveTab();
     const viewport = this.host.getViewport();
     const hasStaticFrame = this.snapshotRegion && tab
-      && this.frameStore.frameFor(frameIdentity(tab, viewport));
+      && this.frameStore.frameFor(frameIdentity(tab, this.relay?.source ?? viewport));
     if (!hasStaticFrame) this.captureSnapshot(false);
   }
 
@@ -466,7 +518,7 @@ export class BrowserCanvasGestureController {
       return;
     }
     const bounds = tab.view.getBounds();
-    const identity = frameIdentity(tab, viewport);
+    const identity = frameIdentity(tab, this.relay?.source ?? viewport);
     if (bounds.width !== identity.width || bounds.height !== identity.height
       || Math.abs(contents.getZoomFactor() - identity.canvasScale) > 0.001) return;
     const watch = this.snapshotWatch;
@@ -482,7 +534,7 @@ export class BrowserCanvasGestureController {
         const next = this.host.getViewport();
         if (this.host.isDisposed() || !this.host.isVisible() || this.host.getActiveTab() !== tab
           || (next.surface !== "native" && next.surface !== "snapshot") || tab.loading || (cadence && cadence !== this.snapshotCadence)) return;
-        const current = frameIdentity(tab, next);
+        const current = frameIdentity(tab, this.relay?.source ?? next);
         if (!this.frameStore.isCapturing(current) || contents.isDestroyed() || image.isEmpty()) return;
         if (cadence && this.snapshotRegion) {
           const sample = sampleSnapshot(image, this.snapshotRegion);
@@ -492,8 +544,8 @@ export class BrowserCanvasGestureController {
         // canvas zoom, and BrowserViewport converts the owner zoom to screen DIPs.
         const scale = this.snapshotRegion?.displayScale;
         const dataUrl = encodeBrowserCanvasFreezeFrame(image, scale ? {
-          width: Math.ceil(current.width * scale),
-          height: Math.ceil(current.height * scale)
+          width: Math.ceil(next.width * scale),
+          height: Math.ceil(next.height * scale)
         } : undefined);
         const previous = this.frameStore.frameFor(current);
         if (!dataUrl || !this.frameStore.commitCapture(token, current, dataUrl)) return;
@@ -515,6 +567,10 @@ export class BrowserCanvasGestureController {
     this.capturePromise = capture;
     void capture.finally(() => {
       if (this.capturePromise === capture) this.capturePromise = null;
+      if (this.relay?.awaitingFrame) {
+        this.relay.awaitingFrame = false;
+        if (!this.host.isDisposed()) this.host.requestSurfaceSync();
+      }
       if (this.captureQueued) {
         this.captureQueued = false;
         this.refreshFrame();
@@ -551,13 +607,15 @@ export class BrowserCanvasGestureController {
     this.sendFreezeFrame(tabId);
   }
 
-  private sendFreezeFrame(tabId?: string): void {
+  private sendFreezeFrame(tabId?: string, previousSource?: BrowserViewportBounds): void {
     const tab = this.host.getActiveTab();
     if (!tab || (tabId && tab.id !== tabId)) return;
     const viewport = this.host.getViewport();
-    const identity = frameIdentity(tab, viewport);
+    const pinned = this.relay?.source ?? previousSource;
+    const identity = frameIdentity(tab, pinned ?? viewport);
     this.host.sendFreezeFrame({
       ...identity,
+      ...(pinned ? { pinnedSource: true } : {}),
       generation: ++this.freezeEventGeneration,
       active: (this.freezeActive && this.freezeTabId === tab.id) || viewport.cardOcclusion === "partial",
       dataUrl: this.frameStore.frameFor(identity)

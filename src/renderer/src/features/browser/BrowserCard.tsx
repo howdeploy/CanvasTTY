@@ -214,8 +214,9 @@ export function BrowserCard({
 
   useLayoutEffect(() => window.canvasTTY.browser.onCanvasFreezeFrame((event) => {
     const tab = activeFrameTab.current;
-    if (!tab || event.tabId !== tab.id || event.documentRevision !== tab.documentRevision
-      || event.frameViewportGeneration !== lastFrameViewport.current.generation) return;
+    if (!tab || event.tabId !== tab.id || event.documentRevision !== tab.documentRevision) return;
+    // Presentation checks viewport identity. Always process a newer release even
+    // if the camera moved again while the event was in flight.
     setFreezeFrame((current) => current && event.generation <= current.generation ? current : event);
   }), []);
 

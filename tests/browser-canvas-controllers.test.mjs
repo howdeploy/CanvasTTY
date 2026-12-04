@@ -21,7 +21,7 @@ function wheelInput(overrides = {}) {
   };
 }
 
-function gestureHarness() {
+function gestureHarness(nativeRelay = false) {
   let now = 1_000;
   let focused = false;
   let captureMode = "off";
@@ -70,6 +70,7 @@ function gestureHarness() {
     getOverrideState: () => overrides,
     getCursorScreenPoint: () => ({ x: 140, y: 180 }),
     requestSurfaceSync: () => trace.push("surface:sync"),
+    canRelayNativeWheel: () => nativeRelay,
     beforeSequenceEnd: () => trace.push("pointer:cancel"),
     shouldDeferIdleEnd: () => false,
     sendWheel: (payload) => trace.push(["wheel", payload]),
@@ -132,6 +133,36 @@ test("BrowserCanvasGestureController latches focus-aware page ownership until re
   harness.controller.endSequence(false);
 });
 
+test("native continuation keeps the page source, relays momentum once and releases on a new gesture", async () => {
+  const h = gestureHarness(true);
+  const c = h.controller;
+  const event = { x: 140, y: 160, deltaX: 3, deltaY: -6, ctrlKey: false, metaKey: true, phase: 0, momentumPhase: 4 };
+  h.setViewport({ canvasScale: 0.75 });
+  h.setFocused(true);
+  assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "page");
+  assert.equal(c.relayNativeWheel(event), false);
+  c.endSequence(false);
+  h.setFocused(false);
+  assert.equal(c.decidePageWheel(h.contents, wheelInput()).owner, "canvas");
+  const decision = () => c.surfaceDecision("tab-1", { x: 100, y: 100, width: 800, height: 600 }, { width: 1200, height: 900 });
+  assert.equal(decision().kind, "normal");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(decision().kind, "frozen");
+  assert.equal(c.activeNativeSink, null);
+  assert.equal(c.pinnedSource.width, 800);
+  h.setViewport({ canvasScale: 1.25, width: 1000 });
+  assert.equal(c.relayNativeWheel(event), true);
+  assert.deepEqual(h.trace.filter(entry => entry[0] === "wheel"), [["wheel", {
+    tabId: "tab-1", clientX: 140, clientY: 160, deltaX: 4, deltaY: -8, ctrlKey: false, metaKey: true
+  }]]);
+  assert.equal(c.relayNativeWheel({ ...event, magnify: true, ctrlKey: true }), true);
+  assert.equal(h.trace.at(-1)[1].deltaY, -6);
+  assert.equal(c.relayNativeWheel({ ...event, phase: 1, momentumPhase: 0 }), false);
+  assert.equal(c.pinnedSource, undefined);
+  assert.equal(c.relayNativeWheel(event), false);
+  c.endSequence(false);
+});
+
 test("BrowserCanvasGestureController owns freeze, sink, relay, and restoration order", () => {
   const harness = gestureHarness();
   harness.setFocused(false);
@@ -178,7 +209,7 @@ test("BrowserCanvasGestureController preserves a canvas sequence across placehol
   harness.controller.endSequence(false);
 });
 
-function pointerHarness() {
+function pointerHarness(pinnedSource) {
   const cursors = [];
   const ownerEvents = [];
   const browserEvents = [];
@@ -208,6 +239,7 @@ function pointerHarness() {
     getTab: (tabId) => tabId === tab.id ? tab : undefined,
     getTabs: () => [tab],
     getNativeWheelSink: () => nativeSink,
+    getPinnedSource: () => pinnedSource,
     getFrozenTabId: () => frozenTabId,
     isFreezeActive: () => freezeActive,
     isNavigationOverrideActive: () => navigationOverrideActive,
@@ -280,6 +312,17 @@ test("BrowserCanvasPointerRouter latches full-override drag and cursor across su
   }, harness.owner), true);
   assert.equal(harness.navigationEvents.at(-1).type, "up");
   assert.equal(harness.cursors.at(-1), null);
+});
+
+test("clicks on a zoomed gesture preview use the original page coordinates", () => {
+  const h = pointerHarness({ width: 300, height: 200 });
+  h.setFreeze(true);
+  for (const type of ["mouseDown", "mouseUp"]) {
+    h.router.handleOwnerMouse(nativeEvent().event, {
+      type, button: "left", x: 440, y: 310, clickCount: 1, modifiers: []
+    }, h.owner);
+  }
+  assert.deepEqual(h.browserEvents.map(({ x, y }) => [x, y]), [[120, 80], [120, 80]]);
 });
 
 test("BrowserCanvasPointerRouter forwards ordinary frozen clicks without stealing full override", () => {

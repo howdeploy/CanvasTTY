@@ -47,3 +47,13 @@ test("wheel freeze and other hidden surfaces still use the matching cached frame
     kind: "snapshot", dataUrl
   });
 });
+
+test("a pinned gesture frame follows zoom only within the same loaded document", () => {
+  const zoomed = { ...state, viewportGeneration: 8, frame: { ...frame, pinnedSource: true } };
+  assert.deepEqual(browserCardPresentation(zoomed), { kind: "snapshot", dataUrl });
+  for (const tab of [{ ...state.tab, loading: true }, { ...state.tab, documentRevision: 6 }, { ...state.tab, id: "other" }]) {
+    assert.equal(browserCardPresentation({ ...zoomed, surface: "snapshot", tab }).dataUrl, null);
+  }
+  assert.equal(browserCardPresentation({ ...zoomed, cardOcclusion: "full" }).dataUrl, null);
+  assert.equal(browserCardPresentation({ ...zoomed, frame: { ...frame, active: false } }).kind, "live");
+});

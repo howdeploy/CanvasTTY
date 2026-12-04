@@ -219,7 +219,7 @@ export class BrowserService {
   private visible = false;
   private disposed = false;
   private readonly historyGesture = new BrowserHistoryGesture();
-  private stopHistoryGestureMonitor: (() => void) | null = null;
+  private gestureMonitor: ReturnType<typeof observeBrowserHistoryGestures> = null;
   private restoreTabsEnabled: boolean;
   private clipOwnerId: number | null = null;
   private clipTabId: string | null = null;
@@ -287,6 +287,7 @@ export class BrowserService {
       }),
       getCursorScreenPoint: () => screen.getCursorScreenPoint(),
       requestSurfaceSync: () => this.syncViews(),
+      canRelayNativeWheel: () => this.gestureMonitor?.canRelay === true,
       beforeSequenceEnd: () => this.canvasPointers.cancelSequenceRelays(),
       shouldDeferIdleEnd: () => this.canvasPointers.hasFreezePointerRelay,
       sendWheel: (payload) => {
@@ -309,6 +310,7 @@ export class BrowserService {
       getTab: (tabId) => this.tabs.get(tabId),
       getTabs: () => this.tabs.values(),
       getNativeWheelSink: () => this.canvasGestures.activeNativeSink,
+      getPinnedSource: () => this.canvasGestures.pinnedSource,
       getFrozenTabId: () => this.canvasGestures.frozenTabId,
       isFreezeActive: () => this.canvasGestures.isFreezeActive,
       isNavigationOverrideActive: () => this.canvasNavigationInput?.active ?? false,
@@ -568,8 +570,8 @@ export class BrowserService {
     if (this.disposed) return;
     await this.readyPromise.catch(() => undefined);
     this.disposed = true;
-    this.stopHistoryGestureMonitor?.();
-    this.stopHistoryGestureMonitor = null;
+    this.gestureMonitor?.stop();
+    this.gestureMonitor = null;
     this.historyGesture.clear();
     this.lifecycle.dispose();
     const draining = this.core.shutdown();
@@ -1552,13 +1554,15 @@ export class BrowserService {
     if (preview) this.native.setVisible(this.clipView, false);
     this.mountClipTab(owner, active);
     this.native.setBounds(this.clipView, { x: left, y: top, width: right - left, height: bottom - top });
-    this.applyPageScale(active);
-    this.native.setBounds(active.view, {
-      x: this.viewport.x - left,
-      y: this.viewport.y - top,
-      width: this.viewport.width,
-      height: this.viewport.height
-    });
+    if (!this.canvasGestures.pinnedSource) {
+      this.applyPageScale(active);
+      this.native.setBounds(active.view, {
+        x: this.viewport.x - left,
+        y: this.viewport.y - top,
+        width: this.viewport.width,
+        height: this.viewport.height
+      });
+    }
     this.native.setBorderRadius(active.view, pageCornerRadius(this.viewport.canvasScale));
     if (preview) {
       const region = this.visibleSnapshotRegion(owner, visibleRectangle);
@@ -1814,8 +1818,11 @@ export class BrowserService {
   private observeOwner(owner: BrowserWindow): void {
     if (this.observedOwners.has(owner)) return;
     this.observedOwners.add(owner);
-    this.stopHistoryGestureMonitor?.();
-    this.stopHistoryGestureMonitor = observeBrowserHistoryGestures(owner, (input) => this.handleNativeHistoryGesture(input));
+    this.gestureMonitor?.stop();
+    this.gestureMonitor = observeBrowserHistoryGestures(owner, (input) => {
+      if (!input.magnify) this.handleNativeHistoryGesture(input);
+      return this.canvasGestures.relayNativeWheel(input);
+    });
     const sync = () => this.syncViews();
     owner.on("move", sync);
     owner.on("resize", sync);
@@ -1844,8 +1851,8 @@ export class BrowserService {
       this.canvasPointers.handleOwnerMouse(event, mouse, owner);
     });
     owner.once("closed", () => {
-      this.stopHistoryGestureMonitor?.();
-      this.stopHistoryGestureMonitor = null;
+      this.gestureMonitor?.stop();
+      this.gestureMonitor = null;
       this.historyGesture.clear();
       this.canvasGestures.endSequence(false);
       this.destroyPresenceWindow();

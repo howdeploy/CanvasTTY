@@ -185,7 +185,7 @@ export function browserPageWheelClientPoint(
   };
 }
 
-function clampDelta(delta: number): number {
+export function clampDelta(delta: number): number {
   return Math.max(-MAX_WHEEL_DELTA, Math.min(MAX_WHEEL_DELTA, delta));
 }
 

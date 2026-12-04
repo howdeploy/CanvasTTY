@@ -25,7 +25,7 @@ export function browserCardPresentation(input: BrowserCardPresentationInput): Br
     return { kind: "live", dataUrl: null };
   }
   if (tab && !tab.loading && tabFrame?.dataUrl && tabFrame.documentRevision === tab.documentRevision
-    && tabFrame.frameViewportGeneration === viewportGeneration) {
+    && (tabFrame.pinnedSource || tabFrame.frameViewportGeneration === viewportGeneration)) {
     return { kind: "snapshot", dataUrl: tabFrame.dataUrl };
   }
   return { kind: "placeholder", dataUrl: null };

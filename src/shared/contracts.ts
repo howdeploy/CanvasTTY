@@ -1674,6 +1674,7 @@ export interface BrowserCanvasFreezeFrameIdentity extends Size {
 }
 
 export interface BrowserCanvasFreezeFrameEvent extends BrowserCanvasFreezeFrameIdentity {
+  pinnedSource?: boolean;
   generation: number;
   active: boolean;
   dataUrl: string | null;

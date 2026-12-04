@@ -112,19 +112,33 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
   })()`);
   try {
     const pointer = { clientX: originalGeometry.x + 40, clientY: originalGeometry.y + 40 };
-    const hold = setInterval(() => service.beginRendererWheelSequence(pointer), 60);
-    try {
-      service.beginRendererWheelSequence(pointer);
-      await until("canvas gesture shows a snapshot", snapshotSource);
-      assert.equal(surface()?.clip.getVisible(), false);
-      await paintPage(COLORS[0]);
-      await expectColor(COLORS[0]);
-      await paintPage(BASE);
-      await expectColor(BASE);
-    } finally {
-      clearInterval(hold);
+    const origins = process.platform === "darwin" ? ["canvas", "page"] : ["canvas"];
+    for (const origin of origins) {
+      if (origin === "page") {
+        const bounds = owner.getContentBounds();
+        const decision = service.decidePageWheel(page, {
+          screenX: bounds.x + pointer.clientX, screenY: bounds.y + pointer.clientY,
+          viewportWidth: originalGeometry.width, viewportHeight: originalGeometry.height,
+          deltaX: 0, deltaY: 5, deltaMode: 0, ctrlKey: true, metaKey: false
+        });
+        assert.equal(decision.owner, "canvas");
+      }
+      const hold = setInterval(() => service.beginRendererWheelSequence(pointer), 60);
+      try {
+        service.beginRendererWheelSequence(pointer);
+        await until(origin + " gesture shows a snapshot", snapshotSource);
+        assert.equal(surface()?.clip.getVisible(), false, "the native page must not paint over the preview");
+        await paintPage(COLORS[0]);
+        await expectColor(COLORS[0]);
+        const width = await render<number>("document.querySelector('.browser-card__freeze-frame').naturalWidth");
+        assert.ok(width >= originalGeometry.width, "gesture preview needs the full page, not the wheel receiver");
+        await paintPage(BASE);
+        await expectColor(BASE);
+      } finally {
+        clearInterval(hold);
+      }
+      await until("the native page returns after the gesture", () => surface()?.clip.getVisible());
     }
-    await until("the native page returns after the gesture", () => surface()?.clip.getVisible());
 
     await click(".browser-card__downloads");
     await until("downloads panel shows a snapshot", snapshotSource);

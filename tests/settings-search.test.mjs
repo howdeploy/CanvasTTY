@@ -13,8 +13,8 @@ test("settings search finds limit controls in either language and ignores whites
 test("empty and unmatched searches produce no results; destinations are unique", () => {
   assert.deepEqual(searchSettings(" \n ", "en"), []);
   assert.deepEqual(searchSettings("no-such-setting-92745", "ru"), []);
-  assert.equal(new Set(SETTINGS_SEARCH_ENTRIES.map((entry) => entry.section + entry.label)).size, SETTINGS_SEARCH_ENTRIES.length);
-  for (const section of ["general", "keyboardShortcuts", "appearance", "agents", "controls", "externalIntegrations", "canvasLink", "browser", "plugins", "mascots", "updates", "about"]) {
+  assert.equal(new Set(SETTINGS_SEARCH_ENTRIES.map((entry) => `${entry.section}:${entry.subtab ?? ""}:${entry.label ?? entry.rawLabel?.en}`)).size, SETTINGS_SEARCH_ENTRIES.length);
+  for (const section of ["general", "appearance", "controls", "keyboardShortcuts", "agents", "browser", "devices", "plugins", "mascots", "about"]) {
     assert.ok(SETTINGS_SEARCH_ENTRIES.some((entry) => entry.section === section));
   }
 });

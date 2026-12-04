@@ -449,10 +449,12 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     kimiAcpEnabled: false,
     baseProtectionEnabled: false,
     uiScale: DEFAULT_UI_SCALE,
+    uiFont: "",
+    monoFont: "",
     canvasColor: "sage",
     canvasBackground: "none",
     canvasBackgroundPaused: false,
-    canvasBackgroundFit: "contain",
+    canvasBackgroundFit: "cover",
     pattern: "dots",
     terminalBorderSkin: "classic",
     terminalBackground: "none",
@@ -718,6 +720,12 @@ export function normalizeSettings(
       ? source.baseProtectionEnabled
       : fallback.baseProtectionEnabled ?? false,
     uiScale: normalizeUiScale(source.uiScale, fallback.uiScale ?? DEFAULT_UI_SCALE),
+    uiFont: typeof source.uiFont === "string"
+      ? source.uiFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
+      : fallback.uiFont ?? "",
+    monoFont: typeof source.monoFont === "string"
+      ? source.monoFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
+      : fallback.monoFont ?? "",
     canvasColor,
     canvasBackground,
     homeAvatarWallpaper: isWallpaperId(source.homeAvatarWallpaper) ? source.homeAvatarWallpaper : null,
@@ -729,7 +737,7 @@ export function normalizeSettings(
     appearanceFont: source.appearanceFont === "mono" || source.appearanceFont === "serif" ? source.appearanceFont : "default",
     homeClockFont: ["mono", "sans", "serif", "pixel"].includes(source.homeClockFont as string) ? source.homeClockFont as AppSettings["homeClockFont"] : "mono",
     canvasBackgroundPaused: typeof source.canvasBackgroundPaused === "boolean" ? source.canvasBackgroundPaused : fallback.canvasBackgroundPaused ?? false,
-    canvasBackgroundFit: source.canvasBackgroundFit === "cover" || source.canvasBackgroundFit === "contain" ? source.canvasBackgroundFit : fallback.canvasBackgroundFit ?? "contain",
+    canvasBackgroundFit: source.canvasBackgroundFit === "cover" || source.canvasBackgroundFit === "contain" ? source.canvasBackgroundFit : fallback.canvasBackgroundFit ?? "cover",
     pattern: PATTERNS.has(source.pattern as CanvasPatternId)
       ? source.pattern as CanvasPatternId
       : fallback.pattern,

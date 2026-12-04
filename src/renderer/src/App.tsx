@@ -127,6 +127,7 @@ interface HomeEditDraft {
 // Settings and the modal dialogs are not needed for the first paint of the canvas, so their code
 // (and everything they alone pull in, like the plugin browser and shortcut editors) is split into
 // separate chunks instead of shipping in the app's single startup bundle.
+const HostFolderDialog = lazy(() => import("./features/duo/HostFolderDialog").then(m => ({ default: m.HostFolderDialog })));
 const AgentLaunchDialog = lazy(() =>
   import("./features/launcher/AgentLaunchDialog").then((module) => ({ default: module.AgentLaunchDialog })));
 const TerminalLinkDialog = lazy(() =>
@@ -158,10 +159,12 @@ const FALLBACK_SETTINGS: AppSettings = {
   kimiAcpEnabled: false,
   baseProtectionEnabled: false,
   uiScale: DEFAULT_UI_SCALE,
+  uiFont: "",
+  monoFont: "",
   canvasColor: "sage",
   canvasBackground: "none",
     canvasBackgroundPaused: false,
-    canvasBackgroundFit: "contain",
+    canvasBackgroundFit: "cover",
   pattern: "dots",
   terminalBorderSkin: "classic",
   terminalBackground: "none",
@@ -419,6 +422,10 @@ export function App(): React.JSX.Element {
   const fileRootRequests = useRef<Record<string, symbol>>({});
   const fileRuntimeSpecs = useRef(new Map<string,string>());
   const fileRuntimeWorkspace = useRef('');
+  const [hostFolder, setHostFolder] = useState<{ workspace: string; position?: Point; fileCardId?: string } | null>(null);
+  const hostFolderVisible = hostFolder && duoGuest && duoDocument && duoView.connected && duoView.reply?.state.manage &&
+    hostFolder.workspace === duoView.reply.state.workspaceId;
+  if (hostFolder && !hostFolderVisible) setHostFolder(null);
   const [launchProvider, setLaunchProvider] = useState<ProviderId | null>(null);
   const [launchPosition, setLaunchPosition] = useState<Point | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -434,6 +441,11 @@ export function App(): React.JSX.Element {
   const [titlebarActions, setTitlebarActions] = useState<HTMLDivElement | null>(null);
   const [homeEditDraft, setHomeEditDraft] = useState<HomeEditDraft | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const sharedFocus = duoView.reply?.snapshot?.cards.some(card => card.id === activeSessionId) ? activeSessionId : null;
+  useEffect(() => {
+    if (duoView.connected && duoActive) void window.canvasTTY.duo.command({ action: "focus", cardId: sharedFocus ?? undefined,
+      design: settings.duoCursorDesign, nickname: settings.duoCursorNickname }).catch(() => undefined);
+  }, [duoView.connected, duoActive, duoView.reply?.state.workspaceId, sharedFocus, settings.duoCursorDesign, settings.duoCursorNickname]);
   const [browserSelected, setBrowserSelected] = useState(false);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [fullscreenSessionId, setFullscreenSessionId] = useState<string | null>(null);
@@ -822,6 +834,12 @@ export function App(): React.JSX.Element {
   }, [saveSettings]);
 
   const openTerminal = useCallback(async (position?: Point): Promise<void> => {
+    const state = duoWorkspace.get().reply?.state;
+    if (state?.role === "guest" && state.documentSync && state.workspaceId) {
+      if (state.manage) setHostFolder({ workspace: state.workspaceId, position });
+      else showToast(settings.locale === 'ru' ? 'Хост должен разрешить управление' : 'Host control is required');
+      return;
+    }
     if((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && duoWorkspace.get().reply?.state.role === "guest")) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
       try{await createSession("terminal","normal",settingsRef.current.lastDirectory,position);}catch(error){showToast(String(error));}
       return;
@@ -1265,6 +1283,11 @@ export function App(): React.JSX.Element {
   }, [updateFileCardRuntime]);
 
   const chooseFileFolder = useCallback((id: string): void => {
+    const state = duoWorkspace.get().reply?.state;
+    if (state?.role === "guest" && state.workspaceId && state.documentSync) {
+      if (state.manage) setHostFolder({ workspace: state.workspaceId, fileCardId: id });
+      return;
+    }
     const request = Symbol();
     fileRootRequests.current[id] = request;
     void (async () => {
@@ -1743,7 +1766,7 @@ export function App(): React.JSX.Element {
     setRenamingSessionId((current) => current === id ? null : current);
   }, []);
 
-  const focusSession = useCallback((session: SessionSnapshot): void => {
+  const focusSession = useCallback((session: Pick<SessionSnapshot, "id" | "position" | "size">): void => {
     setBrowserSelected(false);
     setActiveSessionId(session.id);
     isHomeCamera.current = false;
@@ -2134,7 +2157,10 @@ export function App(): React.JSX.Element {
         if (!event.repeat) toggleDesign();
         return;
       }
-      if (settings.shortcuts.toggleFullscreen === "F11" && matchesShortcut(event, "F11")) {
+      const fullscreenBinding = settings.shortcuts.toggleFullscreen;
+      if ((fullscreenBinding === "F11" || (window.canvasTTY.window.isMacOS && fullscreenBinding === "Meta+F"
+        && event.target instanceof Element && event.target.closest(".xterm")))
+        && matchesShortcut(event, fullscreenBinding)) {
         event.preventDefault();
         event.stopPropagation();
         if (!event.repeat) performShortcut("toggleFullscreen");
@@ -2239,6 +2265,18 @@ export function App(): React.JSX.Element {
     }) as React.CSSProperties,
     [appearance.homeAccentColors, appearance.homeAccentPreset, settings.uiScale]
   );
+
+  useEffect(() => {
+    const uiFontStack = settings.uiFont
+      ? `"${settings.uiFont}", "Instrument Sans", "Trebuchet MS", "Segoe UI", sans-serif`
+      : '"Instrument Sans", "Trebuchet MS", "Segoe UI", sans-serif';
+    const monoFontStack = settings.monoFont
+      ? `"${settings.monoFont}", "JetBrains Mono", "Cascadia Code", monospace`
+      : '"JetBrains Mono", "Cascadia Code", monospace';
+    document.documentElement.style.setProperty("--font-sans", uiFontStack);
+    document.documentElement.style.setProperty("--font-mono", monoFontStack);
+    window.dispatchEvent(new CustomEvent("canvastty-fonts-changed", { detail: { uiFontStack, monoFontStack } }));
+  }, [settings.uiFont, settings.monoFont]);
   const workspaceSettings = useMemo(() => {
     const available = new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
     return {
@@ -2267,7 +2305,7 @@ export function App(): React.JSX.Element {
       {ready && <Suspense fallback={null}><CanvasDuo titlebarSlot={titlebarActions} locale={settings.locale}
         cursorDesign={settings.duoCursorDesign} onCursorDesignChange={design => void saveSettings({ duoCursorDesign: design })}
         cursorNickname={settings.duoCursorNickname} onCursorNicknameChange={nickname => void saveSettings({ duoCursorNickname: nickname })}
-        onVisibilityChange={setDuoOpen} onCreateShared={() => void openTerminal()} onGoHome={goHome} onCreateNote={() => { const c=cameraStore.get(); const size={width:window.innerWidth,height:window.innerHeight}; createStickyNote({id:crypto.randomUUID(),text:"",position:{x:(size.width/2-c.x)/c.zoom-150,y:(size.height/2-c.y)/c.zoom-110},size:{width:300,height:220}}); }} /></Suspense>}
+        onFocusTerminal={focusSession} onVisibilityChange={setDuoOpen} onCreateShared={() => void openTerminal()} onGoHome={goHome} onCreateNote={() => { const c=cameraStore.get(); const size={width:window.innerWidth,height:window.innerHeight}; createStickyNote({id:crypto.randomUUID(),text:"",position:{x:(size.width/2-c.x)/c.zoom-150,y:(size.height/2-c.y)/c.zoom-110},size:{width:300,height:220}}); }} /></Suspense>}
       <main className="app__content">
         {!ready && <div className="loading-screen"><span>{t(settings.locale, "loading")}</span></div>}
         {ready && duoFullCanvas && duoGuest && !duoDocument && <Suspense fallback={null}><DuoCanvasSurface locale={settings.locale} /></Suspense>}
@@ -2285,7 +2323,7 @@ export function App(): React.JSX.Element {
           limitsLoadState={limitsLoadState}
           plugins={plugins}
           browser={browser}
-          browserViewVisible={!(duoFullCanvas && duoGuest && !duoDocument) && !duoRestricted && !settingsOpen && !usageHistoryOpen && !duoOpen && !shortcutReferenceOpen && launchProvider === null && pendingTerminalUrl === null && handoffRemarkIds === null}
+          browserViewVisible={!hostFolderVisible && !(duoFullCanvas && duoGuest && !duoDocument) && !duoRestricted && !settingsOpen && !usageHistoryOpen && !duoOpen && !shortcutReferenceOpen && launchProvider === null && pendingTerminalUrl === null && handoffRemarkIds === null}
           homeEditing={homeEditDraft !== null}
           camera={cameraStore}
           onCameraChange={changeCamera}
@@ -2381,7 +2419,18 @@ export function App(): React.JSX.Element {
 
       <Suspense fallback={null}>
         {shortcutReferenceOpen && <ShortcutReference settings={settings}
+          editor={sessions.find(({ id }) => id === (fullscreenSessionId ?? activeSessionId))?.nativeEditor}
           onClose={() => setShortcutReferenceOpen(false)} />}
+        {hostFolderVisible && <HostFolderDialog workspace={hostFolder.workspace}
+            ru={settings.locale === "ru"} onClose={() => setHostFolder(null)} filesOnly={Boolean(hostFolder.fileCardId)} onCreate={async (rootId, path) => {
+              if (hostFolder.fileCardId) { navigateFileFolder(hostFolder.fileCardId, path); return; }
+              const cards = duoWorkspace.get().reply?.snapshot?.cards ?? [];
+              const point = hostFolder.position ?? { x: cards.length ? Math.max(...cards.map(c => c.position.x + c.size.width)) + 40 : 80, y: 80 };
+              const reply = await duoWorkspace.command({ action: "create", rootId, ...point });
+              const card = reply.snapshot?.cards.find(c => c.id === reply.snapshot?.createdId);
+              if (!card) throw Error(settings.locale === "ru" ? "Хост не подтвердил запуск" : "Host did not confirm launch");
+              setActiveSessionId(card.id); isHomeCamera.current = false; setCamera(focusCamera(card.position, card.size));
+            }} />}
         <AgentLaunchDialog
           provider={launchProvider}
           settings={settings}

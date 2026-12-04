@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { TerminalBackgroundPreview } from "./TerminalBackgroundPreview";
-import { SettingGroup, Segmented } from "./SettingsControls";
+import { SettingGroup, Segmented, SettingSelect } from "./SettingsControls";
 import "./backgroundAppearanceManager.css";
 import type { AppSettings, SessionSnapshot } from "../../../../shared/contracts";
 import { normalizeBackgroundAppearance, type TerminalBackgroundAppearance } from "../../../../shared/terminalBackgroundAppearance";
@@ -82,35 +82,35 @@ export function BackgroundAppearanceManager({ settings, sessions, onChange, chil
     <header className="background-appearance-heading">
       <h3>{ru ? "Фоны терминалов" : "Terminal backgrounds"}</h3>
       <div className="background-appearance-navigation" role="group" aria-label={ru ? "Разделы настройки фона" : "Background settings sections"}>
-        <div className="segmented">
-          {[["catalog", ru ? "Каталог" : "Catalog"], ["adjust", ru ? "Настройка" : "Adjust"], ["presets", ru ? "Пресеты" : "Presets"]].map(([id, label]) =>
-            <button key={id} type="button" className={`segmented__button${tab === id ? " segmented__button--active" : ""}`}
-              aria-pressed={tab === id} onClick={() => setTab(id)}>{label}</button>)}
-        </div>
+        <Segmented
+          value={tab}
+          options={[["catalog", ru ? "Каталог" : "Catalog"], ["adjust", ru ? "Настройка" : "Adjust"], ["presets", ru ? "Пресеты" : "Presets"]]}
+          onChange={setTab}
+        />
       </div>
     </header>
     <p className="setting-group__description background-appearance-description">{ru ? "Анимированные сцены внутри окон терминалов. Выберите фон и настройте его с живым предпросмотром." : "Animated scenes inside terminal windows. Choose a background and adjust it with a live preview."}</p>
     <SettingGroup label={ru ? "Настроить фон для" : "Configure background for"}>
       <div className="terminal-background-presets">
-          <select className="terminal-background-search" aria-label={ru ? "Терминал для настройки фона" : "Background target"} value={scope} onChange={event => setTarget(event.currentTarget.value)}>
+          <SettingSelect ariaLabel={ru ? "Терминал для настройки фона" : "Background target"} value={scope} onChange={setTarget}>
             <option value="">{ru ? "Все терминалы — по умолчанию" : "All terminals — default"}</option>
             {sessions.map(session => <option key={session.id} value={session.id}>{session.title || session.cwd} · {session.id.slice(0, 8)}</option>)}
-          </select>
+          </SettingSelect>
         {scope ? <>
           <small className="setting-group__description">{override ? (ru ? "У этого терминала своё оформление." : "This terminal has its own appearance.")
             : (ru ? "Использует общие настройки. Любая правка создаст отдельное оформление." : "Uses defaults. Any change creates its own appearance.")}</small>
-          <div className="terminal-background-preset-save">
-            <button type="button" className="border-skin-choice terminal-background-action" disabled={!override} onClick={() => {
+          <div className="settings-inline-controls">
+            <button type="button" className="setting-inline-action" disabled={!override} onClick={() => {
               const next = { ...settings.terminalBackgroundOverrides };
               delete next[scope];
               void save({ terminalBackgroundOverrides: next });
             }}>{ru ? "Использовать общие настройки" : "Use defaults"}</button>
-            <button type="button" className="border-skin-choice terminal-background-action" onClick={() => {
+            <button type="button" className="setting-inline-action" onClick={() => {
               change({ terminalBackground: "none" });
             }}>{ru ? "Убрать фон у этого терминала" : "Remove background for this terminal"}</button>
           </div>
         </> : <>
-          <button type="button" className="border-skin-choice terminal-background-action"
+          <button type="button" className="setting-inline-action"
             disabled={!hasAnyBackground}
             onClick={disableAll}>
             {ru ? "Отключить фоны всех терминалов" : "Disable backgrounds on all terminals"}
@@ -136,10 +136,10 @@ export function BackgroundAppearanceManager({ settings, sessions, onChange, chil
     {tab === "presets" ? <>
     <SettingGroup label={ru ? "Пресеты оформления фона" : "Background appearance presets"} layout="stacked">
       <div className="terminal-background-presets">
-          <select className="terminal-background-search" aria-label={ru ? "Пресет оформления фона" : "Background appearance preset"} value={selected?.id ?? ""} onChange={event => setPresetId(event.currentTarget.value)}>
+          <SettingSelect ariaLabel={ru ? "Пресет оформления фона" : "Background appearance preset"} value={selected?.id ?? ""} onChange={setPresetId}>
             <option value="">{ru ? "Выберите пресет" : "Choose a preset"}</option>
             {presets.map(preset => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
-          </select>
+          </SettingSelect>
         <div className="segmented terminal-background-preset-actions">
           <button type="button" className="segmented__button segmented__button--active" disabled={!selected} onClick={() => { if (selected) change(selected.appearance); }}>{ru ? "Применить" : "Apply"}</button>
           <button type="button" className="segmented__button" disabled={!selected} onClick={() => {
@@ -157,8 +157,8 @@ export function BackgroundAppearanceManager({ settings, sessions, onChange, chil
             if (saved) { setPresetId(id); setName(""); }
           });
         }}>
-          <input className="terminal-background-search" aria-label={ru ? "Название пресета" : "Preset name"} placeholder={ru ? "Название пресета" : "Preset name"} maxLength={80} value={name} onChange={event => setName(event.currentTarget.value)} />
-          <button className="border-skin-choice terminal-background-action" type="submit" disabled={!name.trim()}>{ru ? "Сохранить текущий" : "Save current"}</button>
+          <input className="setting-input" aria-label={ru ? "Название пресета" : "Preset name"} placeholder={ru ? "Название пресета" : "Preset name"} maxLength={80} value={name} onChange={event => setName(event.currentTarget.value)} />
+          <button className="setting-inline-action" type="submit" disabled={!name.trim()}>{ru ? "Сохранить текущий" : "Save current"}</button>
         </form>
       </div>
     </SettingGroup>

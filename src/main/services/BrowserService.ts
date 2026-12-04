@@ -1196,7 +1196,10 @@ export class BrowserService {
       this.emit();
     });
     contents.on("did-finish-load", () => tab.canvasCursor.refresh());
-    contents.on("media-started-playing", () => { tab.mediaPlaying = true; });
+    contents.on("media-started-playing", () => {
+      tab.mediaPlaying = true;
+      if (this.activeTabId === tab.id) this.canvasGestures.mediaStarted();
+    });
     contents.on("media-paused", () => { tab.mediaPlaying = false; });
     contents.on("did-fail-load", (_event, errorCode, _errorDescription, _url, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return;

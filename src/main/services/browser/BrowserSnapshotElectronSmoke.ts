@@ -135,6 +135,13 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     const quietSamples = captureTimes.filter((time) => time >= quietStarted + 10200).length;
     assert.ok(quietSamples >= 1 && quietSamples <= 4, `quiet overlap should slow near 1 FPS, got ${quietSamples} captures after settling`);
 
+    // Exercise sustained, spatially varied motion while keeping the sampled pixel a solid color.
+    await page.executeJavaScript(`
+      document.body.insertAdjacentHTML("beforeend", '<div id="motion"></div>');
+      const motion = document.querySelector("#motion");
+      motion.style.cssText = "position:fixed;inset:0 30% 0 0;pointer-events:none;background:repeating-linear-gradient(90deg,#135 0,#fc7 60px,#135 120px)";
+      motion.animate([{backgroundPositionX:"0px"},{backgroundPositionX:"120px"}],{duration:850,iterations:Infinity});
+    `);
     const observations: number[] = [];
     for (const rgb of COLORS) {
       await paintPage(rgb);

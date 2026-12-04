@@ -295,6 +295,14 @@ export class BrowserCanvasGestureController {
     this.scheduleSnapshot();
   }
 
+  mediaStarted(): void {
+    if (!this.snapshotCadence) return;
+    this.snapshotCadence.probe();
+    clearTimeout(this.snapshotTimer);
+    this.snapshotTimer = undefined;
+    this.scheduleSnapshot();
+  }
+
   private scheduleSnapshot(): void {
     if (!this.snapshotRegion || this.snapshotTimer || this.capturePromise || this.host.isDisposed()) return;
     const fps = this.snapshotCadence?.fps;

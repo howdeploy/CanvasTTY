@@ -363,11 +363,11 @@ test("BrowserCanvasPointerRouter forwards ordinary frozen clicks without stealin
   assert.equal(overrideDown.prevented(), false);
 });
 
-function snapshotHarness(t) {
+function snapshotHarness(t, nativeRelay = false) {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let time = 0;
   t.mock.method(performance, "now", () => time);
-  const { controller, contents, trace, setViewport } = gestureHarness();
+  const { controller, contents, trace, setViewport } = gestureHarness(nativeRelay);
   t.after(() => controller.clear());
   const viewport = { x: 0, y: 0, width: 800, height: 600, canvasScale: 0.5, cardOcclusion: "partial" };
   setViewport(viewport);
@@ -632,4 +632,33 @@ test("leaving preview during a throttled resize releases the retained frame and 
   assert.equal(trace.at(-1)[1].active, false);
   await advance(1500);
   assert.equal(calls.captures, 1);
+});
+
+test("a covered resize immediately after zoom keeps the gesture frame until replacement", async t => {
+  const { controller, contents, trace, region, advance, setViewport } = snapshotHarness(t, true);
+  controller.setSnapshotRegion(null);
+  setViewport({ cardOcclusion: undefined });
+  controller.ensureFrame();
+  await advance(1);
+  const original = trace.at(-1)[1].dataUrl;
+  assert.ok(original);
+  controller.decidePageWheel(contents, wheelInput({ ctrlKey: true }));
+  await advance(1);
+  assert.equal(controller.surfaceDecision("tab-1", region.visible, { width: 1200, height: 900 }).kind, "frozen");
+  const resize = width => {
+    const viewport = { ...region.viewport, width, frameViewportGeneration: width };
+    setViewport(viewport);
+    controller.setSnapshotRegion({ ...region, viewport, visible: viewport });
+  };
+  resize(700);
+  controller.endSequence();
+  resize(600);
+  const retained = trace.at(-1)[1];
+  assert.equal(retained.dataUrl, original);
+  assert.equal(retained.width, 800);
+  assert.equal(retained.pinnedSource, true);
+  await advance(1000);
+  assert.ok(trace.at(-1)[1].dataUrl);
+  assert.equal(trace.at(-1)[1].width, 600);
+  assert.equal(trace.at(-1)[1].pinnedSource, undefined);
 });

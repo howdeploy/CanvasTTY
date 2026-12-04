@@ -308,7 +308,8 @@ export class BrowserCanvasGestureController {
     this.pageSequence.reset();
     const previousSource = this.relay?.source ?? this.nativeSink?.source;
     this.nativeSink = null;
-    if (previousSource && !sameBrowserCanvasFrameViewport(previousSource, this.host.getViewport())) {
+    const resized = previousSource && !sameBrowserCanvasFrameViewport(previousSource, this.host.getViewport());
+    if (resized) {
       this.frameStore.cancelCapture();
       this.resetSnapshotCadence();
       this.captureAfterSequence = true;
@@ -321,7 +322,8 @@ export class BrowserCanvasGestureController {
       this.freezeTabId = null;
       // If a panel still covers the page, keep the last gesture frame on screen
       // until the resized compositor supplies its replacement.
-      this.sendFreezeFrame(frozenTabId, this.snapshotRegion ? previousSource : undefined);
+      if (resized && this.snapshotRegion) this.resizeSource = previousSource;
+      this.sendFreezeFrame(frozenTabId);
     }
     if (this.captureAfterSequence) {
       this.captureAfterSequence = false;
@@ -627,11 +629,11 @@ export class BrowserCanvasGestureController {
     this.sendFreezeFrame(tabId);
   }
 
-  private sendFreezeFrame(tabId?: string, previousSource?: BrowserViewportBounds): void {
+  private sendFreezeFrame(tabId?: string): void {
     const tab = this.host.getActiveTab();
     if (!tab || (tabId && tab.id !== tabId)) return;
     const viewport = this.host.getViewport();
-    const pinned = this.relay?.source ?? this.nativeSink?.source ?? this.resizeSource ?? previousSource;
+    const pinned = this.relay?.source ?? this.nativeSink?.source ?? this.resizeSource;
     const identity = frameIdentity(tab, pinned ?? viewport);
     this.host.sendFreezeFrame({
       ...identity,

@@ -203,11 +203,15 @@ export async function runBrowserHudElectronSmoke(
       x: initial.viewport.x + initial.viewport.width - right,
       y: initial.viewport.y + initial.viewport.height - bottom
     });
+    let current = initial;
     await until("the live page overlaps all visible HUD panels", async () => {
-      const { viewport } = await geometry();
-      return rects.every((rect) => contains(viewport, center(rect))) && live();
+      current = await geometry();
+      return HUD_PANELS.every((id) => {
+        const rect = current.panels[id];
+        return rect && contains(current.viewport, center(rect));
+      }) && live();
     });
-    return geometry();
+    return current;
   };
 
   await step("fractional zoom and workspace top edge", async () => {
@@ -378,6 +382,13 @@ export async function runBrowserHudElectronSmoke(
     await click(await panelPoint(hints, "details.shortcut-hints > summary"));
     await until("shortcut HUD closes via a second native click", () =>
       hints.webContents.executeJavaScript("!document.querySelector('details.shortcut-hints').open"));
+
+    const collapsed = panels["shortcut-hints"];
+    assert.ok(collapsed);
+    await until("the native shortcut view and owner slot return to their collapsed size", async () => {
+      const slot = (await geometry()).panels["shortcut-hints"];
+      return hints.getBounds().height === hintHeight && slot?.height === collapsed.height && slot.width === collapsed.width;
+    });
 
     const settled = await alignPanels();
     const shortcuts = settled.panels["shortcut-hints"];

@@ -60,6 +60,10 @@ test("Windows keeps Path spelling, quoting and ordering; POSIX does not treat Pa
 test("terminalEnvironment sets a default UTF-8 locale on POSIX only when no locale is configured", () => {
   assert.equal(terminalEnvironment({}, "darwin").LANG, "en_US.UTF-8");
   assert.equal(terminalEnvironment({ LANG: "", LC_ALL: "", LC_CTYPE: "" }, "darwin").LANG, "en_US.UTF-8");
+  const blankOverrides = terminalEnvironment({ LC_ALL: " ", LC_CTYPE: "\t" }, "linux");
+  assert.equal(blankOverrides.LANG, "C.UTF-8");
+  assert.equal("LC_ALL" in blankOverrides, false);
+  assert.equal("LC_CTYPE" in blankOverrides, false);
   assert.equal(terminalEnvironment({}, "linux").LANG, "C.UTF-8");
   assert.equal(terminalEnvironment({ LANG: "ru_RU.UTF-8" }, "darwin").LANG, "ru_RU.UTF-8");
   assert.equal("LANG" in terminalEnvironment({ LC_ALL: "C" }, "darwin"), false);

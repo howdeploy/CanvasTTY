@@ -2974,6 +2974,8 @@ export function terminalEnvironment(
     && !environment.LC_ALL?.trim()
     && !environment.LC_CTYPE?.trim()
   ) {
+    delete environment.LC_ALL;
+    delete environment.LC_CTYPE;
     environment.LANG = platform === "darwin" ? "en_US.UTF-8" : "C.UTF-8";
   }
   return connectedLaunchEnvironment({ ...environment, TERM: "xterm-256color", COLORTERM: "truecolor" }, platform);

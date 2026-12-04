@@ -764,8 +764,11 @@ export class BrowserService {
     // placement changes nothing (the window's own moves and resizes resync on their own). A hidden report always
     // runs, since it also ends any gesture in progress.
     if (normalized.surface !== "hidden" && sameBrowserViewport(previous, normalized)) return;
-    if (normalized.cardOcclusion && !previous.cardOcclusion) {
+    const wasCovered = Boolean(previous.cardOcclusion) || previous.surface === "snapshot";
+    if (!wasCovered && (normalized.cardOcclusion || normalized.surface === "snapshot")) {
       this.releaseDuoDocumentInput();
+    }
+    if (normalized.cardOcclusion && !previous.cardOcclusion) {
       this.canvasPointers.cancelSequenceRelays();
       this.setInputFocused(false);
     }
@@ -1611,7 +1614,6 @@ export class BrowserService {
     const covered = Boolean(this.viewport.cardOcclusion) || this.viewport.surface === "snapshot";
     if (covered) {
       if (active.view.webContents.isFocused()) owner.webContents.focus();
-      this.releaseDuoDocumentInput();
       this.pointerTabId = null;
     }
     const canvasSurface = this.canvasGestures.surfaceDecision(active.id, visibleRectangle, content);

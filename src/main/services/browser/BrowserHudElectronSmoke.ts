@@ -394,6 +394,8 @@ export async function runBrowserHudElectronSmoke(
     await expectPageClick(exposed, "a native click adjacent to HUD reaches the page");
     await contents.executeJavaScript(`
       globalThis.hudSmokeWheels = 0;
+      globalThis.hudSmokeScrolls = 0;
+      document.addEventListener("scroll", () => { globalThis.hudSmokeScrolls++; }, { passive: true });
       globalThis.hudSmokeSettled = 0;
       document.addEventListener("wheel", () => {
         const wheel = ++globalThis.hudSmokeWheels;
@@ -418,12 +420,15 @@ export async function runBrowserHudElectronSmoke(
       document.addEventListener("wheel", () => { globalThis.hudSmokeWheel++; }, { capture: true });
     `);
     await scroll(450);
-    const beforeHudWheel = (await page()).scrollY;
-    const pageWheels = await contents.executeJavaScript("globalThis.hudSmokeWheels");
+    const wheelState = () => contents.executeJavaScript(`({
+      wheels: globalThis.hudSmokeWheels, scrolls: globalThis.hudSmokeScrolls, scrollY
+    })`);
+    const beforeHudWheel = await wheelState();
     await input.route([{ type: "wheel", point: hintPoint, value: -120 }]);
     await until("HUD receives its own native wheel", () => hints.webContents.executeJavaScript("globalThis.hudSmokeWheel > 0"));
-    assert.equal(await contents.executeJavaScript("globalThis.hudSmokeWheels"), pageWheels, "HUD wheel reached the page");
-    assert.equal((await page()).scrollY, beforeHudWheel, "wheel over HUD scrolled the underlying page");
+    // HUD and page events run in separate renderers. Count transient scrolls as well as late wheels.
+    await delay(250);
+    assert.deepEqual(await wheelState(), beforeHudWheel, "wheel over HUD reached or scrolled the underlying page");
 
     await updateSettings({ shortcutHintsPlacement: "top-right" });
     await until("shortcut panel and native input move to the same new location", async () => {
@@ -590,10 +595,15 @@ function contains(rect: Rect, point: Point): boolean {
 }
 
 async function until(expectation: string, check: () => Promise<unknown>): Promise<void> {
-  const deadline = Date.now() + 5_000;
-  do {
-    if (await check()) return;
-    await delay(40);
-  } while (Date.now() < deadline);
-  throw new Error(`HUD smoke expected: ${expectation}`);
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`HUD smoke expected: ${expectation}`)), 5_000);
+  });
+  try {
+    while (!await Promise.race([check(), deadline])) {
+      await Promise.race([delay(40), deadline]);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 }

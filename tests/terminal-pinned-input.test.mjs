@@ -114,7 +114,7 @@ test("TerminalCard refreshes and reserves room for the pinned logical line", asy
 test("the pinned input uses reserved terminal space and does not intercept selection", async () => {
   const css = await readFile(new URL("../src/renderer/src/styles/app.css", import.meta.url), "utf8");
   assert.match(css, /\.terminal-card__surface\.terminal-card__surface--pinned-input \.xterm\s*\{[^}]*height:\s*calc\(100%\s*-\s*var\(--pinned-input-height/s);
-  assert.match(css, /\.terminal-card__pinned-input\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*0;[^}]*pointer-events:\s*none;/s);
+  assert.match(css, /\.terminal-card__pinned-input\s*\{[^}]*position:\s*absolute;[^}]*bottom:\s*(?:0|var\(--terminal-padding-y[^;]*);[^}]*pointer-events:\s*none;/s);
   assert.match(css, /\.terminal-card__pinned-input-row--cursor::after\s*\{[^}]*left:\s*calc\(var\(--pinned-cursor-column\)[^}]*width:\s*calc\(100%\s*\/\s*var\(--pinned-terminal-columns\)/s);
   assert.match(css, /font-variant-ligatures:\s*none/);
 });

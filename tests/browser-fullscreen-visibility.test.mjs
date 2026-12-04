@@ -52,10 +52,10 @@ test("the native browser yields while modal dialogs or overlays are rendered", a
   assert.ok(visibility, "WorkspaceCanvas receives browserViewVisible");
   const evaluate = new Function("state", `with (state) { return (${visibility}); }`);
   const state = { duoGuest:false, duoDocument:true, duoFullCanvas:false, duoRestricted:false,
-    settingsOpen:false,usageHistoryOpen:false,duoOpen:false,shortcutReferenceOpen:false,
+    settingsOpen:false,closeConfirmOpen:false,usageHistoryOpen:false,duoOpen:false,shortcutReferenceOpen:false,
     launchProvider:null,pendingTerminalUrl:null,handoffRemarkIds:null };
   assert.equal(evaluate(state), true);
-  for (const change of [{settingsOpen:true}, {usageHistoryOpen:true}, {duoOpen:true}, {shortcutReferenceOpen:true},
+  for (const change of [{settingsOpen:true}, {closeConfirmOpen:true}, {usageHistoryOpen:true}, {duoOpen:true}, {shortcutReferenceOpen:true},
     {launchProvider:"codex"}, {pendingTerminalUrl:"https://example.com"}, {handoffRemarkIds:["r1"]},
     {duoFullCanvas:true, duoGuest:true, duoDocument:false}, {duoRestricted:true}]) {
     assert.equal(evaluate({...state, ...change}), false);

@@ -162,7 +162,7 @@ export function SettingGroup({
             <span className="setting-group__expand">{disclosure.expand}</span>
             <span className="setting-group__collapse">{disclosure.collapse}</span>
             <span className="setting-group__chevron" aria-hidden="true">
-              <UiIcon name="chevron-down" size="1em" />
+              <UiIcon name="chevron" size="1em" />
             </span>
           </span>
         </button>

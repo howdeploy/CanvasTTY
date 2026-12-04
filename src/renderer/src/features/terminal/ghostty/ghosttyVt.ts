@@ -407,9 +407,10 @@ export class GhosttyTerminalEngine {
       }
 
       // Keep only an unmatched trailing partial escape sequence for cross-chunk queries.
-      const lastEsc = combined.lastIndexOf("\x1b");
-      if (lastEsc >= lastMatchEnd && combined.length - lastEsc <= 24) {
-        this.queryTail = combined.slice(lastEsc);
+      // Use the earliest ESC within the trailing window so multi-ESC sequences like OSC ST (\x1b]10;?\x1b\\) stay intact.
+      const tailStart = combined.indexOf("\x1b", Math.max(lastMatchEnd, combined.length - 24));
+      if (tailStart >= lastMatchEnd) {
+        this.queryTail = combined.slice(tailStart);
       }
     }
 

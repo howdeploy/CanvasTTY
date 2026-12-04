@@ -587,7 +587,7 @@ const GROK_HOOKS: readonly HookMapping[] = [
   { event: "Notification", matcher: "idle_prompt", state: "idle" }
 ];
 
-const ANTIGRAVITY_HOOKS: readonly ProviderHookMapping[] = [
+const ANTIGRAVITY_HOOKS: readonly HookMapping[] = [
   { event: "SessionStart", state: "idle" },
   { event: "PreInvocation", state: "working" },
   { event: "Stop", state: "idle" }

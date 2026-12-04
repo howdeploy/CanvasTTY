@@ -38,8 +38,8 @@ export class AttentionNotifications {
         this.pending.delete(id);
         if (this.statuses.get(id) !== "needs_approval" || !this.enabled()) return;
         const now = Date.now();
-        const last = this.lastApprovalNotifiedAt.get(id) ?? 0;
-        if (now - last < APPROVAL_NOTIFY_COOLDOWN_MS) return;
+        const last = this.lastApprovalNotifiedAt.get(id);
+        if (last !== undefined && now - last < APPROVAL_NOTIFY_COOLDOWN_MS) return;
         this.lastApprovalNotifiedAt.set(id, now);
         this.notify(id, "needs_approval");
       }, APPROVAL_NOTIFY_DELAY_MS);

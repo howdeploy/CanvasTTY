@@ -1535,7 +1535,7 @@ export class TerminalManager {
     const nextStatus = signal.state === "needs_approval"
       && source === "hook"
       && signal.event === "PermissionRequest"
-      && (session.metadata.profile === "auto" || session.metadata.profile === "danger")
+      && (session.metadata.profile === "auto" || session.metadata.profile === "yolo")
       ? "working"
       : signal.state;
     if (nextStatus === "needs_approval") {

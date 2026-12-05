@@ -7,6 +7,7 @@ import {
   cleanTerminalText,
   cleanCodexChrome,
   codexMenu,
+  presentTerminal,
 } from "../src/main/services/companion/presentation.ts";
 const before = `• Старый ответ.\n\n› Пинг\n\n• Понг. Связь работает.\n\n› Сколько будет 120 умножить на 365?\n\n• 120 × 365 = 43 800.\n\n────────────────────────\n\n› Ask Codex to do anything\n\n  gpt-6-astra xhigh · ~/project`;
 
@@ -115,6 +116,13 @@ test("prose and a stale menu in scrollback are never treated as choices", () => 
     codexMenu("› 1. Yes\n  2. No\nPress enter to confirm\n› new prompt"),
     null,
   );
+});
+test("the Ultra-effort composer and its footer are not part of the answer or a menu", () => {
+  const screen = "› fix the bug\n\n• Done, the bug is fixed.\n  Tests pass.\n\n» Ask Codex to do anything\n\n  ? for shortcuts                        100% context left";
+  assert.equal(presentTerminal("codex", screen), "Done, the bug is fixed.\n  Tests pass.");
+  assert.equal(cleanTerminalText("» Ask Codex to do anything"), "");
+  assert.equal(cleanCodexChrome("Started.\n»"), "Started.");
+  assert.equal(codexMenu("› 1. Yes\n  2. No\nPress enter to confirm\n» new prompt"), null);
 });
 test("old status warnings are not prepended to an active Codex menu title", () => {
   const menu = codexMenu(

@@ -394,3 +394,46 @@ test("clipped transcript continuations remain deliverable without a visible prom
   }
   assert.equal(codexComposerReady("  Starting MCP servers (1/2)\n› Ask Codex to do anything", true), false);
 });
+
+const ULTRA_ROWS = ["", "\x1b[1;38;2;186;130;255m»\x1b[0m \x1b[2mAsk Codex to do anything\x1b[22m", "", "", "", "", "", "",
+  "  \x1b[1m?\x1b[22m for shortcuts                        100% context left"];
+const ULTRA_READY = `\x1b[2J\x1b[H${ULTRA_ROWS.join("\r\n")}`;
+
+function ultraFixture(t) {
+  const f = fixture(t, false);
+  return f.control.spawn({ parentSessionId: f.parent.id, provider: "codex", cwd: process.cwd(), profile: "plan" }).then((child) => {
+    const pty = f.calls.at(-1).process;
+    f.terminals.resize(child.id, 60, 9);
+    const emit = pty.emitData.bind(pty);
+    pty.emitData = (data) => emit(data.replaceAll("›", "»"));
+    return { ...f, child, pty };
+  });
+}
+
+test("the Ultra-effort composer prompt releases queued Codex input", async (t) => {
+  assert.equal(codexComposerReady("\n» Ask Codex to do anything\n\n\n\n\n\n\n  ? for shortcuts                        100% context left", true), true);
+  const f = await ultraFixture(t);
+  f.pty.emitData(ULTRA_READY);
+  const input = codexPromptInput("fixture task");
+  const delivery = await f.terminals.deliverInput(f.child.id, input, 200, undefined, true);
+  assert.equal(delivery.delivered, true, delivery.reason);
+  assert.deepEqual(f.writes, [input]);
+});
+
+test("a staged Codex task is pasted and submitted behind the Ultra-effort prompt", async (t) => {
+  const f = await ultraFixture(t);
+  f.pty.emitData(ULTRA_READY);
+  await f.control.send(f.child.id, "staged task");
+  assert.deepEqual(f.writes, ["\x1b[200~staged task\x1b[201~", "\r"]);
+});
+
+test("a person's draft behind the Ultra-effort prompt is never treated as empty", async (t) => {
+  for (const draft of ["unfinished personal draft", "Ask Codex to do anything extra", "Ask Codex to do anything"]) {
+    assert.equal(codexComposerReady(`» ${draft}`), false, draft);
+    const f = await ultraFixture(t);
+    f.pty.emitData(`\x1b[2J\x1b[H\r\n\x1b[1m»\x1b[0m ${draft}\r\n`);
+    const result = await f.terminals.deliverInput(f.child.id, "must not submit\r", 50, undefined, true);
+    assert.equal(result.delivered, false, draft);
+    assert.deepEqual(f.writes, []);
+  }
+});

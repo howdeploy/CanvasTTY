@@ -120,9 +120,17 @@ test("prose and a stale menu in scrollback are never treated as choices", () => 
 test("the Ultra-effort composer and its footer are not part of the answer or a menu", () => {
   const screen = "› fix the bug\n\n• Done, the bug is fixed.\n  Tests pass.\n\n» Ask Codex to do anything\n\n  ? for shortcuts                        100% context left";
   assert.equal(presentTerminal("codex", screen), "Done, the bug is fixed.\n  Tests pass.");
-  assert.equal(cleanTerminalText("» Ask Codex to do anything"), "");
+  assert.equal(cleanCodexChrome("» Ask Codex to do anything"), "");
   assert.equal(cleanCodexChrome("Started.\n»"), "Started.");
   assert.equal(codexMenu("› 1. Yes\n  2. No\nPress enter to confirm\n» new prompt"), null);
+});
+test("only Codex's column-0 Ultra composer is chrome; other quoted » text is kept", () => {
+  assert.equal(presentTerminal("qwen", "Plan:\n» Implement the fix"), "Plan:\n» Implement the fix");
+  assert.equal(cleanTerminalText("» Implement the fix"), "» Implement the fix");
+  const reply = "• The guide says:\n  » quoted text\n  and continues here.\n\n» Ask Codex to do anything\n\n  ? for shortcuts";
+  assert.equal(latestCodexReply(reply), "The guide says:\n  » quoted text\n  and continues here.");
+  assert.equal(cleanCodexChrome("Started.\n  »"), "Started.\n  »");
+  assert.notEqual(codexMenu("Pick one\n› 1. Yes\n  2. No\nPress enter to confirm\n  » quoted"), null);
 });
 test("old status warnings are not prepended to an active Codex menu title", () => {
   const menu = codexMenu(

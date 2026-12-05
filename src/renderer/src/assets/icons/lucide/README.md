@@ -7,7 +7,7 @@ source on 2026-08-30 and canvas material additions on 2026-09-28, and the canvas
 Tools menu additions (`wrench`, `undo-2`) on 2026-10-12.
 Refresh/reset additions (`rotate-cw`, `rotate-ccw`) were fetched from the same
 official source on 2026-10-26. The `star` icon was fetched from the official source
-on 2026-12-02.
+on 2026-12-02, and `git-compare` for text material changes on 2026-12-05.
 They are vendored as local assets so CanvasTTY does not need to
 execute or fetch an icon package from npm.
 

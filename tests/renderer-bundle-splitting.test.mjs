@@ -133,3 +133,18 @@ test("text that only Settings shows stays out of the startup bundle", async () =
     assert.ok(!eagerText.includes(text), `"${text}" must not be in the startup bundle`);
   }
 });
+
+test("material source highlighting loads on demand", async () => {
+  const { metafile } = await bundleApp();
+  const materialCard = Object.keys(metafile.outputs).find((path) => /MaterialCard-/.test(path));
+  assert.ok(materialCard, "MaterialCard must be emitted as its own on-demand chunk");
+  const highlighter = Object.keys(metafile.outputs).find((path) => (
+    Object.keys(metafile.outputs[path].inputs).some((input) => input.endsWith("features/files/codeHighlight.ts"))
+  ));
+  assert.ok(highlighter, "the shared highlighter must be bundled");
+  const { paths } = staticallyReachableBytes(metafile, materialCard);
+  assert.equal(paths.has(highlighter), false, "the highlighter must only be reachable through a dynamic import()");
+  const eagerInputs = [...paths].flatMap((path) => Object.keys(metafile.outputs[path].inputs));
+  assert.equal(eagerInputs.some((path) => /node_modules\/(?:lowlight|highlight\.js|hast-util-to-jsx-runtime)\//.test(path)), false,
+    "lowlight must not load with the material card");
+});

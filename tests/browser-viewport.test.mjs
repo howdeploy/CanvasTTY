@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   browserCanvasEventToCss,
+  clipBelowTitlebar,
   clipBrowserViewportBounds,
   normalizeBrowserViewportBounds,
   sameBrowserViewport
@@ -27,7 +28,7 @@ test("saved negative renderer zoom and enlarged renderer zoom scale the native p
       x: 200, y: 160, width: 420, height: 260, surface: "native", canvasScale: 1.4
     }, zoom);
     assert.equal(viewport.x, Math.floor(200 * zoom));
-    assert.equal(viewport.width, Math.ceil(620 * zoom) - Math.floor(200 * zoom));
+    assert.equal(viewport.width, Math.ceil(420 * zoom));
     assert.equal(viewport.canvasScale, 1.4 * zoom);
     assert.equal(normalizeBrowserViewportBounds({
       x: 0, y: 0, width: 420, height: 260, surface: "native"
@@ -157,6 +158,30 @@ test("browser viewport contracts fractional trusted clip edges and rejects malfo
   }), null);
 });
 
+test("panning across a fractional top edge clips the surface without resizing the page", () => {
+  const viewportAt = (y) => normalizeBrowserViewportBounds({
+    x: 20.5, y, width: 640.3, height: 470.2, surface: "native", canvasScale: 0.85,
+    clipBounds: { x: 0, y: 32.4, width: 1100, height: 767.6 }
+  }, 1.25);
+  const host = { width: 1375, height: 1000 };
+  const before = viewportAt(32.6);
+  const after = viewportAt(-8.3);
+  assert.deepEqual([before.width, before.height], [801, 588]);
+  assert.deepEqual([after.width, after.height], [801, 588]);
+  assert.deepEqual(clipBrowserViewportBounds(before, host), { x: 25, y: 41, width: 801, height: 587 });
+  assert.deepEqual(clipBrowserViewportBounds(after, host), { x: 25, y: 41, width: 801, height: 536 });
+});
+
+test("titlebar clipping excludes the top band and retains the original lower edge", () => {
+  const titlebar = { x: 0, y: 0, width: 1100, height: 40 };
+  const staleWorkspace = { x: 0, y: 32, width: 1100, height: 768 };
+  assert.deepEqual(clipBelowTitlebar(staleWorkspace, titlebar), { x: 0, y: 40, width: 1100, height: 760 });
+  assert.equal(clipBelowTitlebar({ ...staleWorkspace, height: 8 }, titlebar), null);
+  const aligned = { ...staleWorkspace, y: 40, height: 760 };
+  assert.equal(clipBelowTitlebar(aligned, titlebar), aligned);
+  assert.equal(clipBelowTitlebar(staleWorkspace, null), staleWorkspace);
+});
+
 test("sub-pixel reports that round to the same placement are the same viewport; any real change is not", () => {
   const at = (x, extra = {}) => normalizeBrowserViewportBounds({ x, y: 20.2, width: 300.4, height: 200.2, surface: "native",
     clipBounds: { x: 0, y: 0, width: 1200, height: 800 }, canvasScale: 1, showAgentPresence: false, ...extra });
@@ -167,4 +192,5 @@ test("sub-pixel reports that round to the same placement are the same viewport; 
   assert.equal(sameBrowserViewport(at(10.1), at(10.1, { clipBounds: undefined })), false);
   assert.equal(sameBrowserViewport(at(10.1), at(10.1, { clipBounds: { x: 0, y: 0, width: 1200, height: 801 } })), false);
   assert.equal(sameBrowserViewport(at(10.1), at(10.1, { showAgentPresence: true })), false);
+  assert.equal(sameBrowserViewport(at(10.1), at(10.1, { duoFooter: true })), false);
 });

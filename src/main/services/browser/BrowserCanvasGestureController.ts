@@ -42,6 +42,7 @@ export interface BrowserCanvasGestureHost {
   isDisposed(): boolean;
   getOverrideState(): { wheelActive: boolean; navigationActive: boolean };
   getCursorScreenPoint(): Point;
+  hudOwnsPoint(point: Point): boolean;
   requestSurfaceSync(): void;
   beforeSequenceEnd(): void;
   shouldDeferIdleEnd(): boolean;
@@ -69,10 +70,12 @@ export class BrowserCanvasGestureController {
   private capturePromise: Promise<void> | null = null;
   private captureQueued = false;
   private captureAfterSequence = false;
+  private captureOnFreeze = false;
   private freezeActive = false;
   private freezeTabId: string | null = null;
   private freezeEventGeneration = 0;
   private nativeSink: BrowserCanvasNativeWheelSink | null = null;
+  private hudCollisionAnchor: Point | null = null;
 
   constructor(
     host: BrowserCanvasGestureHost,
@@ -218,9 +221,11 @@ export class BrowserCanvasGestureController {
       this.nativeSink = proposedSink && sinkTab?.canvasSinkViewport.preserve(proposedSink.viewport)
         ? proposedSink
         : null;
-      this.refreshFrame();
+      this.captureOnFreeze = this.host.hudOwnsPoint(point);
+      if (!this.captureOnFreeze) this.refreshFrame();
     }
-    this.host.requestSurfaceSync();
+    // Viewport reports already recheck collision as the card moves under a stationary pointer.
+    if (transition.started || transition.pointerChanged) this.host.requestSurfaceSync();
   }
 
   endSequence(sync = true): void {
@@ -232,6 +237,8 @@ export class BrowserCanvasGestureController {
     const frozenTabId = this.freezeTabId;
     const wasFrozen = this.freezeActive;
     const nativeSinkTabId = this.nativeSink?.tabId ?? null;
+    this.hudCollisionAnchor = null;
+    this.captureOnFreeze = false;
     this.ownerSequence.end();
     this.pageSequence.reset();
     this.nativeSink = null;
@@ -278,10 +285,11 @@ export class BrowserCanvasGestureController {
     visibleRectangle: BrowserCanvasRectangle | null,
     ownerSize: Size
   ): BrowserCanvasSurfaceDecision {
-    if (!this.ownerSequence.shouldFreeze(visibleRectangle)) return { kind: "normal" };
+    this.hudCollisionAnchor = null;
+    if (!this.ownerSequence.shouldFreeze(visibleRectangle, this.hudBlocksCollision)) return { kind: "normal" };
     this.activateFreezeFrame(tabId);
     const layout = this.nativeSink?.tabId === tabId
-      ? browserCanvasNativeWheelSinkLayout(this.nativeSink, ownerSize)
+      ? browserCanvasNativeWheelSinkLayout(this.nativeSink, ownerSize, this.host.getViewport().clipBounds)
       : null;
     return layout ? { kind: "sink", layout } : { kind: "frozen" };
   }
@@ -332,6 +340,19 @@ export class BrowserCanvasGestureController {
     }, BROWSER_CANVAS_WHEEL_IDLE_MS);
   }
 
+  hudLayoutChanged(): void {
+    const anchor = this.hudCollisionAnchor;
+    if (!anchor || this.ownerSequence.expired(this.now()) || this.host.hudOwnsPoint(anchor)) return;
+    this.hudCollisionAnchor = null;
+    this.host.requestSurfaceSync();
+  }
+
+  private readonly hudBlocksCollision = (point: Point): boolean => {
+    if (this.nativeSink || !this.host.hudOwnsPoint(point)) return false;
+    this.hudCollisionAnchor = point;
+    return true;
+  };
+
   private endIdleSequence(): void {
     if (this.host.shouldDeferIdleEnd()) {
       this.scheduleEnd();
@@ -342,6 +363,11 @@ export class BrowserCanvasGestureController {
 
   private activateFreezeFrame(tabId: string): void {
     if (this.freezeActive && this.freezeTabId === tabId) return;
+    // A gesture that started on the HUD skipped its initial capture. Refresh before hiding the page.
+    if (this.captureOnFreeze) {
+      this.captureOnFreeze = false;
+      this.refreshFrame();
+    }
     this.freezeActive = true;
     this.freezeTabId = tabId;
     this.sendFreezeFrame(tabId, true, this.frameStore.frameFor(tabId));

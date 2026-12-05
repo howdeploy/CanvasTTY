@@ -100,6 +100,16 @@ test("Settings and the launch/link dialogs are split out of the app's static imp
   );
 });
 
+test("embedded browser UI loads separately from the first paint", async () => {
+  const { metafile } = await bundleApp();
+  const { paths: eagerPaths } = staticallyReachableBytes(metafile, outputFor(metafile, "App.js"));
+  for (const name of ["BrowserCanvasHud", "BrowserCard"]) {
+    const chunk = Object.keys(metafile.outputs).find((path) => path.includes(`/${name}-`));
+    assert.ok(chunk, `${name} must have its own on-demand chunk`);
+    assert.ok(!eagerPaths.has(chunk), `${name} must stay off the first-paint dependency path`);
+  }
+});
+
 // Text that only Settings shows is kept next to it (not in the startup string table), so it loads with the Settings
 // chunk. Each entry: a module that must not be statically reachable from App.js, and an English string from it that
 // must not appear in any chunk App.js loads at startup.

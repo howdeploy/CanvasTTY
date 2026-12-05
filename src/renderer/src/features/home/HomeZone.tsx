@@ -73,6 +73,7 @@ interface HomeZoneProps {
   onRequestMedia(): Promise<void>;
   onRemoveMedia(): Promise<void>;
   onSettingsChange(patch: Partial<AppSettings>): Promise<void>;
+  onHomeTimeEditorPresenceChange?(present: boolean): void;
   onLayoutChange(layout: HomeWidgetPlacement[]): void;
   onGridSizeChange(gridSize: HomeGridSize): void;
   onPluginError(message: string): void;
@@ -116,6 +117,7 @@ export function HomeZone({
   onFocusSession,
   onRequestMedia,
   onSettingsChange,
+  onHomeTimeEditorPresenceChange,
   onRemoveMedia,
   onLayoutChange,
   onGridSizeChange,
@@ -335,7 +337,8 @@ export function HomeZone({
       );
     }
     if (widgetId === "core.clock") {
-      return <HomeClock locale={locale} now={now} settings={settings} onChange={onSettingsChange} />;
+      return <HomeClock locale={locale} now={now} settings={settings} onChange={onSettingsChange}
+        onEditorPresenceChange={onHomeTimeEditorPresenceChange} />;
     }
     if (widgetId === "core.media") {
       return (

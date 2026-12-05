@@ -195,7 +195,7 @@ export function PixelSkinPackCreator({ locale, onCreated }: {
         <div className="pixel-pack-dialog-backdrop" onPointerDown={(event) => {
           if (event.target === event.currentTarget && !installing) setOpen(false);
         }}>
-          <div className="pixel-pack-dialog" role="dialog" aria-modal="true" aria-labelledby="pixel-pack-title">
+          <div className="pixel-pack-dialog" role="dialog" aria-modal="true" aria-labelledby="pixel-pack-title" tabIndex={-1}>
             <div className="pixel-pack-dialog__header">
               <h2 id="pixel-pack-title">{ru ? "Новая тема / живой скин" : "New theme / live skin"}</h2>
               <button type="button" className="pixel-pack-dialog__close" onClick={() => setOpen(false)} disabled={installing} title={ru ? "Закрыть" : "Close"} aria-label={ru ? "Закрыть" : "Close"}>

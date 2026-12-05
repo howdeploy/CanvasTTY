@@ -1,3 +1,4 @@
+import type { BrowserCanvasHudPanelId } from "./browserCanvasHud.ts";
 import type { DesktopWindowCandidate, DesktopWindowViewport } from "./desktopWindows";
 import type { SkinMediaInfo } from "./skinMedia";
 import { CANVAS_LAUNCHER_ITEMS, PROVIDER_LABELS, isProviderId, type CanvasLauncherItemId, type ProviderId } from "./providerCatalog.ts";
@@ -1439,11 +1440,16 @@ export interface BrowserViewportClipBounds extends Size {
   y: number;
 }
 
+export interface BrowserCanvasHudPanelBounds extends BrowserViewportClipBounds {
+  id: BrowserCanvasHudPanelId;
+}
+
 export interface BrowserViewportBounds extends Size {
   x: number;
   y: number;
   surface: BrowserViewportSurface;
   clipBounds?: BrowserViewportClipBounds;
+  duoFooter?: true;
   canvasScale?: number;
   showAgentPresence?: boolean;
 }
@@ -2190,6 +2196,10 @@ export interface CanvasTTYApi {
     focus(): void;
     setInputFocused(focused: boolean): void;
     setViewport(bounds: BrowserViewportBounds): void;
+    requestHudWindow(panelId: BrowserCanvasHudPanelId): Promise<string | null>;
+    setHudLayout(panels: BrowserCanvasHudPanelBounds[]): void;
+    focusHudPanel(panelId: BrowserCanvasHudPanelId | null): Promise<boolean>;
+    onHudPanelClosed(listener: (id: BrowserCanvasHudPanelId) => void): () => void;
     onState(listener: (event: BrowserStateEvent) => void): () => void;
     onActivity(listener: (event: BrowserActivityStateEvent) => void): () => void;
     onCanvasWheel(listener: (event: BrowserCanvasWheelEvent) => void): () => void;
@@ -2415,6 +2425,10 @@ export const IPC = {
   browserFocus: "browser:focus",
   browserSetInputFocused: "browser:set-input-focused",
   browserSetViewport: "browser:set-viewport",
+  browserRequestHudWindow: "browser:request-hud-window",
+  browserSetHudLayout: "browser:set-hud-layout",
+  browserFocusHudPanel: "browser:focus-hud-panel",
+  browserHudPanelClosed: "browser:hud-panel-closed",
   browserState: "browser:state",
   browserActivity: "browser:activity",
   browserPageWheelDecision: "browser:page-wheel-decision",

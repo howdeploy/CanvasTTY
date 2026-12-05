@@ -22,6 +22,7 @@ import { attachMiddleButtonPasteGuard } from "./middleButtonPaste";
 import { createRafAccumulator } from "./rafAccumulator";
 
 interface PanState {
+  element: HTMLDivElement;
   pointerId: number;
   startClient: Point;
   startCamera: CameraState;
@@ -62,6 +63,8 @@ export interface CanvasPointerNavigationController {
   panning: boolean;
   marquee: CanvasMarqueeRect | null;
   groupNudge: Point | null;
+  handleHudPointerDown(event: React.PointerEvent<HTMLDivElement>): void;
+  handleHudPointerMove(event: React.PointerEvent<HTMLDivElement>): void;
   handlePointerDownCapture(event: React.PointerEvent<HTMLDivElement>): boolean;
   handleClickCapture(event: React.MouseEvent<HTMLDivElement>): boolean;
   handleAuxClickCapture(event: React.MouseEvent<HTMLDivElement>): boolean;
@@ -146,8 +149,7 @@ export function useCanvasPointerNavigation({
       suppressClick.current = true;
       window.setTimeout(() => { suppressClick.current = false; }, 0);
     }
-    const element = viewport.current;
-    if (element?.hasPointerCapture(state.pointerId)) element.releasePointerCapture(state.pointerId);
+    if (state.element.hasPointerCapture(state.pointerId)) state.element.releasePointerCapture(state.pointerId);
     panState.current = null;
     window.canvasTTY.canvasNavigation.setPointerGestureActive(false);
     setPanning(false);
@@ -163,7 +165,7 @@ export function useCanvasPointerNavigation({
     const pointerId = panState.current?.pointerId
       ?? marqueeState.current?.pointerId
       ?? groupDrag.current?.pointerId;
-    const element = viewport.current;
+    const element = panState.current?.element ?? viewport.current;
     if (pointerId !== undefined && element?.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
     if (panState.current) window.canvasTTY.canvasNavigation.setPointerGestureActive(false);
     panState.current = null;
@@ -374,6 +376,7 @@ export function useCanvasPointerNavigation({
     }
     event.currentTarget.setPointerCapture(event.pointerId);
     panState.current = {
+      element: event.currentTarget,
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
       startCamera: cameraRef.current,
@@ -489,6 +492,14 @@ export function useCanvasPointerNavigation({
     panning,
     marquee,
     groupNudge,
+    handleHudPointerDown(event) {
+      if (event.button === 1 || isMousePanBinding(event) || (event.button === 0 && canvasOverrideActiveRef.current)) {
+        startPan(event, true);
+      }
+    },
+    handleHudPointerMove(event) {
+      if (panState.current?.pointerId === event.pointerId) panTo(event.clientX, event.clientY);
+    },
     handlePointerDownCapture,
     handleClickCapture,
     handleAuxClickCapture,

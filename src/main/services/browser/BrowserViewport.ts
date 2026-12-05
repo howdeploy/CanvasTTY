@@ -19,12 +19,11 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
   const clipBounds = normalizeClipBounds(bounds.clipBounds, rendererZoomFactor);
   if (bounds.clipBounds !== undefined && !clipBounds) return null;
 
-  const width = Math.max(0, bounds.width) * rendererZoomFactor;
-  const height = Math.max(0, bounds.height) * rendererZoomFactor;
+  // Keep the native page size independent of its fractional position.
+  const width = Math.ceil(Math.max(0, bounds.width) * rendererZoomFactor);
+  const height = Math.ceil(Math.max(0, bounds.height) * rendererZoomFactor);
   const left = Math.floor(bounds.x * rendererZoomFactor);
   const top = Math.floor(bounds.y * rendererZoomFactor);
-  const right = width === 0 ? left : Math.ceil(bounds.x * rendererZoomFactor + width);
-  const bottom = height === 0 ? top : Math.ceil(bounds.y * rendererZoomFactor + height);
   const canvasScale = Number.isFinite(bounds.canvasScale)
     ? Math.min(MAX_BROWSER_PAGE_SCALE, Math.max(MIN_BROWSER_PAGE_SCALE, bounds.canvasScale!)) * rendererZoomFactor
     : rendererZoomFactor === 1 ? undefined : rendererZoomFactor;
@@ -32,10 +31,11 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
   return {
     x: left,
     y: top,
-    width: Math.max(0, right - left),
-    height: Math.max(0, bottom - top),
+    width,
+    height,
     surface: bounds.surface,
     ...(clipBounds ? { clipBounds } : {}),
+    ...(bounds.duoFooter === true ? { duoFooter: true } : {}),
     ...(canvasScale === undefined ? {} : { canvasScale }),
     showAgentPresence: bounds.showAgentPresence === true
   };
@@ -43,6 +43,7 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
 
 /** Two normalized viewports place the page exactly alike (the renderer reports sub-pixel moves that round the same). */
 export function sameBrowserViewport(a: BrowserViewportBounds, b: BrowserViewportBounds): boolean {
+  if (a.duoFooter !== b.duoFooter) return false;
   const clipA = a.clipBounds;
   const clipB = b.clipBounds;
   const sameClip = clipA === undefined || clipB === undefined
@@ -66,6 +67,26 @@ export function clipBrowserViewportBounds(
   const bottom = Math.min(hostBottom, clip ? clip.y + clip.height : hostBottom, bounds.y + bounds.height);
   if (right <= left || bottom <= top) return null;
   return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** The titlebar spans the window, so trimming its lower edge leaves a rectangular canvas. */
+export function clipBelowTitlebar(
+  bounds: BrowserViewportClipBounds,
+  titlebar: BrowserViewportClipBounds | null
+): BrowserViewportClipBounds | null {
+  if (!titlebar || bounds.y >= titlebar.y + titlebar.height) return bounds;
+  const y = titlebar.y + titlebar.height;
+  const height = bounds.y + bounds.height - y;
+  return height > 0 ? { ...bounds, y, height } : null;
+}
+
+export function clipAboveDuoFooter(
+  bounds: BrowserViewportClipBounds,
+  footerTop: number | undefined
+): BrowserViewportClipBounds | null {
+  if (footerTop === undefined || bounds.y + bounds.height <= footerTop) return bounds;
+  const height = footerTop - bounds.y;
+  return height > 0 ? { ...bounds, height } : null;
 }
 
 /** Native pointer relays return to the renderer's CSS coordinate space, including the zoom anchor. */

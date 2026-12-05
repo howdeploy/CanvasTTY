@@ -10,14 +10,12 @@ export function TextDiffView({
   before,
   after,
   locale,
-  labels,
-  marked = null
+  labels
 }: {
   before: string;
   after: string;
   locale: LocaleId;
   labels: { before: string; after: string };
-  marked?: { start: number; end: number } | null;
 }): React.JSX.Element {
   const rows = useMemo(() => {
     const lines = diffLines(before.split("\n"), after.split("\n"));
@@ -76,11 +74,7 @@ export function TextDiffView({
       ) : (
         <div
           key={`${row.kind}-${row.before ?? ""}-${row.after ?? ""}`}
-          className={[
-            "material-text-diff__row",
-            `material-text-diff__row--${row.kind}`,
-            marked && row.before !== null && row.before >= marked.start && row.before <= marked.end ? "material-text-diff__row--marked" : ""
-          ].filter(Boolean).join(" ")}
+          className={`material-text-diff__row material-text-diff__row--${row.kind}`}
           role="row"
         >
           <span className="material-text-diff__number">{row.before ?? ""}</span>

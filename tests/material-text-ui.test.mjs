@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { change, findAll, importWithFakeReact, tick } from "./helpers/fake-react.mjs";
@@ -223,4 +223,21 @@ test("a Duo guest sees the host's draft-backed text without draft actions", asyn
     const lines = findAll(tree(), (node) => node.props?.className === "material-text__line");
     assert.equal(lines[0].props.children, "original");
   }, { editing: false });
+});
+
+test("line markers take their color from the remark status", async () => {
+  await withEditor(async ({ props, render, settle, tree }) => {
+    props.remarking.remarks = ["open", "sent", "reported", "accepted"].map((status, index) => ({
+      id: `r${index}`, number: index + 1, status, target: { versionId: "v", anchor: { kind: "lines", start: index + 1, end: index + 1 } }
+    }));
+    render();
+    await settle();
+    const markers = findAll(tree(), (node) => node.props?.className?.includes?.("material-text__marker"));
+    assert.deepEqual(markers.map((marker) => /material-remark-status--(\w+)/.exec(marker.props.className)?.[1]),
+      ["open", "sent", "reported", "accepted"]);
+  }, { text: "one\ntwo\nthree\nfour\n", editing: false });
+  const css = await readFile(new URL("../src/renderer/src/styles/app.css", import.meta.url), "utf8");
+  const overrides = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, selector, body]) => selector.includes("material-text__marker") && /--marker\s*:/.test(body));
+  assert.deepEqual(overrides.map(([, selector]) => selector.trim()), [], "status classes alone must set the marker color");
 });

@@ -582,12 +582,6 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 .material-text__banner button { min-height: 2em; padding: .2em .65em; display: inline-flex; align-items: center; gap: .35em; border-radius: .5em; color: var(--text-dark); background: color-mix(in srgb, var(--text-dark) 12%, transparent); cursor: pointer; font-weight: 850; }
 .material-text__banner--conflict { color: white; background: color-mix(in srgb, var(--danger) 82%, black); }
 .material-text__banner--conflict button { color: white; background: rgba(255,255,255,.14); }
-.material-text__whole { flex: none; padding: .4em .7em; display: flex; flex-wrap: wrap; align-items: center; gap: .4em; border-bottom: 1px solid rgba(255,255,255,.06); color: var(--text-muted-on-dark); }
-.material-text__chip, .material-text__marker { --marker: var(--accent); }
-.material-text__chip--sent, .material-text__marker--sent { --marker: var(--blue); }
-.material-text__chip--reported, .material-text__marker--reported { --marker: var(--yellow); }
-.material-text__chip--accepted, .material-text__marker--accepted { --marker: var(--success); }
-.material-text__chip { min-height: 1.8em; padding: 0 .5em; border-radius: .45em; color: var(--text-dark); background: var(--marker); cursor: pointer; font: 850 .95em/1 var(--font-mono); }
 .material-text__scroller { position: relative; flex: 1; min-height: 0; overflow: auto; font: 500 1em/var(--material-text-row) var(--font-mono); cursor: text; user-select: text; scrollbar-width: thin; }
 .material-text--drawing .material-text__scroller { cursor: crosshair; user-select: none; touch-action: none; }
 .material-text__rows { position: relative; min-width: 100%; }
@@ -612,7 +606,6 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 .material-text-diff__sign { user-select: none; }
 .material-text-diff__row--added { background: color-mix(in srgb, var(--success) 18%, transparent); }
 .material-text-diff__row--removed { background: color-mix(in srgb, var(--danger) 18%, transparent); }
-.material-text-diff__row--marked { box-shadow: inset 3px 0 0 var(--pink); }
 .material-text-diff__skip { padding: .15em 1em; color: var(--text-muted-on-dark); background: rgba(255,255,255,.04); font-style: italic; }
 .material-text-diff__empty { margin: auto; padding: 1em; color: var(--text-muted-on-dark); text-align: center; }
 .material-text-diff__legend { position: sticky; top: 0; z-index: 1; padding: .3em 1em; display: flex; flex-wrap: wrap; gap: 1.2em; color: var(--text-muted-on-dark); background: var(--surface-soft); font-family: inherit; }

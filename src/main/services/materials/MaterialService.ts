@@ -1303,10 +1303,9 @@ function anchorFits(material: StoredMaterial, anchor: RemarkAnchor): boolean {
   switch (anchor.kind) {
     case "whole": return true;
     case "lines": return material.kind === "text";
-    case "time": return material.kind === "video" || material.kind === "audio";
-    case "page": return material.kind === "pdf";
     case "region":
     case "point": return material.kind === "image";
+    default: return false;
   }
 }
 

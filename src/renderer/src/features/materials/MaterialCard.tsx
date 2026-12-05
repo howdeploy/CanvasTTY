@@ -79,7 +79,8 @@ export function MaterialCard({
   const [editing, setEditing] = useState(false);
   const [textReadable, setTextReadable] = useState(true);
   const pendingText = useRef(false);
-  const editable = material.kind === "text" && material.location !== null && material.state === "ready" && textReadable;
+  const sharedGuest = useSyncExternalStore(duoWorkspace.subscribe, duoDocumentGuest);
+  const editable = !sharedGuest && material.kind === "text" && material.location !== null && material.state === "ready" && textReadable;
   const version = latestVersionNumber(material);
   const openRemarks = remarking.remarks.filter(remarkNeedsWork).length;
   const cardRemarks = material.state === "ready"
@@ -351,7 +352,7 @@ export function MaterialCard({
           style={confirmingRemoval ? { display: "none" } : undefined}>
           <MaterialBody material={material} locale={locale} remarking={remarking} remarkActions={remarkActions}
             staleVersionIds={staleVersionIds} editing={editing} onEditingChange={setEditing} onTextReadable={setTextReadable}
-            onPendingText={(pending) => { pendingText.current = pending; }}
+            textReadOnly={sharedGuest} onPendingText={(pending) => { pendingText.current = pending; }}
             onAction={onAction} />
         </div>
       )}
@@ -377,6 +378,11 @@ export function MaterialCard({
   );
 }
 
+const duoDocumentGuest = (): boolean => {
+  const state = duoWorkspace.get().reply?.state;
+  return state?.role === "guest" && Boolean(state.documentSync);
+};
+
 const duoMediaContext = ():string => {
   const view=duoWorkspace.get(),state=view.reply?.state;
   return state?.role==='guest'&&state.documentSync ? `${state.workspaceId}:${view.connected}` : '';
@@ -391,6 +397,7 @@ function MaterialBody({
   editing,
   onEditingChange,
   onTextReadable,
+  textReadOnly,
   onPendingText,
   onAction
 }: {
@@ -402,6 +409,7 @@ function MaterialBody({
   editing: boolean;
   onEditingChange(editing: boolean): void;
   onTextReadable(readable: boolean): void;
+  textReadOnly: boolean;
   onPendingText(pending: boolean): void;
   onAction(id: string, action: MaterialCommand): void;
 }): React.JSX.Element {
@@ -491,7 +499,7 @@ function MaterialBody({
     return (
       <TextMaterialBody material={material} locale={locale} remarking={remarking} remarkActions={remarkActions}
         staleVersionIds={staleVersionIds} editing={editing} onEditingChange={onEditingChange} onReadable={onTextReadable}
-        onPendingText={onPendingText} />
+        readOnly={textReadOnly} onPendingText={onPendingText} />
     );
   }
   const unplaced = remarking.remarks.filter((remark) => remark.target.anchor.kind !== "whole");

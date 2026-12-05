@@ -208,3 +208,19 @@ test("late draft failures do not undo discard", async () => {
     assert.equal(editor().props.value, "original\n");
   });
 });
+
+test("a Duo guest sees the host's draft-backed text without draft actions", async () => {
+  await withEditor(async ({ id, service, props, render, settle, button, tree }) => {
+    await service.writeDraft(id, { baseHash: (await service.readText(id, null)).content.hash, text: "host draft\n" });
+    render();
+    await settle();
+    assert.ok(button("Continue editing"), "the host keeps its draft actions");
+    props.readOnly = true;
+    render();
+    await settle();
+    assert.equal(button("Continue editing"), undefined);
+    assert.equal(button("Discard edits"), undefined);
+    const lines = findAll(tree(), (node) => node.props?.className === "material-text__line");
+    assert.equal(lines[0].props.children, "original");
+  }, { editing: false });
+});

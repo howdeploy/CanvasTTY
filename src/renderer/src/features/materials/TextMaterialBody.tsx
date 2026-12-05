@@ -40,6 +40,7 @@ export function TextMaterialBody({
   remarkActions,
   staleVersionIds,
   editing,
+  readOnly = false,
   onEditingChange,
   onReadable,
   onPendingText
@@ -50,6 +51,7 @@ export function TextMaterialBody({
   remarkActions: MaterialRemarkActions;
   staleVersionIds: ReadonlySet<string>;
   editing: boolean;
+  readOnly?: boolean;
   onEditingChange(editing: boolean): void;
   onReadable(readable: boolean): void;
   onPendingText?(pending: boolean): void;
@@ -277,7 +279,7 @@ export function TextMaterialBody({
   }
   if (!live) return <div className="material-text material-text--loading">{t(locale, "materialTextLoading")}</div>;
 
-  const draftNotice = material.draftError && (
+  const draftNotice = !readOnly && material.draftError && (
     <div className="material-text__banner material-text__banner--conflict" role="alert">
       {t(locale, "materialTextDraftUnavailable")}
     </div>
@@ -361,7 +363,7 @@ export function TextMaterialBody({
       {draftNotice}
       {syntax.plain && <div className="material-text__highlight-note" role="status">{t(locale, "materialTextPlainPreview")}</div>}
       {failureText && <div className="material-text__banner material-text__banner--conflict" role="alert">{failureText}</div>}
-      {(material.draft || state !== "clean") && (
+      {!readOnly && (material.draft || state !== "clean") && (
         <div className="material-text__banner" role="status">
           <span>{t(locale, "materialTextDraftBanner")}</span>
           <button type="button" onClick={() => onEditingChange(true)}><UiIcon name="pencil" size="1em" />{t(locale, "materialTextContinue")}</button>

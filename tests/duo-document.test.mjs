@@ -378,3 +378,35 @@ test('a skin cache key must match the source before local or guest IO starts', a
   assert.equal(reads, 0);
   assert.deepEqual(await scoped('local'), new Uint8Array([7]));
 });
+
+test('a guest reads shared text from the host but cannot save it or touch its drafts', async () => {
+  const content = {text:'{"from":"host"}\n', hash:'h1', eol:'lf', bom:false, editable:true, byteSize:17};
+  const hostCalls = [];
+  const service = new DuoDocumentService({get:initial}, async (channel, args) => {
+    hostCalls.push({channel, args});
+    if (channel === IPC.materialsReadText) return {ok:true, content};
+    throw Error('unexpected host capability ' + channel);
+  });
+  const hostOnly = [
+    [IPC.materialsSaveText, ['m1', {baseHash:'h1', text:'guest'}]],
+    [IPC.materialsReadDraft, ['m1']],
+    [IPC.materialsWriteDraft, ['m1', {baseHash:'h1', text:'guest'}]],
+    [IPC.materialsDiscardDraft, ['m1']]
+  ];
+  assert.deepEqual(await service.resource(IPC.materialsReadText, ['m1', null], () => false, false), {value:{ok:true, content}});
+  for (const [channel, args] of hostOnly) await assert.rejects(service.resource(channel, args, () => true, true), /not shared/);
+
+  const state = {role:'guest', workspaceId:'text-room', documentSync:true};
+  const router = createDuoDocumentRouter(async (channel, request) => {
+    if (channel === IPC.settingsGet) return initial();
+    if (channel === IPC.duoCommand) return {state, snapshot:{result:await service.resource(request.channel, request.args, () => false, false)}};
+    throw Error('guest-local capability ' + channel);
+  }, () => {});
+  await router.accept({state, snapshot:{document:{settings:pickDuoSettings(initial()), materials, plugins:[], browser}}});
+  assert.deepEqual(await router.invoke(IPC.materialsReadText, 'm1', null), {ok:true, content});
+  for (const [channel, args] of hostOnly) await assert.rejects(router.invoke(channel, ...args), /хозяином/);
+  assert.deepEqual(hostCalls, [
+    {channel:IPC.materialsReadText, args:['m1', null]},
+    {channel:IPC.materialsReadText, args:['m1', null]}
+  ]);
+});

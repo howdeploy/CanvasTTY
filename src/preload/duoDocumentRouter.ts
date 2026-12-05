@@ -3,7 +3,7 @@ import type { DuoReply } from '../shared/canvasDuo';
 import { DUO_SETTINGS_KEYS, duoSettingsOps, type DuoDocument, type DuoDocumentOp } from '../shared/duoDocument';
 import { MAX_WALLPAPER_PACKAGE_BYTES } from '../shared/wallpaper';
 import { readDuoResource } from '../shared/readDuoResource';
-import { DUO_RESOURCE_TRANSFER_LIMIT, DUO_READ_CHANNELS, DUO_WRITE_CHANNELS, DUO_LOCAL_BROWSER_SENDS } from '../shared/duoResources';
+import { DUO_RESOURCE_TRANSFER_LIMIT, DUO_READ_CHANNELS, DUO_WRITE_CHANNELS, DUO_HOST_ONLY_CHANNELS, DUO_LOCAL_BROWSER_SENDS } from '../shared/duoResources';
 
 /** Routes only explicit Canvas capabilities. The global API and the local profile are never replaced. */
 export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Promise<any>,emit:(channel:string,payload:any)=>void){
@@ -183,7 +183,7 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
     }
     if(channel===IPC.dialogPickDirectory&&demo)return raw(channel,...args);
     if(DUO_READ_CHANNELS.has(channel)||DUO_WRITE_CHANNELS.has(channel))return resource(channel,args);
-    if(channel.startsWith('plugins:')||channel===IPC.filesOpenFolder||channel===IPC.dialogPickDirectory||channel===IPC.materialsPick||channel===IPC.materialsPaste)throw Error('Это действие выполняется хозяином общего Canvas.');
+    if(channel.startsWith('plugins:')||channel===IPC.filesOpenFolder||channel===IPC.dialogPickDirectory||channel===IPC.materialsPick||channel===IPC.materialsPaste||DUO_HOST_ONLY_CHANNELS.has(channel))throw Error('Это действие выполняется хозяином общего Canvas.');
     return raw(channel,...args);
   };
   return {invoke,resource,accept,localEvent:(channel:string,payload:any):any=>{

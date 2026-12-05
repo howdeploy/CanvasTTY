@@ -430,8 +430,10 @@ export class MaterialService {
           return checked.identity !== latest.identity || checked.mode !== latest.mode ? failure("write-failed") : null;
         });
         if (blocked) return blocked;
-      } catch {
-        return failure("write-failed");
+      } catch (error) {
+        await this.refreshLive(material, true).catch(() => undefined);
+        this.changed();
+        return failure(saveFailure(error));
       }
       try {
         await this.dropDraftStrict(id);
@@ -1051,7 +1053,16 @@ export class MaterialService {
     const read = await readBounded(resolved, TEXT_EDIT_LIMIT);
     if (!read.ok) return read;
     const content = decodeText(read.bytes);
-    if (content?.editable) content.editable = await access(resolved, constants.W_OK).then(() => true, () => false);
+    if (content?.editable) {
+      const writable = (target: string): Promise<boolean> => access(target, constants.W_OK).then(() => true, () => false);
+      const reason = !(await writable(resolved)) ? "file"
+        : !(await writable(dirname(resolved))) ? "folder"
+        : read.links > 1 ? "hard-link" : null;
+      if (reason) {
+        content.editable = false;
+        content.readOnlyReason = reason;
+      }
+    }
     return content ? { ok: true, content, mode: read.mode, identity: read.identity } : failure("not-text");
   }
 
@@ -1285,6 +1296,16 @@ function remarkTransitionAllowed(from: MaterialRemark["status"], to: NonNullable
 function tooLargeEdit(edit: unknown, limit = TEXT_EDIT_LIMIT): boolean {
   const text = (edit as { text?: unknown } | null)?.text;
   return typeof text === "string" && Buffer.byteLength(text, "utf8") > limit;
+}
+
+function saveFailure(error: unknown): MaterialFailure {
+  switch ((error as NodeJS.ErrnoException | null)?.code) {
+    case "ENOENT": return "unavailable";
+    case "ELOOP":
+    case "EISDIR":
+    case "ENOTDIR": return "not-a-file";
+    default: return "write-failed";
+  }
 }
 
 function allowsUnversioned(edit: unknown): boolean {

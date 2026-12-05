@@ -1,4 +1,4 @@
-import type { MaterialFailure, MaterialRemark, MaterialText, RemarkAnchor, RemarkStatus } from "../../../../shared/contracts.ts";
+import type { MaterialFailure, MaterialRemark, MaterialText, MaterialTextReadOnlyReason, RemarkAnchor, RemarkStatus } from "../../../../shared/contracts.ts";
 
 export const TEXT_ROW_HEIGHT = 18;
 export const TEXT_OVERSCAN = 24;
@@ -76,13 +76,24 @@ export function followLive(edit: TextEditBase, live: MaterialText): TextEditBase
   return { baseHash: live.hash, baseText: live.text, text: live.text };
 }
 
-export type TextFailureKey = "materialTextTooLarge" | "materialTextNotText" | "materialTextReadOnly" | "materialTextWriteFailed" | "materialUnreadable";
+export type TextFailureKey = "materialTextTooLarge" | "materialTextNotText" | "materialTextSaveBlocked" | "materialTextWriteFailed" | "materialUnreadable";
+
+export function readOnlyKey(reason: MaterialTextReadOnlyReason | undefined): TextReadOnlyKey {
+  switch (reason) {
+    case "line-endings": return "materialTextReadOnly";
+    case "folder": return "materialTextReadOnlyFolder";
+    case "hard-link": return "materialTextReadOnlyLinks";
+    default: return "materialTextReadOnlyFile";
+  }
+}
+
+export type TextReadOnlyKey = "materialTextReadOnly" | "materialTextReadOnlyFile" | "materialTextReadOnlyFolder" | "materialTextReadOnlyLinks";
 
 export function textFailureKey(reason: MaterialFailure): TextFailureKey {
   switch (reason) {
     case "too-large": return "materialTextTooLarge";
     case "not-text": return "materialTextNotText";
-    case "read-only": return "materialTextReadOnly";
+    case "read-only": return "materialTextSaveBlocked";
     case "write-failed": return "materialTextWriteFailed";
     default: return "materialUnreadable";
   }

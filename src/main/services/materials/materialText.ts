@@ -25,12 +25,14 @@ export function decodeText(bytes: Uint8Array): MaterialText | null {
   const crlf = raw.match(/\r\n/g)?.length ?? 0;
   const lf = (raw.match(/\n/g)?.length ?? 0) - crlf;
   const loneCarriageReturn = /\r(?!\n)/.test(raw);
+  const editable = !loneCarriageReturn && !(crlf > 0 && lf > 0);
   return {
     text: raw.replace(/\r\n?/g, "\n"),
     hash,
     eol: crlf > 0 && lf === 0 ? "crlf" : "lf",
     bom,
-    editable: !loneCarriageReturn && !(crlf > 0 && lf > 0),
+    editable,
+    ...(editable ? {} : { readOnlyReason: "line-endings" as const }),
     byteSize: bytes.length
   };
 }
@@ -49,7 +51,7 @@ export function parseTextEdit(value: unknown, limit = TEXT_EDIT_LIMIT): Material
   return { baseHash, text };
 }
 
-export type BoundedRead = { ok: true; bytes: Buffer; mode: number; identity: string } | { ok: false; reason: MaterialFailure };
+export type BoundedRead = { ok: true; bytes: Buffer; mode: number; identity: string; links: number } | { ok: false; reason: MaterialFailure };
 
 export async function readBounded(path: string, limit: number, partial = false): Promise<BoundedRead> {
   const flags = READ_FILE_FLAGS;
@@ -77,7 +79,7 @@ export async function readBounded(path: string, limit: number, partial = false):
       offset += bytesRead;
     }
     if (!partial && offset > limit) return { ok: false, reason: "too-large" };
-    return { ok: true, bytes: buffer.subarray(0, offset), mode: Number(info.mode & 0o7777n), identity: `${info.dev}:${info.ino}` };
+    return { ok: true, bytes: buffer.subarray(0, offset), mode: Number(info.mode & 0o7777n), identity: `${info.dev}:${info.ino}`, links: Number(info.nlink) };
   } catch {
     return { ok: false, reason: "unreadable" };
   } finally {

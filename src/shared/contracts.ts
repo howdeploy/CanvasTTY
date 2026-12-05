@@ -327,8 +327,11 @@ export interface MaterialText {
   eol: "lf" | "crlf";
   bom: boolean;
   editable: boolean;
+  readOnlyReason?: MaterialTextReadOnlyReason;
   byteSize: number;
 }
+
+export type MaterialTextReadOnlyReason = "line-endings" | "file" | "folder" | "hard-link";
 
 export interface MaterialTextEdit {
   baseHash: string;

@@ -69,7 +69,8 @@ test("short reads preserve bytes", async () => {
       ok: true,
       bytes,
       mode: Number(info.mode & 0o7777n),
-      identity: `${info.dev}:${info.ino}`
+      identity: `${info.dev}:${info.ino}`,
+      links: 1
     });
   });
 });

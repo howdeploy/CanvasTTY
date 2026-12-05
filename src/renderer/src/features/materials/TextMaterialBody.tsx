@@ -15,6 +15,7 @@ import {
   lineMarkers,
   TEXT_ROW_HEIGHT,
   textEditState,
+  readOnlyKey,
   textFailureKey,
   visibleRows
 } from "./materialTextModel";
@@ -308,7 +309,7 @@ export function TextMaterialBody({
             <button type="button" onClick={() => void save(null, true)}>{t(locale, "materialTextSaveUnkept")}</button>
           </div>
         )}
-        {!live.editable && <div className="material-text__banner" role="status">{t(locale, "materialTextReadOnly")}</div>}
+        {!live.editable && <div className="material-text__banner" role="status">{t(locale, readOnlyKey(live.readOnlyReason))}</div>}
         {showingDiff && draftText !== null ? (
           <TextDiffView before={live.text} after={draftText} locale={locale}
             labels={{ before: t(locale, "materialTextOnDisk"), after: t(locale, "materialTextYours") }} />

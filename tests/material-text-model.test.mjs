@@ -7,6 +7,7 @@ import {
   lineMarkers,
   TEXT_MARKER_LANES,
   textEditState,
+  readOnlyKey,
   textFailureKey,
   visibleRows
 } from "../src/renderer/src/features/materials/materialTextModel.ts";
@@ -117,4 +118,14 @@ test("the diff view renders a measured window instead of every row at once", asy
   const source = await readFile(new URL("../src/renderer/src/features/materials/TextDiffView.tsx", import.meta.url), "utf8");
   assert.match(source, /rows\.slice\(first, last\)/);
   assert.match(source, /offsetHeight/);
+});
+
+test("a read-only text names its real reason", async () => {
+  const { en } = await import("../src/renderer/src/lib/i18n.ts").then((module) => ({ en: (key) => module.t("en", key) }));
+  assert.equal(en(readOnlyKey("line-endings")), "Mixed line endings — edit this file in your editor");
+  assert.equal(en(readOnlyKey("file")), "This file is read-only");
+  assert.equal(en(readOnlyKey(undefined)), "This file is read-only");
+  assert.match(en(readOnlyKey("folder")), /folder is read-only/);
+  assert.match(en(readOnlyKey("hard-link")), /hard links/);
+  assert.equal(textFailureKey("read-only"), "materialTextSaveBlocked");
 });

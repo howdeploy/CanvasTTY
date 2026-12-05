@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs, { chmod, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import fs, { chmod, link, mkdir, readdir, readFile, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
@@ -72,7 +72,7 @@ test("staged saves detect replacement files", async () => {
     );
     assert.deepEqual(saved, { ok: false, reason: "write-failed" });
     assert.equal(await readFile(file, "utf8"), "original\n");
-    assert.equal((await stat(file)).mode & 0o777, 0o600);
+    if (process.platform !== "win32") assert.equal((await stat(file)).mode & 0o777, 0o600);
     assert.deepEqual(await readdir(work), ["notes.txt"]);
   });
 });
@@ -112,7 +112,7 @@ test("saving replaces the file atomically, keeps its mode and line endings, and 
     const saved = await service.saveText(notes.id, { baseHash: base.hash, text: "one\ntwo\nthree\n" });
     assert.equal(saved.ok, true);
     assert.equal(await readFile(join(work, "notes.txt"), "utf8"), "one\r\ntwo\r\nthree\r\n");
-    assert.equal((await stat(join(work, "notes.txt"))).mode & 0o777, 0o640);
+    if (process.platform !== "win32") assert.equal((await stat(join(work, "notes.txt"))).mode & 0o777, 0o640);
     assert.equal(saved.previous.reason, "edit");
     assert.equal((await service.readText(notes.id, saved.previous.id)).content.text, "one\ntwo\n");
     assert.deepEqual((await readdir(work)).sort(), ["notes.txt"]);
@@ -154,6 +154,37 @@ test("staged saves respect revoked write access", { skip: process.platform === "
     assert.equal(after.dev, before.dev);
     assert.equal(Number(after.mode & 0o777n), 0o444);
     assert.deepEqual(await readdir(work), ["notes.txt"]);
+  });
+});
+
+test("a file in a read-only folder is read-only and refuses saves without a version", { skip: process.platform === "win32" }, async () => {
+  await withText(async ({ service, work, add }) => {
+    const notes = await add("notes.txt", "before\n");
+    await chmod(work, 0o555);
+    try {
+      const base = (await service.readText(notes.id, null)).content;
+      assert.equal(base.editable, false);
+      assert.equal(base.readOnlyReason, "folder");
+      assert.deepEqual(await service.saveText(notes.id, { baseHash: base.hash, text: "after\n" }), { ok: false, reason: "read-only" });
+      assert.equal(await readFile(join(work, "notes.txt"), "utf8"), "before\n");
+      assert.equal(service.material(notes.id).versions.length, 0);
+    } finally {
+      await chmod(work, 0o755);
+    }
+  });
+});
+
+test("a file with hard links is read-only and refuses saves without a version", { skip: process.platform === "win32" }, async () => {
+  await withText(async ({ service, work, add }) => {
+    const notes = await add("notes.txt", "shared\n");
+    await link(join(work, "notes.txt"), join(work, "alias.txt"));
+    const base = (await service.readText(notes.id, null)).content;
+    assert.equal(base.editable, false);
+    assert.equal(base.readOnlyReason, "hard-link");
+    assert.deepEqual(await service.saveText(notes.id, { baseHash: base.hash, text: "mine\n" }), { ok: false, reason: "read-only" });
+    assert.equal(await readFile(join(work, "alias.txt"), "utf8"), "shared\n");
+    assert.equal((await stat(join(work, "notes.txt"))).nlink, 2);
+    assert.equal(service.material(notes.id).versions.length, 0);
   });
 });
 
@@ -641,4 +672,25 @@ test("the persistence-off cleanup never rejects the draft queue", async () => {
     await chmod(draftsDir, 0o700);
     assert.deepEqual(rejections, []);
   });
+});
+
+test("a save that loses its folder or meets a link reports that, not a write failure", async () => {
+  for (const [code, reason] of [["ENOENT", "unavailable"], ["ELOOP", "not-a-file"], ["EIO", "write-failed"]]) {
+    await withText(async ({ service, add }) => {
+      const notes = await add("notes.txt", "original\n");
+      const base = (await service.readText(notes.id, null)).content;
+      const originalOpen = fs.open;
+      fs.open = async (...args) => {
+        if (String(args[0]).includes(".canvastty-")) throw Object.assign(new Error(code), { code });
+        return originalOpen(...args);
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.deepEqual(await service.saveText(notes.id, { baseHash: base.hash, text: "mine\n" }), { ok: false, reason });
+      } finally {
+        fs.open = originalOpen;
+        syncBuiltinESMExports();
+      }
+    });
+  }
 });

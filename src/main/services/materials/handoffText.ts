@@ -206,7 +206,7 @@ export function excerptLines(text: string, start: number, end: number): HandoffT
   for (let index = start - 1; index < last; index += 1) {
     const line = all[index];
     if (lines.length >= EXCERPT_LINE_LIMIT || used + line.length > EXCERPT_CHAR_LIMIT) {
-      if (lines.length === 0) lines.push(line.slice(0, EXCERPT_CHAR_LIMIT));
+      if (lines.length === 0) lines.push(line.slice(0, EXCERPT_CHAR_LIMIT).replace(/[\uD800-\uDBFF]$/, ""));
       truncated = true;
       break;
     }

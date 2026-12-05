@@ -180,3 +180,11 @@ test("long excerpts are cut and say so", () => {
   assert.equal(excerptLines("x".repeat(10_000), 1, 1).lines[0].length, 4_000);
   assert.equal(excerptLines("one", 5, 6), null);
 });
+
+test("a cut excerpt never ends inside a surrogate pair", () => {
+  const line = `${"a".repeat(3_999)}😀${"b".repeat(100)}`;
+  const [cut] = excerptLines(line, 1, 1).lines;
+  assert.equal(cut, "a".repeat(3_999));
+  assert.equal(cut.isWellFormed(), true);
+  assert.equal(excerptLines(`${"a".repeat(3_998)}😀b`, 1, 1).lines[0], `${"a".repeat(3_998)}😀`);
+});

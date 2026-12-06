@@ -218,9 +218,10 @@ export function excerptLines(text: string, start: number, end: number): HandoffT
 
 function excerptBlock(excerpt: HandoffTextExcerpt, locale: LocaleId): string[] {
   const strings = STRINGS[locale];
-  const longest = Math.max(0, ...excerpt.lines.flatMap((line) => (line.match(/`+/g) ?? []).map((run) => run.length)));
+  const lines = excerpt.lines.map(terminalSafe);
+  const longest = Math.max(0, ...lines.flatMap((line) => (line.match(/`+/g) ?? []).map((run) => run.length)));
   const fence = "`".repeat(Math.max(3, longest + 1));
-  return [strings.excerpt, fence, ...excerpt.lines, fence, ...(excerpt.truncated ? [strings.excerptCut] : [])];
+  return [strings.excerpt, fence, ...lines, fence, ...(excerpt.truncated ? [strings.excerptCut] : [])];
 }
 
 function imageBlock(input: HandoffTextInput): string {

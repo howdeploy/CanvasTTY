@@ -172,6 +172,20 @@ test("line remarks name their lines and quote them from the remarked version", (
   assert.match(text, /These lines in that version:\n````\nIntro with ```code```\nLast\n````\n/);
 });
 
+test("a control character between backticks cannot shorten the excerpt fence", () => {
+  const excerpt = excerptLines("``\u001b`` here", 1, 1);
+  const text = handoffText(input({
+    locale: "en",
+    remarks: [{
+      number: 1,
+      text: "Fix.",
+      target: { name: "notes.md", versionNumber: 1, anchor: { kind: "lines", start: 1, end: 1 }, natural: null, file: "1-notes-v1.md", marked: null, crop: null, location: "/work/notes.md", excerpt },
+      reference: null
+    }]
+  }));
+  assert.match(text, /These lines in that version:\n`````\n```` here\n`````\n/);
+});
+
 test("long excerpts are cut and say so", () => {
   const long = Array.from({ length: EXCERPT_LINE_LIMIT + 10 }, (_, index) => `line ${index + 1}`).join("\n");
   const excerpt = excerptLines(long, 1, EXCERPT_LINE_LIMIT + 10);

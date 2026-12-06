@@ -43,7 +43,7 @@ test("diff scroll survives deferred updates", () => {
   }
 });
 
-async function withEditor(run, { name = "notes.txt", text = "original\n", editing = true } = {}) {
+async function withEditor(run, { name = "notes.txt", text = "original\n", editing = true, readText = (content) => async () => content } = {}) {
   await withMaterials(async ({ service, work }) => {
     await writeFile(join(work, name), text);
     const { added: [id] } = await service.addPaths([join(work, name)], { x: 0, y: 0 });
@@ -55,7 +55,7 @@ async function withEditor(run, { name = "notes.txt", text = "original\n", editin
       setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
       clearTimeout(timer) { timers.delete(timer); },
       canvasTTY: { materials: {
-        readText: async () => content,
+        readText: readText(content),
         readDraft: async (...args) => service.readDraft(...args),
         writeDraft: (...args) => service.writeDraft(...args),
         discardDraft: async (...args) => service.discardDraft(...args)
@@ -240,4 +240,24 @@ test("line markers take their color from the remark status", async () => {
   const overrides = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
     .filter(([, selector, body]) => selector.includes("material-text__marker") && /--marker\s*:/.test(body));
   assert.deepEqual(overrides.map(([, selector]) => selector.trim()), [], "status classes alone must set the marker color");
+});
+
+test("a text read that is rejected shows a failure with Reload instead of loading forever", async () => {
+  let reads = 0;
+  const notices = (tree) => findAll(tree, (node) => node.props?.icon === "error");
+  await withEditor(async ({ settle, tree, button }) => {
+    assert.equal(notices(tree()).length, 1);
+    button("Reload").props.onClick();
+    await settle();
+    assert.equal(notices(tree()).length, 0);
+    assert.equal(findAll(tree(), (node) => node.props?.className?.includes?.("material-text__scroller")).length, 1);
+    assert.equal(reads, 2);
+  }, {
+    editing: false,
+    readText: (content) => async () => {
+      reads += 1;
+      if (reads === 1) throw new Error("the Duo workspace changed during the read");
+      return content;
+    }
+  });
 });

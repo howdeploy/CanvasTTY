@@ -67,6 +67,7 @@ export function TextMaterialBody({
   const [notice, setNotice] = useState<Notice>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [viewport, setViewport] = useState({ top: 0, height: 360 });
+  const [readAttempt, setReadAttempt] = useState(0);
   const scroller = useRef<HTMLDivElement>(null);
   const request = useRef(0);
   const liveRef = useRef(live);
@@ -101,8 +102,14 @@ export function TextMaterialBody({
       setFailure(result.ok ? null : result.reason);
       onReadableRef.current(result.ok && !material.draftError);
       if (!result.ok) onEditingChangeRef.current(false);
+    }, () => {
+      if (id !== request.current) return;
+      setLive(null);
+      setFailure("unreadable");
+      onReadableRef.current(false);
+      onEditingChangeRef.current(false);
     });
-  }, [material.id, material.liveRevision, material.state, material.draftError]);
+  }, [material.id, material.liveRevision, material.state, material.draftError, readAttempt]);
 
   const flushDraft = (): void => {
     if (draftTimer.current !== null) window.clearTimeout(draftTimer.current);
@@ -275,7 +282,11 @@ export function TextMaterialBody({
         icon="error"
         title={t(locale, textFailureKey(failure))}
         hint={material.byteSize !== null ? formatBytes(material.byteSize, locale) : ""}
-      />
+      >
+        {failure !== "too-large" && failure !== "not-text" && (
+          <button type="button" onClick={() => setReadAttempt((attempt) => attempt + 1)}>{t(locale, "reload")}</button>
+        )}
+      </MaterialNotice>
     );
   }
   if (!live) return <div className="material-text material-text--loading">{t(locale, "materialTextLoading")}</div>;

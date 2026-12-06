@@ -9,7 +9,15 @@ const visible = source.slice(cardStart, source.indexOf("/>", cardStart)).match(/
 assert.ok(visible, "test executes the production BrowserCard visibility decision");
 const nativeContentVisible = source.match(/const nativeContentVisible = ([\s\S]*?);/)?.[1];
 assert.ok(nativeContentVisible, "test executes the shared native content visibility decision");
-const evaluateVisibility = new Function("state", `with (state) { const nativeContentVisible = (${nativeContentVisible}); return (${visible}); }`);
+const preview = source.slice(cardStart, source.indexOf("/>", cardStart)).match(/\bpreviewAllowed=\{([^}]+)\}/)?.[1];
+const previewAllowed = source.match(/const browserPreviewAllowed = ([\s\S]*?);/)?.[1];
+assert.ok(preview && previewAllowed);
+const evaluate = new Function("state", `with (state) {
+  const browserPreviewAllowed = (${previewAllowed});
+  const nativeContentVisible = (${nativeContentVisible});
+  return { visible: (${visible}), preview: (${preview}) };
+}`);
+const evaluateVisibility = state => evaluate(state).visible;
 
 const unobstructed = {
   browserViewVisible: true,
@@ -18,10 +26,18 @@ const unobstructed = {
   contextMenu: null,
   regionEditor: null,
   commandPaletteOpen: false,
-  radialLauncher: null,
-  browserOccluded: false,
-  browserUnderOverlay: false
+  radialLauncher: null
 };
+
+test("Edit HOME suspends previews and closing it restores previews under a menu", () => {
+  const state = { ...unobstructed, contextMenu: {} };
+  assert.deepEqual(evaluate(state), { visible: false, preview: true });
+  state.homeEditing = true;
+  assert.deepEqual(evaluate(state), { visible: false, preview: false });
+  state.homeEditing = false;
+  assert.deepEqual(evaluate(state), { visible: false, preview: true });
+  assert.equal(evaluate({ ...state, fullscreenSessionId: "shell" }).preview, false);
+});
 
 test("native Browser visibility follows terminal fullscreen enter, switch and exit", () => {
   const state = { ...unobstructed };
@@ -36,8 +52,7 @@ test("native Browser visibility follows terminal fullscreen enter, switch and ex
 test("exiting fullscreen still respects every existing Browser visibility blocker", () => {
   for (const patch of [
     { browserViewVisible: false }, { homeEditing: true }, { contextMenu: {} },
-    { regionEditor: {} }, { commandPaletteOpen: true }, { radialLauncher: {} },
-    { browserOccluded: true }, { browserUnderOverlay: true }
+    { regionEditor: {} }, { commandPaletteOpen: true }, { radialLauncher: {} }
   ]) {
     const state = { ...unobstructed, ...patch, fullscreenSessionId: "shell" };
     assert.equal(evaluateVisibility(state), false);

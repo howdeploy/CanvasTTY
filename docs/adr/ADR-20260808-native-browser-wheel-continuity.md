@@ -5,6 +5,13 @@
 **Risk/Strictness Profile:** Production
 **Status:** Accepted
 
+**macOS update (2026-12-04).** The local AppKit monitor can now relay the continuation of
+a canvas-owned page gesture, including momentum. The preload still decides ownership with
+main on the first wheel event. Only events forwarded to the canvas are consumed. The page
+keeps its starting viewport while hidden, so adaptive captures remain full-sized and pointer
+coordinates map back to the same document. At gesture end the page adopts the current canvas
+scale. The 4 DIP receiver described below remains the fallback without native relay support.
+
 **Main intake clarification (2026-09-15):** the historical macOS/Windows observations below do
 not establish Linux acceptance. The maintainer reports resize, scaling, movement, and clipping
 regressions in the combined Linux DEV build; see the

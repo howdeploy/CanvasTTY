@@ -87,11 +87,9 @@ import {
 } from "./canvasRegions";
 import {
   boundsEqual,
-  boundsOverlap,
   bringCanvasLayerToFront,
-  canvasLayerIsOccluded,
+  canvasLayersAbove,
   canvasLayerZIndex,
-  canvasScreenRect,
   keepLiveIds,
   pruneToLive,
   reconcileCanvasLayerOrder,
@@ -736,8 +734,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     settings.uiScale,
     remarkDraft?.picking
   ]);
-  const browserOccluded = renderedBrowserCanvas !== null
-    && canvasLayerIsOccluded(browserLayerId, layerOrder, boundsByLayer);
+  const higherBrowserLayers = useMemo(() => canvasLayersAbove(layerOrder, browserLayerId), [layerOrder]);
   const selectedRemark = selectedRemarkId ? remarks.find((remark) => remark.id === selectedRemarkId) ?? null : null;
   const popoverMaterial = remarkDraft
     ? renderedMaterials.find((material) => material.id === remarkDraft.materialId) ?? null
@@ -750,10 +747,8 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     viewport,
     settings.uiScale
   );
-  // A boolean derived from the camera: the workspace renders only when it flips.
-  const browserUnderOverlay = useCameraSelector(camera, (current) => renderedBrowserCanvas !== null
-    && popoverRect !== null && boundsOverlap(canvasScreenRect(renderedBrowserCanvas, current), popoverRect));
-  const nativeContentVisible = browserViewVisible && fullscreenSessionId === null && !homeEditing
+  const browserPreviewAllowed = browserViewVisible && fullscreenSessionId === null && !homeEditing;
+  const nativeContentVisible = browserPreviewAllowed
     && contextMenu === null && regionEditor === null && !commandPaletteOpen && radialLauncher === null;
   const wheelNavigation = useCanvasWheelNavigation({
     viewport,
@@ -1517,8 +1512,11 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               bounds={withGroupNudge(browserLayerId, renderedBrowserCanvas)}
               locale={settings.locale}
               camera={camera}
-              visible={nativeContentVisible && !browserOccluded && !browserUnderOverlay}
+              visible={nativeContentVisible}
+              previewAllowed={browserPreviewAllowed}
+              remarkPopoverRect={popoverRect}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
+              higherLayers={higherBrowserLayers}
               uiScale={settings.uiScale}
               snapEnabled={settings.snapToGrid}
               focusActivation={settings.focusActivation}

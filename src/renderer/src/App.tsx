@@ -42,6 +42,7 @@ import type {
   WindowState
 } from "../../shared/contracts";
 import {
+  DEFAULT_BROWSER_OVERLAP_SNAPSHOT_FPS,
   DEFAULT_HOME_ACCENT_COLORS,
   DEFAULT_HOME_GRID_SIZE,
   DEFAULT_HOME_LAYOUT,
@@ -236,6 +237,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   browserShowAgentPresence: true,
   browserRestoreTabs: true,
   browserPauseHiddenTabs: true,
+  browserOverlapSnapshotFps: DEFAULT_BROWSER_OVERLAP_SNAPSHOT_FPS,
   attentionNotifications: true,
   attentionQueueVisible: true,
   attentionQueuePlacement: "bottom-right",

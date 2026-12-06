@@ -3,6 +3,7 @@ import type {
   BrowserViewportClipBounds,
   Size
 } from "../../../shared/contracts.ts";
+import { MAX_BROWSER_CARD_OCCLUSIONS } from "../../../shared/browserViewportCoverage.ts";
 
 const MIN_BROWSER_PAGE_SCALE = 0.5;
 const MAX_BROWSER_PAGE_SCALE = 3;
@@ -13,7 +14,8 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
   if (!value || typeof value !== "object") return null;
   const bounds = value as BrowserViewportBounds;
   if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) return null;
-  if (bounds.surface !== "native" && bounds.surface !== "placeholder" && bounds.surface !== "hidden") {
+  if (bounds.surface !== "native" && bounds.surface !== "snapshot"
+    && bounds.surface !== "placeholder" && bounds.surface !== "hidden") {
     return null;
   }
   const clipBounds = normalizeClipBounds(bounds.clipBounds, rendererZoomFactor);
@@ -28,6 +30,11 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
     ? Math.min(MAX_BROWSER_PAGE_SCALE, Math.max(MIN_BROWSER_PAGE_SCALE, bounds.canvasScale!)) * rendererZoomFactor
     : rendererZoomFactor === 1 ? undefined : rendererZoomFactor;
 
+  const cardOcclusions = normalizeCardOcclusions(bounds.cardOcclusions, rendererZoomFactor);
+  const cardOcclusion = bounds.cardOcclusion === "full" || cardOcclusions === null
+    ? "full" : bounds.cardOcclusion === "partial"
+      ? cardOcclusions?.length ? "partial" : "full" : undefined;
+
   return {
     x: left,
     y: top,
@@ -37,7 +44,11 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
     ...(clipBounds ? { clipBounds } : {}),
     ...(bounds.duoFooter === true ? { duoFooter: true } : {}),
     ...(canvasScale === undefined ? {} : { canvasScale }),
-    showAgentPresence: bounds.showAgentPresence === true
+    showAgentPresence: bounds.showAgentPresence === true,
+    ...(cardOcclusion ? { cardOcclusion } : {}),
+    ...(cardOcclusion === "partial" && cardOcclusions ? { cardOcclusions } : {}),
+    ...(Number.isSafeInteger(bounds.frameViewportGeneration)
+      ? { frameViewportGeneration: bounds.frameViewportGeneration } : {})
   };
 }
 
@@ -50,7 +61,9 @@ export function sameBrowserViewport(a: BrowserViewportBounds, b: BrowserViewport
     ? clipA === clipB
     : clipA.x === clipB.x && clipA.y === clipB.y && clipA.width === clipB.width && clipA.height === clipB.height;
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height && a.surface === b.surface
-    && a.canvasScale === b.canvasScale && a.showAgentPresence === b.showAgentPresence && sameClip;
+    && a.canvasScale === b.canvasScale && a.showAgentPresence === b.showAgentPresence && sameClip
+    && a.cardOcclusion === b.cardOcclusion && a.frameViewportGeneration === b.frameViewportGeneration
+    && sameCardOcclusions(a.cardOcclusions, b.cardOcclusions);
 }
 
 export function clipBrowserViewportBounds(
@@ -112,4 +125,27 @@ function normalizeClipBounds(value: unknown, rendererZoomFactor: number): Browse
     width: Math.max(0, right - left),
     height: Math.max(0, bottom - top)
   };
+}
+
+function normalizeCardOcclusions(value: unknown, zoom: number): BrowserViewportClipBounds[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_BROWSER_CARD_OCCLUSIONS) return null;
+  const rectangles: BrowserViewportClipBounds[] = [];
+  for (const rect of value) {
+    if (!rect || typeof rect !== "object") return null;
+    const { x, y, width, height } = rect as BrowserViewportClipBounds;
+    if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return null;
+    const left = Math.floor(x * zoom);
+    const top = Math.floor(y * zoom);
+    const right = Math.ceil((x + width) * zoom);
+    const bottom = Math.ceil((y + height) * zoom);
+    if (![left, top, right, bottom, right - left, bottom - top].every(Number.isSafeInteger)) return null;
+    if (right > left && bottom > top) rectangles.push({ x: left, y: top, width: right - left, height: bottom - top });
+  }
+  return rectangles;
+}
+
+function sameCardOcclusions(a: readonly BrowserViewportClipBounds[] = [], b: readonly BrowserViewportClipBounds[] = []): boolean {
+  return a.length === b.length && a.every((rect, i) =>
+    rect.x === b[i].x && rect.y === b[i].y && rect.width === b[i].width && rect.height === b[i].height);
 }

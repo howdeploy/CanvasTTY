@@ -61,7 +61,9 @@ import type {
   ZoomSensitivity
 } from "../../../../shared/contracts";
 import {
+  BROWSER_OVERLAP_SNAPSHOT_FPS_PRESETS,
   BROWSER_PROVIDER_COLORS,
+  isBrowserOverlapSnapshotFps,
   keyboardPresetShortcuts,
   shortcutsShareContext,
   BUNDLED_CANVAS_BACKGROUND_IDS,
@@ -1944,6 +1946,20 @@ export function SettingsPanel({
                   value={settings.browserPauseHiddenTabs ? "on" : "off"}
                   options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
                   onChange={(value) => void onChange({ browserPauseHiddenTabs: value === "on" })}
+                />
+              </SettingGroup>
+              <SettingGroup
+                label={t(locale, "browserOverlapSnapshotFps")}
+                description={t(locale, "browserOverlapSnapshotFpsDescription")}
+              >
+                <Segmented
+                  value={String(settings.browserOverlapSnapshotFps)}
+                  options={BROWSER_OVERLAP_SNAPSHOT_FPS_PRESETS.map((fps) => [String(fps), String(fps)])}
+                  wrap
+                  onChange={(value) => {
+                    const fps = Number(value);
+                    if (isBrowserOverlapSnapshotFps(fps)) void onChange({ browserOverlapSnapshotFps: fps });
+                  }}
                 />
               </SettingGroup>
               <SettingGroup label={t(locale, "browserDownloads")}>

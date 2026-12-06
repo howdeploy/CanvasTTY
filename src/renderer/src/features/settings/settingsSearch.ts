@@ -113,6 +113,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "browser", label: "browserAgentPresence", description: "browserAgentPresenceDescription" },
   { section: "browser", label: "browserRestoreTabs", description: "browserRestoreTabsDescription" },
   { section: "browser", label: "browserPauseHiddenTabs", description: "browserPauseHiddenTabsDescription" },
+  { section: "browser", label: "browserOverlapSnapshotFps", description: "browserOverlapSnapshotFpsDescription" },
   { section: "browser", label: "browserDownloads" },
   { section: "browser", label: "browserActivity" },
   { section: "browser", label: "browserData", description: "browserDataDescription" },

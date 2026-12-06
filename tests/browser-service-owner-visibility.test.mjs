@@ -265,3 +265,28 @@ test("background browser activation cannot focus an inactive CanvasTTY window", 
   await browser.selectTab(first.activeTabId);
   assert.equal(contents.isFocused(), true);
 });
+
+test("returning a lent surface leaves the active preview geometry intact", async t => {
+  const { BrowserService, FakeWindow, root, onCleanup } = await browserServiceHarness(t);
+  const owner = new FakeWindow();
+  owner.getBackgroundColor = () => "#000000";
+  const browser = new BrowserService(() => owner, { userDataPath: root, restoreTabs: false });
+  onCleanup(() => browser.dispose());
+  const { activeTabId: background } = await browser.newTab("https://fixture.test/background");
+  await browser.newTab("https://fixture.test/front");
+  browser.setViewport({ x: 20, y: 130, width: 800, height: 550, surface: "snapshot", showAgentPresence: false });
+  const endLend = await browser.lendCaptureSurface(background);
+  assert.equal(typeof endLend, "function");
+  await browser.selectTab(background);
+  const tab = browser.tabs.get(background);
+  const clip = browser.clipView;
+  assert.ok(clip.children.includes(tab.view));
+  assert.equal(clip.getVisible(), false);
+  assert.equal(tab.visible, false);
+  const preview = { ...tab.view.getBounds() };
+  assert.deepEqual(preview, { x: 0, y: 0, width: 800, height: 550 });
+  endLend();
+  assert.deepEqual(tab.view.getBounds(), preview);
+  assert.equal(tab.view.getVisible(), false);
+  assert.equal(owner.contentView.children.length, 1, "the loan cover is removed");
+});

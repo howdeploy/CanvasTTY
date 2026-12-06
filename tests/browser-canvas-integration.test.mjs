@@ -46,8 +46,10 @@ test("native Browser layout remains a BrowserService responsibility", async () =
   ]);
 
   assert.doesNotMatch(card, /canvasMoving|manipulating|browser-card__motion-surface/);
-  assert.match(card, /const rect = element\.getBoundingClientRect\(\);\s*const clipRect = element\.closest<HTMLElement>\("\.workspace"\)\?\.getBoundingClientRect\(\);/);
-  assert.match(card, /clipBounds: \{/);
+  assert.match(card, /element\.getBoundingClientRect\(\)/);
+  assert.match(card, /element\.closest<HTMLElement>\("\.workspace"\)\?\.getBoundingClientRect\(\)/);
+  assert.match(card, /canvasCardOcclusions\(rect, clipRect,/);
+  assert.match(card, /setViewport\(\{[\s\S]*?\.\.\.coverage,/);
   assert.match(service, /clipBrowserViewportBounds\(this\.viewport, content\)/);
   assert.match(service, /if \(this\.clipTabId !== active\.id\)/);
   assert.match(service, /this\.applyPageScale\(active\)/);

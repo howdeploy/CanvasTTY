@@ -52,7 +52,8 @@ try {
       ...inherited,
       CANVASTTY_USER_DATA_DIR: userDataPath,
       CANVASTTY_BROWSER_SMOKE_URL: fixture.origin,
-      CANVASTTY_BROWSER_HUD_SMOKE: hud ? "1" : ""
+      CANVASTTY_BROWSER_HUD_SMOKE: hud ? "1" : "",
+      CANVASTTY_BROWSER_SNAPSHOT_SMOKE: !hud && process.env.CANVASTTY_BROWSER_SNAPSHOT_SMOKE === "1" ? "1" : ""
     },
     stdio: ["ignore", "pipe", "pipe"]
   });

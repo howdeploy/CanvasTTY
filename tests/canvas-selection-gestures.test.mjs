@@ -235,4 +235,5 @@ test("media players on material cards are controls, so pressing play never ancho
 
 test("the text of a material card is selected with the pointer, never dragged as a group", () => {
   assert.equal(selectorCovers({ tag: "div", className: "material-text__scroller" }), true);
+  assert.equal(selectorCovers({ tag: "div", className: "material-text-diff" }), true, "the same holds for the diff of a conflicting save");
 });

@@ -117,8 +117,6 @@ export function BrowserCard({
   const [size, setSize] = useState(bounds.size);
   const liveBounds = useRef<SessionBounds>(bounds);
   const activeTab = browser.tabs.find((tab) => tab.id === browser.activeTabId) ?? null;
-  const activeFrameTab = useRef(activeTab);
-  activeFrameTab.current = activeTab;
   const [address, setAddress] = useState(activeTab?.url ?? "");
   const [panel, setPanel] = useState<BrowserPanel>(null);
   const [dialogPrompt, setDialogPrompt] = useState("");
@@ -247,10 +245,8 @@ export function BrowserCard({
   }, []);
 
   useLayoutEffect(() => window.canvasTTY.browser.onCanvasFreezeFrame((event) => {
-    const tab = activeFrameTab.current;
-    if (!tab || event.tabId !== tab.id || event.documentRevision !== tab.documentRevision) return;
-    // Presentation checks viewport identity. Always process a newer release even
-    // if the camera moved again while the event was in flight.
+    // The frame can arrive before React renders the matching tab and document.
+    // Presentation checks identity when it uses the frame.
     setFreezeFrame((current) => current && event.generation <= current.generation ? current : event);
   }), []);
 

@@ -57,3 +57,20 @@ test("a pinned gesture frame follows zoom only within the same loaded document",
   assert.equal(browserCardPresentation({ ...zoomed, cardOcclusion: "full" }).dataUrl, null);
   assert.equal(browserCardPresentation({ ...zoomed, frame: { ...frame, active: false } }).kind, "live");
 });
+
+test("the card retains a frame received before the next document revision renders", async () => {
+  const source = await (await import("node:fs/promises")).readFile(new URL(
+    "../src/renderer/src/features/browser/BrowserCard.tsx", import.meta.url
+  ), "utf8");
+  const listener = source.match(/onCanvasFreezeFrame\(\(event\) => \{([\s\S]*?)\n  \}\), \[\]\)/)?.[1];
+  assert.ok(listener, "execute the actual subscription callback");
+  let received = frame;
+  const deliver = new Function("event", "activeFrameTab", "setFreezeFrame", listener);
+  const next = { ...frame, documentRevision: 6, generation: 20 };
+  const commit = update => { received = update(received); };
+  deliver(next, { current: state.tab }, commit);
+  assert.equal(browserCardPresentation({ ...state, frame: received, cardOcclusion: "partial" }).dataUrl, null);
+  deliver(frame, { current: state.tab }, commit);
+  assert.equal(browserCardPresentation({ ...state, tab: { ...state.tab, documentRevision: 6 },
+    frame: received, cardOcclusion: "partial" }).dataUrl, dataUrl);
+});

@@ -20,11 +20,11 @@ type BrowserCardPresentation =
 export function browserCardPresentation(input: BrowserCardPresentationInput): BrowserCardPresentation {
   const { tab, frame, surface, cardOcclusion, viewportGeneration } = input;
   if (cardOcclusion === "full") return { kind: "covered", dataUrl: null };
-  const tabFrame = tab && frame?.tabId === tab.id ? frame : null;
+  const tabFrame = tab && frame?.tabId === tab.id && frame.documentRevision === tab.documentRevision ? frame : null;
   if (surface === "native" && cardOcclusion !== "partial" && !tabFrame?.active) {
     return { kind: "live", dataUrl: null };
   }
-  if (tab && !tab.loading && tabFrame?.dataUrl && tabFrame.documentRevision === tab.documentRevision
+  if (tab && !tab.loading && tabFrame?.dataUrl
     && (tabFrame.pinnedSource || tabFrame.frameViewportGeneration === viewportGeneration)) {
     return { kind: "snapshot", dataUrl: tabFrame.dataUrl };
   }

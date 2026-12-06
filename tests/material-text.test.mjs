@@ -676,7 +676,7 @@ test("the strict draft removal is serialized through the draft queue", async () 
   assert.match(strict, /const removal = this\.draftQueue\.catch\(\(\) => undefined\)\.then\(\(\) => rm\(file, \{ force: true \}\)\);\s*this\.draftQueue = removal\.catch\(\(\) => undefined\);\s*await removal;/);
 });
 
-test("the persistence-off cleanup never rejects the draft queue", async () => {
+test("the persistence-off cleanup never rejects the draft queue", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, add, userData, setPersist }) => {
     const notes = await add("notes.txt", "original\n");
     const base = (await service.readText(notes.id, null)).content;

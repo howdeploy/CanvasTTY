@@ -238,9 +238,9 @@ test("a file that changes and changes back while its version is kept is not repl
     };
     const saved = await service.saveText(notes.id, { baseHash: base.hash, text: "mine\n" });
     service.createVersion = createVersion;
-    assert.equal(saved.reason, "conflict");
+    assert.deepEqual(saved, { ok: false, reason: "write-failed" });
     assert.equal(await readFile(file, "utf8"), "original\n");
-    const again = await service.saveText(notes.id, { baseHash: saved.current.hash, text: "mine\n" });
+    const again = await service.saveText(notes.id, { baseHash: base.hash, text: "mine\n" });
     assert.equal(again.ok, true);
     assert.equal((await service.readText(notes.id, again.previous.id)).content.text, "original\n");
     assert.equal(await readFile(file, "utf8"), "mine\n");

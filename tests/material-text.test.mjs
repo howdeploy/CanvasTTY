@@ -188,6 +188,28 @@ test("a file with hard links is read-only and refuses saves without a version", 
   });
 });
 
+test("a file that turns read-only after the card read it updates the card when the save is refused", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  for (const turn of ["file", "folder", "hard-link"]) {
+    await withText(async ({ service, work, add }) => {
+      const notes = await add("notes.txt", "before\n");
+      const base = (await service.readText(notes.id, null)).content;
+      assert.equal(base.editable, true, turn);
+      const revision = service.snapshot().materials[0].liveRevision;
+      if (turn === "file") await chmod(join(work, "notes.txt"), 0o444);
+      if (turn === "folder") await chmod(work, 0o555);
+      if (turn === "hard-link") await link(join(work, "notes.txt"), join(work, "alias.txt"));
+      try {
+        assert.deepEqual(await service.saveText(notes.id, { baseHash: base.hash, text: "after\n" }), { ok: false, reason: "read-only" }, turn);
+        assert.ok(service.snapshot().materials[0].liveRevision > revision, `${turn}: the card reads the file again`);
+        assert.equal((await service.readText(notes.id, null)).content.editable, false, turn);
+        assert.equal(service.material(notes.id).versions.length, 0, turn);
+      } finally {
+        await chmod(work, 0o755);
+      }
+    });
+  }
+});
+
 test("a save based on an older text is refused with what is on disk now", async () => {
   await withText(async ({ service, work, add }) => {
     const notes = await add("notes.txt", "draft base\n");

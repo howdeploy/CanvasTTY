@@ -393,7 +393,7 @@ export class MaterialService {
       const current = await this.readLiveText(material.path);
       if (!current.ok) return current;
       if (current.content.hash !== parsed.baseHash) return { ok: false, reason: "conflict", current: current.content };
-      if (!current.content.editable) return failure("read-only");
+      if (!current.content.editable) return this.refuseReadOnly(material);
       const bytes = encodeText(parsed.text, current.content.eol, current.content.bom);
       if (bytes.length > TEXT_EDIT_LIMIT) return failure("too-large");
       const next = decodeText(bytes);
@@ -420,7 +420,7 @@ export class MaterialService {
       const latest = await this.readLiveText(material.path);
       if (!latest.ok) return latest;
       if (latest.content.hash !== parsed.baseHash) return { ok: false, reason: "conflict", current: latest.content };
-      if (!latest.content.editable) return failure("read-only");
+      if (!latest.content.editable) return this.refuseReadOnly(material);
       try {
         const blocked = await replaceFile(material.path, bytes, latest.mode, async () => {
           const checked = await this.readLiveText(material.path!);
@@ -429,7 +429,7 @@ export class MaterialService {
           if (!checked.content.editable) return failure("read-only");
           return checked.identity !== latest.identity || checked.mode !== latest.mode ? failure("write-failed") : null;
         });
-        if (blocked) return blocked;
+        if (blocked) return !blocked.ok && blocked.reason === "read-only" ? this.refuseReadOnly(material) : blocked;
       } catch (error) {
         await this.refreshLive(material, true).catch(() => undefined);
         this.changed();
@@ -890,6 +890,12 @@ export class MaterialService {
       });
     }, REFRESH_DELAY_MS);
     this.refreshTimer.unref?.();
+  }
+
+  private async refuseReadOnly(material: StoredMaterial): Promise<MaterialSaveResult> {
+    await this.refreshLive(material, true).catch(() => undefined);
+    this.changed();
+    return failure("read-only");
   }
 
   private async refreshLive(material: StoredMaterial, forceRevision = false): Promise<boolean> {

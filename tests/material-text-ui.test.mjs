@@ -267,6 +267,7 @@ test("the conflict diff can be selected and all its rows are one height", async 
   const rule = (selector) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find(([, name]) => name.trim() === selector)?.[2] ?? "";
   assert.match(rule(".material-text-diff"), /user-select:\s*text/);
   assert.doesNotMatch(rule(".material-text-diff__skip"), /padding:\s*[^0;\s]/, "a skip row is as tall as a changed row");
+  assert.match(rule(".material-text-diff__skip"), /white-space:\s*nowrap/, "a skip label never wraps on a narrow card");
 });
 
 test("Save without a version after Write mine sends the hash the user wrote over", async () => {

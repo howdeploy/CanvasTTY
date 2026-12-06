@@ -606,7 +606,7 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 .material-text-diff__sign { user-select: none; }
 .material-text-diff__row--added { background: color-mix(in srgb, var(--success) 18%, transparent); }
 .material-text-diff__row--removed { background: color-mix(in srgb, var(--danger) 18%, transparent); }
-.material-text-diff__skip { padding: 0 1em; color: var(--text-muted-on-dark); background: rgba(255,255,255,.04); font-style: italic; }
+.material-text-diff__skip { padding: 0 1em; white-space: nowrap; color: var(--text-muted-on-dark); background: rgba(255,255,255,.04); font-style: italic; }
 .material-text-diff__empty { margin: auto; padding: 1em; color: var(--text-muted-on-dark); text-align: center; }
 .material-text-diff__legend { position: sticky; top: 0; z-index: 1; padding: .3em 1em; display: flex; flex-wrap: wrap; gap: 1.2em; color: var(--text-muted-on-dark); background: var(--surface-soft); font-family: inherit; }
 .material-text-diff__legend-removed { color: color-mix(in srgb, var(--danger) 70%, white); }

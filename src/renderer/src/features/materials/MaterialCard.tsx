@@ -21,6 +21,7 @@ import {
 } from "./materialCardModel";
 import { remarkNeedsWork, type MaterialRemarkActions, type MaterialRemarking } from "./materialRemarksModel";
 import { RemarkChips } from "./RemarkChips";
+import { TextMaterialBody } from "./TextMaterialBody";
 
 interface MaterialCardProps {
   material: CanvasMaterial;
@@ -75,6 +76,11 @@ export function MaterialCard({
   const [confirmingRemoval, setConfirmingRemoval] = useState(false);
   const summaryMode = useCameraSelector(camera, (current) => current.zoom < SUMMARY_ZOOM);
   const summaryScale = useCameraSelector(camera, (current) => summaryScaleForZoom(current.zoom));
+  const [editing, setEditing] = useState(false);
+  const [textReadable, setTextReadable] = useState(true);
+  const pendingText = useRef(false);
+  const sharedGuest = useSyncExternalStore(duoWorkspace.subscribe, duoDocumentGuest);
+  const editable = !sharedGuest && material.kind === "text" && material.location !== null && material.state === "ready" && textReadable;
   const version = latestVersionNumber(material);
   const openRemarks = remarking.remarks.filter(remarkNeedsWork).length;
   const cardRemarks = material.state === "ready"
@@ -95,7 +101,7 @@ export function MaterialCard({
   }, [material.position, material.size]);
 
   const requestRemoval = (): void => {
-    if (materialRemovalLosesData(material) || remarking.remarks.length > 0 || remarking.referencedBy > 0) setConfirmingRemoval(true);
+    if (materialRemovalLosesData(material) || pendingText.current || remarking.remarks.length > 0 || remarking.referencedBy > 0) setConfirmingRemoval(true);
     else onRemove(material.id);
   };
   const requestRemovalRef = useRef(requestRemoval);
@@ -203,6 +209,10 @@ export function MaterialCard({
     applyBounds({ position: material.position, size: material.size });
   };
 
+  useEffect(() => {
+    if (!editable) setEditing(false);
+  }, [editable]);
+
   const drawing = remarking.mode === "draw";
   const toggleRemark = (): void => {
     if (drawing) {
@@ -224,7 +234,7 @@ export function MaterialCard({
       data-interactive="true"
       data-material-id={material.id}
       data-canvas-layer-id={materialLayerId(material.id)}
-      {...materialWidgetAttributes()}
+      {...materialWidgetAttributes(material)}
       style={{
         zIndex: stackIndex,
         width: size.width,
@@ -261,6 +271,21 @@ export function MaterialCard({
               onClick={() => remarkActions.send(material.id)}
             >
               <UiIcon name="send" size="1.1em" />
+            </button>
+          )}
+          {editable && (
+            <button
+              type="button"
+              className={editing ? "material-card__active" : ""}
+              title={t(locale, editing ? "materialTextDone" : "materialTextEdit")}
+              aria-label={t(locale, editing ? "materialTextDone" : "materialTextEdit")}
+              aria-pressed={editing}
+              onClick={() => {
+                if (drawing) remarkActions.cancel();
+                setEditing((value) => !value);
+              }}
+            >
+              <UiIcon name="pencil" size="1.1em" />
             </button>
           )}
           {remarkDrawable(material) && (
@@ -302,13 +327,15 @@ export function MaterialCard({
           onSelect={remarkActions.select}
         />
       )}
-      <div className="material-card__body">
-        {confirmingRemoval ? (
+      {confirmingRemoval && (
+        <div className="material-card__body" data-material-focus="true" tabIndex={-1}>
           <MaterialNotice
             icon="error"
             title={t(locale, "materialRemoveConfirm")}
             hint={[
-              t(locale, material.location === null ? "materialRemoveCaptureHint" : "materialRemoveVersionsHint"),
+              t(locale, material.location === null
+                ? "materialRemoveCaptureHint"
+                : material.draft != null || material.draftError != null || pendingText.current ? "materialRemoveDraftHint" : "materialRemoveVersionsHint"),
               remarking.remarks.length > 0 ? `${t(locale, "materialRemoveRemarks")} ${remarking.remarks.length}.` : "",
               remarking.referencedBy > 0 ? t(locale, "materialRemoveReferences") : ""
             ].filter(Boolean).join(" ")}
@@ -318,11 +345,17 @@ export function MaterialCard({
             </button>
             <button type="button" onClick={() => setConfirmingRemoval(false)}>{t(locale, "cancel")}</button>
           </MaterialNotice>
-        ) : (
+        </div>
+      )}
+      {(!confirmingRemoval || pendingText.current) && (
+        <div className="material-card__body" hidden={confirmingRemoval} inert={confirmingRemoval}
+          style={confirmingRemoval ? { display: "none" } : undefined}>
           <MaterialBody material={material} locale={locale} remarking={remarking} remarkActions={remarkActions}
-            staleVersionIds={staleVersionIds} onAction={onAction} />
-        )}
-      </div>
+            staleVersionIds={staleVersionIds} editing={editing} onEditingChange={setEditing} onTextReadable={setTextReadable}
+            textReadOnly={sharedGuest} onPendingText={(pending) => { pendingText.current = pending; }}
+            onAction={onAction} />
+        </div>
+      )}
       <div className="material-card__summary" aria-hidden={!summaryMode}>
         <span>
           <strong>{material.name}</strong>
@@ -345,6 +378,11 @@ export function MaterialCard({
   );
 }
 
+const duoDocumentGuest = (): boolean => {
+  const state = duoWorkspace.get().reply?.state;
+  return state?.role === "guest" && Boolean(state.documentSync);
+};
+
 const duoMediaContext = ():string => {
   const view=duoWorkspace.get(),state=view.reply?.state;
   return state?.role==='guest'&&state.documentSync ? `${state.workspaceId}:${view.connected}` : '';
@@ -356,6 +394,11 @@ function MaterialBody({
   remarking,
   remarkActions,
   staleVersionIds,
+  editing,
+  onEditingChange,
+  onTextReadable,
+  textReadOnly,
+  onPendingText,
   onAction
 }: {
   material: CanvasMaterial;
@@ -363,6 +406,11 @@ function MaterialBody({
   remarking: MaterialRemarking;
   remarkActions: MaterialRemarkActions;
   staleVersionIds: ReadonlySet<string>;
+  editing: boolean;
+  onEditingChange(editing: boolean): void;
+  onTextReadable(readable: boolean): void;
+  textReadOnly: boolean;
+  onPendingText(pending: boolean): void;
   onAction(id: string, action: MaterialCommand): void;
 }): React.JSX.Element {
   const [failed, setFailed] = useState(false);
@@ -445,6 +493,13 @@ function MaterialBody({
         <UiIcon name="music" size="2.2em" />
         <audio key={source} src={source} controls preload="metadata" onError={markFailed} />
       </div>
+    );
+  }
+  if (material.kind === "text") {
+    return (
+      <TextMaterialBody material={material} locale={locale} remarking={remarking} remarkActions={remarkActions}
+        staleVersionIds={staleVersionIds} editing={editing} onEditingChange={onEditingChange} onReadable={onTextReadable}
+        readOnly={textReadOnly} onPendingText={onPendingText} />
     );
   }
   const unplaced = remarking.remarks.filter((remark) => remark.target.anchor.kind !== "whole");

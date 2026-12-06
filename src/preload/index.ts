@@ -20,7 +20,8 @@ import type {
   FileRootReference,
   HandoffDraft,
   MaterialsSnapshot,
-
+  MaterialTextEdit,
+  MaterialTextSave,
   PluginBrowserOpenRequest,
   PluginBrowserOpenResponse,
   PluginCanvasRequest,
@@ -222,6 +223,11 @@ const api: CanvasTTYApi = {
     previewHandoff: (draft: HandoffDraft) => invoke(IPC.materialsPreviewHandoff, draft),
     sendHandoff: (draft: HandoffDraft) => invoke(IPC.materialsSendHandoff, draft),
     pickResultsFolder: (sessionId: string) => invoke(IPC.materialsPickResultsFolder, sessionId),
+    readText: (id: string, versionId: string | null) => invoke(IPC.materialsReadText, id, versionId),
+    saveText: (id: string, edit: MaterialTextSave) => invoke(IPC.materialsSaveText, id, edit),
+    readDraft: (id: string) => invoke(IPC.materialsReadDraft, id),
+    writeDraft: (id: string, edit: MaterialTextEdit) => invoke(IPC.materialsWriteDraft, id, edit),
+    discardDraft: (id: string) => invoke(IPC.materialsDiscardDraft, id),
     onChanged: (listener: (snapshot: MaterialsSnapshot) => void) => subscribe(IPC.materialsChanged, listener)
 
   },

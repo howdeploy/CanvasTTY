@@ -16,6 +16,7 @@ import ellipsisIcon from "../assets/icons/lucide/ellipsis.svg";
 import fileIcon from "../assets/icons/lucide/file.svg";
 import fileSearchIcon from "../assets/icons/lucide/file-search.svg";
 import fileTextIcon from "../assets/icons/lucide/file-text.svg";
+import compareIcon from "../assets/icons/lucide/git-compare.svg";
 import filmIcon from "../assets/icons/lucide/film.svg";
 import imageIcon from "../assets/icons/lucide/image.svg";
 import messageSquarePlusIcon from "../assets/icons/lucide/message-square-plus.svg";
@@ -84,6 +85,7 @@ export type UiIconName =
   | "music"
   | "pin"
   | "crosshair"
+  | "compare"
   | "remark-add"
   | "folder-open"
   | "clipboard-paste"
@@ -140,6 +142,7 @@ const ICONS: Record<UiIconName, string> = {
   music: musicIcon,
   pin: pinIcon,
   crosshair: crosshairIcon,
+  compare: compareIcon,
   "remark-add": messageSquarePlusIcon,
   "folder-open": folderOpenIcon,
   "clipboard-paste": clipboardPasteIcon,

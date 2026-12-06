@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import type {
   CanvasMaterial,
   HandoffDelivery,
   MaterialCreateResult,
+  MaterialDraft,
   MaterialFailure,
   MaterialHandoff,
   MaterialKind,
@@ -15,6 +16,10 @@ import type {
   MaterialsAddResult,
   MaterialsSnapshot,
   MaterialState,
+  MaterialText,
+  MaterialTextEdit,
+  MaterialTextResult,
+  MaterialSaveResult,
   MaterialVersion,
   MaterialVersionReason,
   MaterialVersionResult,
@@ -42,6 +47,7 @@ import {
 import { streamFile, textResponse } from "../fileResponse.ts";
 import { IMAGE_HEADER_BYTES, imageDimensions } from "./imageDimensions.ts";
 import { fileDigest, MaterialBlobError, MaterialBlobs } from "./MaterialBlobs.ts";
+import { decodeText, encodeText, parseTextEdit, readBounded, replaceFile, TEXT_EDIT_LIMIT } from "./materialText.ts";
 import {
   emptyMaterialState,
   HANDOFF_LIMIT,
@@ -63,6 +69,7 @@ const PERSIST_DELAY_MS = 250;
 const REFRESH_DELAY_MS = 150;
 const POLL_INTERVAL_MS = 10_000;
 const RENAME_SCAN_LIMIT = 5_000;
+const DRAFT_FILE_LIMIT = TEXT_EDIT_LIMIT * 7;
 const RESPONSE_HEADERS = {
   "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
   "x-content-type-options": "nosniff"
@@ -115,8 +122,13 @@ export class MaterialService {
   readonly handoffsPath: string;
   private readonly root: string;
   private readonly statePath: string;
+  private readonly draftsPath: string;
   private readonly blobs: MaterialBlobs;
   private readonly materials = new Map<string, StoredMaterial>();
+  private readonly drafts = new Map<string, MaterialDraft>();
+  private readonly blockedDrafts = new Set<string>();
+  private draftsReadable = true;
+  private draftQueue: Promise<void> = Promise.resolve();
   private remarks: MaterialRemark[] = [];
   private handoffs: MaterialHandoff[] = [];
   private counters = { remark: 0, handoff: 0 };
@@ -140,6 +152,7 @@ export class MaterialService {
     this.options = options;
     this.root = join(options.userDataPath, "materials");
     this.statePath = join(this.root, "state.json");
+    this.draftsPath = join(this.root, "drafts");
     this.handoffsPath = join(this.root, "handoffs");
     this.blobs = new MaterialBlobs(join(this.root, "versions"));
     this.storageLimit = options.storageLimitBytes ?? MATERIAL_STORAGE_LIMIT;
@@ -168,6 +181,13 @@ export class MaterialService {
     }
     if (!this.options.persist()) state = emptyMaterialState();
     for (const material of state.materials) {
+      if (material.kind === "file" && material.path !== null) {
+        const type = materialType(basename(material.path));
+        if (type.kind !== "file") {
+          material.kind = type.kind;
+          material.mimeType = type.mimeType;
+        }
+      }
       this.materials.set(material.id, material);
     }
     this.remarks = state.remarks
@@ -177,6 +197,7 @@ export class MaterialService {
     this.counters = state.counters;
     this.writable = true;
     const collected = await this.collect();
+    await this.loadDrafts();
     if (collected && !this.options.persist()) await rm(this.handoffsPath, { recursive: true, force: true }).catch(() => undefined);
     if (this.disposed) return;
     for (const material of this.materials.values()) {
@@ -345,6 +366,115 @@ export class MaterialService {
     });
   }
 
+  async readText(id: string, versionId: string | null): Promise<MaterialTextResult> {
+    const material = this.materials.get(id);
+    if (!material || material.kind !== "text") return failure("unavailable");
+    if (versionId === null && material.path !== null) {
+      const live = await this.readLiveText(material.path);
+      return live.ok ? { ok: true, content: live.content } : live;
+    }
+    const version = versionId === null
+      ? material.versions.at(-1)
+      : material.versions.find((candidate) => candidate.id === versionId);
+    if (!version) return failure("unavailable");
+    const read = await readBounded(this.blobs.pathOf(version.sha256), TEXT_EDIT_LIMIT);
+    if (!read.ok) return read;
+    const content = decodeText(read.bytes);
+    return content ? { ok: true, content: { ...content, editable: false } } : failure("not-text");
+  }
+
+  saveText(id: string, edit: unknown): Promise<MaterialSaveResult> {
+    const savedFrom = { draft: this.drafts.get(id) };
+    return this.serial(async () => {
+      const material = this.materials.get(id);
+      if (!material || material.kind !== "text" || material.path === null) return failure("unavailable");
+      if (!this.canUseDraft(id)) return failure("write-failed");
+      const parsed = parseTextEdit(edit);
+      if (!parsed) return failure(tooLargeEdit(edit) ? "too-large" : "unavailable");
+      const current = await this.readLiveText(material.path);
+      if (!current.ok) return current;
+      if (current.content.hash !== parsed.baseHash) return { ok: false, reason: "conflict", current: current.content };
+      if (!current.content.editable) return this.refuseReadOnly(material);
+      const bytes = encodeText(parsed.text, current.content.eol, current.content.bom);
+      if (bytes.length > TEXT_EDIT_LIMIT) return failure("too-large");
+      const next = decodeText(bytes);
+      if (!next) return failure("not-text");
+      if (next.hash === current.content.hash) {
+        let existed: boolean;
+        try {
+          existed = await this.dropDraftStrict(id, savedFrom);
+        } catch {
+          return failure("write-failed");
+        }
+        if (existed) this.changed(false);
+        return { ok: true, content: current.content, previous: null };
+      }
+      const kept = await this.createVersion(id, "edit");
+      if (!kept.ok && !allowsUnversioned(edit)) return kept;
+      if (kept.ok) {
+        try {
+          await this.writeState(true);
+        } catch {
+          return failure("write-failed");
+        }
+      }
+      const latest = await this.readLiveText(material.path);
+      if (!latest.ok) return latest;
+      if (latest.content.hash !== parsed.baseHash) return { ok: false, reason: "conflict", current: latest.content };
+      if (!latest.content.editable) return this.refuseReadOnly(material);
+      if (kept.ok && material.versions.find((version) => version.id === kept.version.id)?.sha256 !== parsed.baseHash) {
+        return failure("write-failed");
+      }
+      try {
+        const blocked = await replaceFile(material.path, bytes, latest.mode, async () => {
+          const checked = await this.readLiveText(material.path!);
+          if (!checked.ok) return checked;
+          if (checked.content.hash !== parsed.baseHash) return { ok: false, reason: "conflict", current: checked.content };
+          if (!checked.content.editable) return failure("read-only");
+          return checked.identity !== latest.identity || checked.mode !== latest.mode ? failure("write-failed") : null;
+        });
+        if (blocked) return !blocked.ok && blocked.reason === "read-only" ? this.refuseReadOnly(material) : blocked;
+      } catch (error) {
+        await this.refreshLive(material, true).catch(() => undefined);
+        this.changed();
+        return failure(saveFailure(error));
+      }
+      try {
+        await this.dropDraftStrict(id, savedFrom);
+      } catch {
+        return failure("write-failed");
+      }
+      await this.refreshLive(material, true);
+      this.changed();
+      return { ok: true, content: next, previous: kept.ok ? kept.version : null };
+    });
+  }
+
+  readDraft(id: string): MaterialDraft | null {
+    if (!this.canUseDraft(id)) throw new Error("CanvasTTY could not read the saved text draft.");
+    const draft = this.drafts.get(id);
+    return draft ? { ...draft } : null;
+  }
+
+  writeDraft(id: string, edit: unknown): Promise<MaterialResult> {
+    const material = this.materials.get(id);
+    if (!material || material.kind !== "text" || material.path === null) return Promise.resolve(failure("unavailable"));
+    if (!this.canUseDraft(id)) return Promise.resolve(failure("write-failed"));
+    const parsed = parseTextEdit(edit, DRAFT_FILE_LIMIT);
+    if (!parsed) return Promise.resolve(failure(tooLargeEdit(edit, DRAFT_FILE_LIMIT) ? "too-large" : "unavailable"));
+    const candidate = { ...parsed, updatedAt: this.now() };
+    if (Buffer.byteLength(JSON.stringify(candidate), "utf8") > DRAFT_FILE_LIMIT) return Promise.resolve(failure("too-large"));
+    const previous = this.drafts.get(id);
+    this.drafts.set(id, candidate);
+    if (previous?.baseHash !== parsed.baseHash) this.changed(false);
+    return this.persistDraft(id);
+  }
+
+  discardDraft(id: string): void {
+    if (!this.materials.has(id)) return;
+    if (this.dropDraft(id)) this.changed(false);
+  }
+
   setBounds(id: string, bounds: unknown): void {
     if (!this.writable || this.disposed) return;
     const material = this.materials.get(id);
@@ -379,6 +509,7 @@ export class MaterialService {
       this.live.delete(id);
       this.pendingRefresh.delete(id);
       this.watchers.untrack(id);
+      this.dropDraft(id);
       await this.collect();
       this.changed();
     });
@@ -611,6 +742,8 @@ export class MaterialService {
       this.persistTimer = null;
     }
     await this.writeState(strict);
+    if (this.options.persist()) for (const id of this.drafts.keys()) await this.persistDraft(id);
+    await this.draftQueue;
   }
 
   dispose(): Promise<void> {
@@ -763,6 +896,12 @@ export class MaterialService {
     this.refreshTimer.unref?.();
   }
 
+  private async refuseReadOnly(material: StoredMaterial): Promise<MaterialSaveResult> {
+    await this.refreshLive(material, true).catch(() => undefined);
+    this.changed();
+    return failure("read-only");
+  }
+
   private async refreshLive(material: StoredMaterial, forceRevision = false): Promise<boolean> {
     const previous = this.live.get(material.id);
     const next = material.path === null
@@ -805,6 +944,8 @@ export class MaterialService {
       modifiedAt: live?.modifiedAt ?? null,
       origin: material.origin ? structuredClone(material.origin) : null,
       versions: material.versions.map((version) => this.publicVersion(material, version)),
+      draft: this.drafts.has(material.id) ? { baseHash: this.drafts.get(material.id)!.baseHash } : null,
+      draftError: material.kind === "text" && !this.canUseDraft(material.id) ? "unreadable" : undefined,
       createdAt: material.createdAt
     };
   }
@@ -899,11 +1040,118 @@ export class MaterialService {
       await mkdir(this.root, { recursive: true, mode: 0o700 });
       await writeFile(temporary, snapshot, { encoding: "utf8", mode: 0o600, flush: true });
       await rename(temporary, this.statePath);
+      if (!persist && this.draftsReadable) {
+        const blocked = [...this.blockedDrafts];
+        const cleanup = this.draftQueue.catch(() => undefined).then(() => blocked.length === 0
+          ? rm(this.draftsPath, { recursive: true, force: true })
+          : removeDraftsExcept(this.draftsPath, blocked));
+        this.draftQueue = cleanup.catch(() => undefined);
+        await cleanup;
+      }
     });
     this.writeQueue = write.catch((error) => {
       console.warn("CanvasTTY materials could not be saved.", error);
     });
     return strict ? write : this.writeQueue;
+  }
+
+  private async readLiveText(path: string): Promise<{ ok: true; content: MaterialText; mode: number; identity: string } | { ok: false; reason: MaterialFailure }> {
+    let resolved: string;
+    try {
+      resolved = await realpath(path);
+    } catch {
+      return failure("unavailable");
+    }
+    if (resolved !== path) return failure("unreadable");
+    const read = await readBounded(resolved, TEXT_EDIT_LIMIT);
+    if (!read.ok) return read;
+    const content = decodeText(read.bytes);
+    if (content?.editable) {
+      const writable = (target: string): Promise<boolean> => access(target, constants.W_OK).then(() => true, () => false);
+      const reason = !(await writable(resolved)) ? "file"
+        : !(await writable(dirname(resolved))) ? "folder"
+        : read.links > 1 ? "hard-link" : null;
+      if (reason) {
+        content.editable = false;
+        content.readOnlyReason = reason;
+      }
+    }
+    return content ? { ok: true, content, mode: read.mode, identity: read.identity } : failure("not-text");
+  }
+
+  private async loadDrafts(): Promise<void> {
+    let entries: string[];
+    try {
+      entries = await readdir(this.draftsPath);
+    } catch (error) {
+      if (!isMissing(error)) this.draftsReadable = false;
+      return;
+    }
+    for (const entry of entries) {
+      const id = entry.endsWith(".json") ? entry.slice(0, -".json".length) : "";
+      if (!isId(id)) continue;
+      const material = this.materials.get(id);
+      const file = join(this.draftsPath, entry);
+      if (!material) {
+        await rm(file, { force: true }).catch(() => undefined);
+        continue;
+      }
+      const read = material.kind === "text" && material.path !== null ? await readBounded(file, DRAFT_FILE_LIMIT) : null;
+      const value = read?.ok ? parseJson(read.bytes.toString("utf8")) : null;
+      const edit = parseTextEdit(value, DRAFT_FILE_LIMIT);
+      const updatedAt = (value as { updatedAt?: unknown } | null)?.updatedAt;
+      if (!edit || typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) {
+        this.blockedDrafts.add(id);
+        continue;
+      }
+      this.drafts.set(id, { ...edit, updatedAt });
+    }
+  }
+
+  private persistDraft(id: string): Promise<MaterialResult> {
+    if (!this.canUseDraft(id)) return Promise.resolve(failure("write-failed"));
+    const draft = this.drafts.get(id);
+    if (!draft || !this.options.persist()) return Promise.resolve({ ok: true });
+    const file = join(this.draftsPath, `${id}.json`);
+    const snapshot = JSON.stringify(draft);
+    const write = this.draftQueue.catch(() => undefined).then(async (): Promise<MaterialResult> => {
+      if (this.drafts.get(id) !== draft || !this.options.persist()) return { ok: true };
+      await mkdir(this.draftsPath, { recursive: true, mode: 0o700 });
+      const temporary = `${file}.tmp`;
+      await writeFile(temporary, snapshot, { encoding: "utf8", mode: 0o600, flush: true });
+      await rename(temporary, file);
+      return { ok: true };
+    }).catch((error): MaterialResult => {
+      console.warn("CanvasTTY could not save a text draft.", error);
+      return failure("write-failed");
+    });
+    this.draftQueue = write.then(() => undefined);
+    return write;
+  }
+
+  private dropDraft(id: string): boolean {
+    if (!this.canUseDraft(id)) return false;
+    const existed = this.drafts.delete(id);
+    if (!isId(id) || !this.writable) return existed;
+    const file = join(this.draftsPath, `${id}.json`);
+    this.draftQueue = this.draftQueue.catch(() => undefined).then(() => rm(file, { force: true })).catch(() => undefined);
+    return existed;
+  }
+
+  private async dropDraftStrict(id: string, savedFrom?: { draft: MaterialDraft | undefined }): Promise<boolean> {
+    if (!this.canUseDraft(id)) throw new Error("CanvasTTY could not read the saved text draft.");
+    if (savedFrom && this.drafts.get(id) !== savedFrom.draft) return false;
+    const existed = this.drafts.delete(id);
+    if (!isId(id) || !this.writable) return existed;
+    const file = join(this.draftsPath, `${id}.json`);
+    const removal = this.draftQueue.catch(() => undefined).then(() => rm(file, { force: true }));
+    this.draftQueue = removal.catch(() => undefined);
+    await removal;
+    return existed;
+  }
+
+  private canUseDraft(id: string): boolean {
+    return this.writable && this.draftsReadable && !this.blockedDrafts.has(id);
   }
 
   private serial<T>(task: () => Promise<T>): Promise<T> {
@@ -1059,9 +1307,37 @@ function remarkTransitionAllowed(from: MaterialRemark["status"], to: NonNullable
   return from === "reopened";
 }
 
+function tooLargeEdit(edit: unknown, limit = TEXT_EDIT_LIMIT): boolean {
+  const text = (edit as { text?: unknown } | null)?.text;
+  return typeof text === "string" && Buffer.byteLength(text, "utf8") > limit;
+}
+
+function saveFailure(error: unknown): MaterialFailure {
+  switch ((error as NodeJS.ErrnoException | null)?.code) {
+    case "ENOENT": return "unavailable";
+    case "ELOOP":
+    case "EISDIR":
+    case "ENOTDIR": return "not-a-file";
+    default: return "write-failed";
+  }
+}
+
+function allowsUnversioned(edit: unknown): boolean {
+  return (edit as { allowUnversioned?: unknown } | null)?.allowUnversioned === true;
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 function anchorFits(material: StoredMaterial, anchor: RemarkAnchor): boolean {
   switch (anchor.kind) {
     case "whole": return true;
+    case "lines": return material.kind === "text";
     case "region":
     case "point": return material.kind === "image";
     default: return false;
@@ -1103,4 +1379,10 @@ function failure(reason: MaterialFailure): { ok: false; reason: MaterialFailure 
 
 function isMissing(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR"));
+}
+
+async function removeDraftsExcept(folder: string, kept: string[]): Promise<void> {
+  const keep = new Set(kept.map((id) => `${id}.json`));
+  const entries = await readdir(folder).catch(() => [] as string[]);
+  await Promise.all(entries.filter((entry) => !keep.has(entry)).map((entry) => rm(join(folder, entry), { recursive: true, force: true })));
 }

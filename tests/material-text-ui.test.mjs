@@ -262,6 +262,13 @@ test("a text read that is rejected shows a failure with Reload instead of loadin
   });
 });
 
+test("the conflict diff can be selected and all its rows are one height", async () => {
+  const css = await readFile(new URL("../src/renderer/src/styles/app.css", import.meta.url), "utf8");
+  const rule = (selector) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find(([, name]) => name.trim() === selector)?.[2] ?? "";
+  assert.match(rule(".material-text-diff"), /user-select:\s*text/);
+  assert.doesNotMatch(rule(".material-text-diff__skip"), /padding:\s*[^0;\s]/, "a skip row is as tall as a changed row");
+});
+
 test("Save without a version after Write mine sends the hash the user wrote over", async () => {
   await withEditor(async ({ render, settle, editor, button }) => {
     const calls = [];

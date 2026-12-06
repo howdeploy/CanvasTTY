@@ -4,6 +4,8 @@ import "@xterm/xterm/css/xterm.css";
 import { App } from "./App";
 import { markBootOnce } from "./lib/bootMarks";
 import { handleUncaughtRenderError } from "./lib/uncaughtErrorRecovery";
+// Trusted HUD documents copy the entry styles before the lazy Duo dialog loads.
+import "./features/duo/canvasDuoHud.css";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/terminalSkins.css";

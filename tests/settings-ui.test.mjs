@@ -162,7 +162,8 @@ test("canvas overlays share configurable collision-safe corner slots", async () 
   assert.match(settings, /settings\.minimapInteractionMode/);
   assert.match(settings, /settings\.shortcutHintsPlacement/);
   assert.match(settings, /settings\.canvasControlsPlacement/);
-  assert.match(workspace, /CANVAS_OVERLAY_PLACEMENTS\.map/);
+  assert.match(workspace, /\["top-center", \.\.\.CANVAS_OVERLAY_PLACEMENTS\]/);
+  assert.match(workspace, /data-hud-placement=\{placement\}/);
   assert.match(workspace, /<CanvasMinimap/);
   assert.match(workspace, /interactionMode=\{settings\.minimapInteractionMode\}/);
   assert.match(minimap, /setPointerCapture/);

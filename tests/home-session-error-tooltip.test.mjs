@@ -22,18 +22,17 @@ test("Home exposes failed session details from the error mark with a Copy action
   assert.match(component, /<UiIcon name="copy" size=\{16\} \/>/);
 });
 
-test("Home opens failure details from hover or keyboard focus in a top-layer popover", async () => {
+test("Home opens failure details from hover or keyboard focus in the workspace HUD", async () => {
   const [component, styles] = await Promise.all([
     readFile(failureDetailsPath, "utf8"),
     readFile(appStylesPath, "utf8")
   ]);
 
-  assert.match(component, /popover="manual"/);
   assert.match(component, /onMouseEnter=\{openTooltip\}/);
   assert.match(component, /onFocus=\{openTooltip\}/);
-  assert.match(component, /tooltip\.showPopover\(\)/);
-  assert.match(styles, /\.usage-row__failure-tooltip \{ position: fixed;/);
-  assert.match(styles, /\.usage-row__failure-tooltip:popover-open \{ display: grid; \}/);
+  assert.match(component, /<CanvasHudPanel id="attention-details" placement=\{canvasPlacement\.root\}/);
+  assert.match(component, /\.closest\("\.workspace"\).*?\.canvas-overlays/);
+  assert.match(styles, /\.usage-row__failure-tooltip \{ position: relative; display: grid;/);
 });
 
 test("failure popover preserves the three-row scroll viewport and danger rail", async () => {

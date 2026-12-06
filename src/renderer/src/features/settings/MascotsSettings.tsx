@@ -94,10 +94,10 @@ export function MascotsSettings({ locale, projects, onCreate, onOpen, onRetry, o
     {open && createPortal(<div className="pixel-pack-dialog-backdrop" onPointerDown={(event) => {
       if (event.target === event.currentTarget && !busy) setOpen(false);
     }}>
-      <div className="pixel-pack-dialog mascot-dialog" role="dialog" aria-modal="true" aria-labelledby="mascot-dialog-title">
+      <div className="pixel-pack-dialog mascot-dialog" role="dialog" aria-modal="true" aria-labelledby="mascot-dialog-title" tabIndex={-1}>
         <div className="pixel-pack-dialog__header">
           <h2 id="mascot-dialog-title">{ru ? "Новый маскот" : "New mascot"}</h2>
-          <button type="button" className="pixel-pack-dialog__close" onClick={() => setOpen(false)} disabled={busy} title={ru ? "Закрыть" : "Close"} aria-label={ru ? "Закрыть" : "Close"}>
+          <button type="button" className="pixel-pack-dialog__close" autoFocus onClick={() => setOpen(false)} disabled={busy} title={ru ? "Закрыть" : "Close"} aria-label={ru ? "Закрыть" : "Close"}>
             <UiIcon name="close" size={19} />
           </button>
         </div>

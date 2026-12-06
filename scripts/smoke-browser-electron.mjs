@@ -1,35 +1,58 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import electronPath from "electron";
+import { browserHudFixtureHtml } from "./lib/browser-hud-fixture.mjs";
+import { installedElectronPath } from "./lib/installed-electron.mjs";
 
 const PROJECT_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const READY_MARKER = "CANVASTTY_BROWSER_SMOKE_READY";
-const TIMEOUT_MS = 60_000;
 const MAX_OUTPUT_BYTES = 128 * 1024;
+const hud = process.argv.includes("--hud");
+// The Windows HUD driver starts a stock PowerShell process for each native input batch.
+const TIMEOUT_MS = hud && process.platform === "win32" ? 120_000 : 60_000;
+if (hud && process.platform === "linux" &&
+  (!process.env.DISPLAY || process.env.XDG_SESSION_TYPE === "wayland" || process.env.WAYLAND_DISPLAY)) {
+  throw new Error("This automated HUD smoke needs an X11 session. For native Wayland, follow the real-session procedure in docs/browser-hud-acceptance.md.");
+}
+if (hud && !["darwin", "win32", "linux"].includes(process.platform)) {
+  throw new Error("No automated OS input driver for this platform. See docs/browser-hud-acceptance.md.");
+}
+const electronPath = await installedElectronPath(PROJECT_ROOT);
 
-const fixture = await startFixture();
 // Keep the macOS Unix-domain-socket endpoint below its 104-byte kernel limit.
 // tmpdir() expands into /var/folders/... there, while /tmp resolves to a short,
 // private random test directory just like the Linux CI path.
 const smokeTempRoot = process.platform === "win32" ? tmpdir() : "/tmp";
 const userDataPath = await mkdtemp(join(smokeTempRoot, "ctb-"));
+let fixture;
 let child;
 let output = "";
 
 try {
-  const electronArgs = [PROJECT_ROOT, `--user-data-dir=${userDataPath}`, "--disable-gpu"];
+  fixture = await startFixture();
+  if (hud && process.platform === "darwin") await buildHudInput(userDataPath);
+  await writeFile(join(userDataPath, "settings.json"), JSON.stringify({ agentLifecycleHooksEnabled: false }));
+  const electronArgs = [PROJECT_ROOT, `--user-data-dir=${userDataPath}`];
+  if (!hud) electronArgs.push("--disable-gpu");
+  if (hud && process.platform === "linux") electronArgs.push("--ozone-platform=x11");
   // GitHub hosted Linux runners cannot install Electron's chrome-sandbox with
   // root ownership and mode 4755. Product WebContents security is asserted by
   // unit tests; only this isolated CI process disables the outer Chromium sandbox.
   if (process.platform === "linux" && process.env.CI === "true") electronArgs.push("--no-sandbox");
+  const inherited = hud
+    ? Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("CANVASTTY_")
+      && !["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "VITE_DEV_SERVER_URL", "ELECTRON_RENDERER_URL"].includes(name)))
+    : process.env;
   child = spawn(electronPath, electronArgs, {
     env: {
-      ...process.env,
-      CANVASTTY_BROWSER_SMOKE_URL: fixture.origin
+      ...inherited,
+      CANVASTTY_USER_DATA_DIR: userDataPath,
+      CANVASTTY_BROWSER_SMOKE_URL: fixture.origin,
+      CANVASTTY_BROWSER_HUD_SMOKE: hud ? "1" : ""
     },
     stdio: ["ignore", "pipe", "pipe"]
   });
@@ -78,8 +101,16 @@ try {
     child.kill("SIGTERM");
     await waitForExit(child, 2_000).catch(() => child.kill("SIGKILL"));
   }
-  await fixture.close();
-  await rm(userDataPath, { recursive: true, force: true });
+  await fixture?.close();
+  await rm(userDataPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+async function buildHudInput(directory) {
+  const output = join(directory, "browser-hud-input.node");
+  const nodeHeaderDirectory = resolve(dirname(process.execPath), "../include/node");
+  const source = fileURLToPath(new URL("./lib/browser-hud-smoke-input.mm", import.meta.url));
+  await promisify(execFile)("xcrun", ["clang++", "-fobjc-arc", "-dynamiclib", "-undefined", "dynamic_lookup",
+    "-framework", "AppKit", "-framework", "CoreGraphics", "-I", nodeHeaderDirectory, source, "-o", output]);
 }
 
 async function startFixture() {
@@ -99,6 +130,11 @@ async function startFixture() {
     }
     if (url.pathname === "/next") {
       html(response, "<title>Next fixture</title><main><h1>Navigation ready</h1></main>");
+      return;
+    }
+    if (url.pathname === "/hud") {
+      response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      response.end(browserHudFixtureHtml());
       return;
     }
     html(response, fixtureHtml());

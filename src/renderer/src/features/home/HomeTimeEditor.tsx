@@ -1,14 +1,19 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MAX_HOME_CLOCKS, MAX_HOME_TIMERS, MAX_TIMER_MS, formatTimer, normalizeHomeTime, validTimeZone, type HomeTimeSettings } from "../../../../shared/homeTime";
 import type { AppSettings } from "../../../../shared/contracts";
+import { useModalPresence } from "../../lib/useModalPresence";
 function availableZones(): string[] {
   try { return Intl.supportedValuesOf("timeZone"); }
   catch { return ["UTC", "Europe/Moscow", "Europe/London", "Asia/Dubai", "Asia/Tokyo", "America/New_York", "America/Los_Angeles"]; }
 }
 const ZONES = availableZones();
-export default function HomeTimeEditor({ settings, onSave, onClose }: {
-  settings: AppSettings; onSave(patch: Partial<AppSettings>): Promise<void>; onClose(): void;
+export default function HomeTimeEditor({ settings, open, onSave, onClose, onPresenceChange }: {
+  settings: AppSettings;
+  open: boolean;
+  onSave(patch: Partial<AppSettings>): Promise<void>;
+  onClose(): void;
+  onPresenceChange(present: boolean): void;
 }): React.JSX.Element {
   const ru = settings.locale === "ru";
   const [draft, setDraft] = useState<HomeTimeSettings>(() => normalizeHomeTime(settings.homeTime));
@@ -17,13 +22,26 @@ export default function HomeTimeEditor({ settings, onSave, onClose }: {
   const [minutes, setMinutes] = useState("25"), [seconds, setSeconds] = useState("0");
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  const editRevision = useRef(0);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (open && element && !element.open) element.showModal();
+    return () => { editRevision.current++; };
+  }, [open]);
+  useModalPresence(open, () => [dialog.current], (present) => {
+    if (!present && dialog.current?.open) dialog.current.close();
+    onPresenceChange(present);
+  });
   const save = async (): Promise<void> => {
     if (draft.clocks.some(clock => !validTimeZone(clock.timeZone))) {
       setError(ru ? "Выберите существующий часовой пояс из списка." : "Choose a valid time zone."); return;
     }
+    const revision = editRevision.current;
     setBusy(true); setError("");
-    try { await onSave({ homeTime: { ...draft, timers: settings.homeTime?.timers ?? [] } }); onClose(); }
+    try {
+      await onSave({ homeTime: { ...draft, timers: settings.homeTime?.timers ?? [] } });
+      if (editRevision.current === revision) onClose();
+    }
     catch { setError(ru ? "Не удалось сохранить настройки." : "Could not save settings."); }
     finally { setBusy(false); }
   };
@@ -41,10 +59,11 @@ export default function HomeTimeEditor({ settings, onSave, onClose }: {
     } catch { setError(ru ? "Не удалось добавить таймер." : "Could not add timer."); }
     finally { setBusy(false); }
   };
-  return createPortal(<dialog ref={dialog} className="home-time-editor" role="dialog" aria-labelledby="home-time-title" onCancel={onClose}
+  return createPortal(<dialog ref={dialog} className={`home-time-editor${open ? "" : " home-time-editor--closing"}`}
+    role="dialog" aria-labelledby="home-time-title" onCancel={(event) => { event.preventDefault(); if (open) onClose(); }}
     onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}>
-    <header><div><small>{ru ? "Настройки · Home" : "Settings · Home"}</small><h2 id="home-time-title">{ru ? "Часы и таймеры" : "Clocks and timers"}</h2></div><button type="button" onClick={onClose} aria-label={ru ? "Закрыть" : "Close"}>×</button></header>
-    <fieldset disabled={busy}>
+    <header><div><small>{ru ? "Настройки · Home" : "Settings · Home"}</small><h2 id="home-time-title">{ru ? "Часы и таймеры" : "Clocks and timers"}</h2></div><button type="button" disabled={!open} onClick={onClose} aria-label={ru ? "Закрыть" : "Close"}>×</button></header>
+    <fieldset disabled={busy || !open}>
       <p>{ru ? "До 6 часовых поясов. Первые часы — основные. Переходы на летнее время учитываются автоматически." : "Up to 6 zones. First clock is primary. Regional daylight saving rules apply."}</p>
       <div className="home-time-editor__clocks">{draft.clocks.map((clock, index) => <div className="home-time-editor__clock" key={clock.id}>
         <label>{ru ? "Название часов" : "Clock label"}<input maxLength={48} value={clock.label} placeholder={ru ? "Например, команда" : "e.g. Team"} onChange={e => setDraft({ ...draft, clocks: draft.clocks.map(c => c.id === clock.id ? { ...c, label: e.target.value } : c) })} /></label>

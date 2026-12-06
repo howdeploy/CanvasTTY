@@ -301,11 +301,17 @@ test("App mounts the trigger beside the title bar and portals the overlay outsid
   const app = (await source("src/renderer/src/App.tsx")).replaceAll("\r\n", "\n");
   assert.match(app, /import \{ UsageHistoryPanel \} from "\.\/features\/usage\/UsageHistoryPanel";/);
   assert.match(app, /<div ref=\{setOverlayHost\} className=\{(?:rootClasses|`\$\{rootClasses\})/);
-  assert.match(app, /<TitleBar[^\n]*\/>\n\s*<UsageHistoryPanel\n\s*locale=\{settings\.locale\}\n\s*open=\{usageHistoryOpen\}\n\s*container=\{overlayHost\}/);
+  assert.match(app, /<TitleBar\b/);
+  assert.match(app, /<UsageHistoryPanel\n\s*locale=\{settings\.locale\}\n\s*open=\{usageHistoryOpen\}\n\s*container=\{overlayHost\}\n\s*titlebarSlot=/);
   const browserVisibility = app.match(/browserViewVisible=\{([^\n]+)\}/)?.[1] ?? "";
-  assert.match(browserVisibility, /!settingsOpen && (?:!closeConfirmOpen && )?!usageHistoryOpen && /);
+  assert.match(app, /const settingsModal = settingsOpen \|\| settingsPresent/);
+  assert.match(app, /const topLayerDialogOpen = clockEditorPresent \|\| shortcutReferenceOpen/);
+  assert.match(app, /const otherWindowDialogOpen = topLayerDialogOpen \|\| usageHistoryOpen/);
+  assert.match(app, /const windowDialogOpen = settingsModal \|\| otherWindowDialogOpen/);
+  assert.match(browserVisibility, /!windowDialogOpen/);
+  assert.match(app, /<CanvasDuo\b[^>]*windowDialogOpen=\{windowDialogOpen\}/);
   assert.match(app, /if \(usageHistoryOpen\) return;/);
-  assert.match(app, /if \(shortcutReferenceOpen \|\| usageHistoryOpen \|\| handoffRemarkIds !== null\) return;/);
+  assert.match(app, /if \(topLayerDialogOpen \|\| settingsModal \|\| usageHistoryOpen \|\| handoffRemarkIds !== null\) return;/);
   const workspaceIndex = app.indexOf("<WorkspaceCanvas");
   assert.ok(app.indexOf("<UsageHistoryPanel") < workspaceIndex, "not inside the transformed canvas");
 });
@@ -318,11 +324,16 @@ test("overlay is an accessible modal with Escape, focus containment, restore and
   assert.match(panel, /aria-labelledby=\{titleId\}/);
   assert.match(panel, /aria-haspopup="dialog"/);
   assert.match(panel, /aria-expanded=\{open\}/);
+  assert.match(panel, /aria-controls=\{open && !fullscreenHud && !titlebarSlot \? dialogId : undefined\}/);
+  assert.match(panel, /<CanvasHudPanel id="usage-trigger"/);
+  assert.match(panel, /titlebarSlot \? createPortal\(trigger, titlebarSlot\) : trigger/);
+  assert.match(panel, /openHudDialog\(event\.currentTarget/);
   assert.match(panel, /event\.key === "Escape"/);
   assert.match(panel, /addEventListener\("keydown", handleKeyDown, true\)/);
   assert.match(panel, /addEventListener\("focusin", keepFocusInside\)/);
   assert.match(panel, /closeButtonRef\.current\?\.focus/);
-  assert.match(panel, /target\?\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(panel, /previous\.focus\(\{ preventScroll: true \}\)/);
+  assert.match(panel, /restoreTriggerFocus\(\)/);
   assert.match(panel, /startUsageHistoryPoller\(/);
   assert.match(panel, /poller\.stop\(\)/);
   assert.match(panel, /pollerRef\.current\?\.refresh\(\)/);
@@ -330,7 +341,7 @@ test("overlay is an accessible modal with Escape, focus containment, restore and
   // Hooks are never conditional: every hook call precedes the component's only return.
   const body = panel.slice(panel.indexOf("export function UsageHistoryPanel"), panel.indexOf("function wrapFocus"));
   const componentReturn = body.indexOf("\n  return (");
-  const hookCalls = [...body.matchAll(/\buse(State|Effect|Memo|Ref|Id|Callback)\(/g)].map((match) => match.index);
+  const hookCalls = [...body.matchAll(/\buse(State|Effect|LayoutEffect|Memo|Ref|Id|Callback)\(/g)].map((match) => match.index);
   assert.ok(hookCalls.length >= 10);
   assert.ok(hookCalls.every((index) => index < componentReturn));
   assert.doesNotMatch(body.slice(0, componentReturn), /^  (if|for|while)\b/m, "no top-level branch before hooks finish");

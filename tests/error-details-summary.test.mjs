@@ -142,14 +142,19 @@ test("the popover leads with the summary, keeps raw output collapsed and is keyb
   assert.match(component, /<button\s+className="usage-row__failure-copy"\s+type="button"/);
   assert.match(component, /<button\s+className="usage-row__failure-close"\s+type="button"/);
   assert.match(component, /if \(event\.key !== "Escape"\) return;[\s\S]*?closeAndRefocus\(\);/);
-  assert.match(component, /triggerRef\.current\?\.focus\(\)/);
+  assert.match(component, /const closeAndRefocus = [\s\S]*?closeTooltip\(\);\s*focusCanvasTrigger\(\);/);
+  assert.match(component, /const focusCanvasTrigger = [\s\S]*?const trigger = triggerRef\.current;[\s\S]*?focusHudElement\(trigger\)/);
 
-  // Position is clamped to the viewport on both axes.
-  assert.match(component, /const left = Math\.max\(\s*FAILURE_TOOLTIP_MARGIN,/);
-  assert.match(component, /tooltip\.style\.top = `\$\{Math\.max\(FAILURE_TOOLTIP_MARGIN, bounds\.bottom \+ FAILURE_TOOLTIP_GAP\)\}px`/);
+  // Clamp the HUD slot horizontally and choose the side with room for the contents.
+  assert.match(component, /const width = Math\.min\(FAILURE_TOOLTIP_MAX_WIDTH, area\.width - FAILURE_TOOLTIP_MARGIN \* 2\)/);
+  assert.match(component, /left: Math\.max\(FAILURE_TOOLTIP_MARGIN, Math\.min\(right - width, area\.width - width - FAILURE_TOOLTIP_MARGIN\)\)/);
+  assert.match(component, /const placeBelow = availableBelow >= availableAbove;/);
+  assert.match(component, /height = Math\.min\(area\.height - 2 \* FAILURE_TOOLTIP_MARGIN, placeBelow \? availableBelow : availableAbove\)/);
+  assert.match(component, /left: canvasPlacement\.left,\s*top: canvasPlacement\.top,\s*bottom: canvasPlacement\.bottom/);
 
   // CSS: bounded width and height, wrapping, scrollable diagnostics, focus rings, semantic tokens.
-  assert.match(styles, /\.usage-row__failure-tooltip \{[^}]*max-width: calc\(100vw - 32px\);[^}]*overflow-wrap: anywhere;/);
+  assert.match(component, /"--failure-tooltip-width": `\$\{canvasPlacement\.width\}px`,\s*"--failure-tooltip-max-height": `\$\{canvasPlacement\.height\}px`/);
+  assert.match(styles, /\.usage-row__failure-tooltip \{[^}]*width: var\(--failure-tooltip-width\);[^}]*max-height: var\(--failure-tooltip-max-height\);[^}]*overflow-wrap: anywhere;/);
   assert.match(styles, /\.usage-row__failure-tooltip \{[^}]*background: var\(--surface\);/);
   assert.match(styles, /\.usage-row__failure-details \{[^}]*max-height: var\(--failure-tooltip-details-max-height, 260px\);[^}]*overflow: auto;[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
   assert.match(styles, /\.usage-row__failure-cause \{[^}]*border-left: 3px solid var\(--danger\);/);

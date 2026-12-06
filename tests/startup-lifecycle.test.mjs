@@ -6,6 +6,8 @@ import { runInNewContext } from "node:vm";
 import { EventEmitter } from "node:events";
 import { startupPageUrl } from "../src/main/startupPage.ts";
 
+import { installBrowserCanvasHud } from "../src/main/services/browser/BrowserCanvasHud.ts";
+
 const mainPath = new URL("../src/main/index.ts", import.meta.url);
 
 /** startApplication from the main entry, run against stubs: the order of its startup steps is what is tested. */
@@ -38,7 +40,7 @@ test("Mac window close keeps the renderer; quit and other platforms still close 
       mainWindow: null, mainWindowClosing: false, appSurfaceReady: false,
       appIcon: null, __dirname: "/tmp", join: (...parts) => parts.join("/"),
       mainWindowChromeOptions: () => ({}), markMainBoot() {}, observeMainWindowState: null,
-      canvasNavigationInput: null, browserService: null, attachEditContextMenu() {}
+      canvasNavigationInput: null, browserService: null, attachEditContextMenu() {}, installBrowserCanvasHud
     };
     const createWindow = runInNewContext(`${stripTypeScriptTypes(create)}; createWindow`, context);
     const window = createWindow();

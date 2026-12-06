@@ -1,5 +1,13 @@
-import { ipcRenderer } from "electron";
+import { ipcRenderer, webFrame } from "electron";
 import { BrowserHistorySwipe, type HistoryDirection } from "./BrowserHistorySwipe.ts";
+
+// In Electron 43 a page's drag regions can intercept clicks on an overlapping app control.
+// Use the initial value: Blink treats an explicit none as a no-drag region.
+webFrame.insertCSS(`
+  *, ::before, ::after, ::backdrop, ::marker, ::file-selector-button {
+    app-region: initial !important;
+  }
+`, { cssOrigin: "user" });
 
 const HISTORY_SWIPE_FADE_MS = 75;
 const BROWSER_PAGE_WHEEL_CHANNEL = "browser:page-wheel";

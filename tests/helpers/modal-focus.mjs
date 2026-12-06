@@ -5,6 +5,7 @@ export function modalFixture(t, Component, props, { __render, __flush, __unmount
   const listeners = new Map();
   const doc = {
     activeElement: null,
+    defaultView: { getComputedStyle: () => ({ visibility: "visible" }) },
     addEventListener(type, listener) {
       const entries = listeners.get(type) ?? new Set();
       entries.add(listener);

@@ -55,7 +55,9 @@ test("the queue lives in the screen-anchored overlay layer, not inside the trans
   );
 
   assert.ok(overlays, "the canvas renders an overlay layer");
-  const queue = overlays.match(/<section className="attention-queue"[\s\S]*?<\/section>/)?.[0];
+  assert.match(overlays, /data-hud-placement=\{placement\}/);
+  assert.match(canvas, /<CanvasHudPanel key=\{id\}[\s\S]*?placement=\{hudRoot\?\.querySelector/);
+  const queue = canvas.match(/<section className="attention-queue"[\s\S]*?<\/section>/)?.[0];
 
   // The scene carries the camera transform, so a queue rendered inside it scales with the camera and
   // stays underneath the overlay layer. It must be anchored in the overlay layer instead.

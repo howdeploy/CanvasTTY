@@ -1,3 +1,5 @@
+import { canvasTitlebarHeight } from "../shared/browserCanvasHud.ts";
+
 interface StartupPageOptions {
   locale: string;
   isMacOS: boolean;
@@ -6,7 +8,7 @@ interface StartupPageOptions {
 
 export function startupPageUrl({ locale, isMacOS, error }: StartupPageOptions): string {
   const russian = locale.toLowerCase().startsWith("ru");
-  const titlebarHeight = isMacOS ? 32 : 44;
+  const titlebarHeight = canvasTitlebarHeight(isMacOS);
   const failed = typeof error === "string";
   const title = failed
     ? (russian ? "CanvasTTY не удалось запустить" : "CanvasTTY could not start")

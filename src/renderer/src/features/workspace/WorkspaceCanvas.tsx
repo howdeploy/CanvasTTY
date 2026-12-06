@@ -13,6 +13,7 @@ import type {
   AppSettings,
   BrowserCanvasState,
   BrowserSnapshot,
+  BrowserViewportClipBounds,
   CameraState,
   CanvasMaterial,
   CanvasOverlayPlacement,
@@ -36,11 +37,10 @@ import type {
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { displayCanvasNavigationBinding, displayShortcutBinding, isRenameInputTarget, isShortcutCaptureTarget, matchesPhysicalOrLayoutKey, matchesShortcut, shouldKeepNativeKeyboardInput } from "../../lib/shortcuts";
-import { BrowserCard } from "../browser/BrowserCard";
 import type { FileBrowserCardProps } from "../files/FileBrowserCard";
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { fileCardRuntimeFor, type FileCardRuntimeState } from "../files/fileCardRuntime";
-import { attentionQueueRenderedAt, attentionSessions } from "../home/attentionQueue";
+import { attentionQueuePlacement, attentionSessions } from "../home/attentionQueue";
 import type { LimitsLoadState } from "../home/homeModel";
 import { homeGridPixelSize, homeLayoutFitsGrid } from "../home/homeLayout";
 import { HomeZone } from "../home/HomeZone";
@@ -62,6 +62,11 @@ import { shouldTogglePixelSkinMasterView } from "../terminal/terminalShortcuts";
 import { isPixelSkinThemeId } from "../skins/skinCatalog";
 import { isPixelSkinPackId, usePixelSkinPackAsset } from "../skins/SkinAssets";
 import { CanvasMinimap } from "./CanvasMinimap";
+import type { BrowserCanvasHudPanelId } from "../../../../shared/browserCanvasHud";
+import { openHudDialog } from "./browserHudFocus";
+import { CanvasHudPanel, HudPointerNavigation } from "./CanvasHudPanel";
+import { bindHudInputWindows, returnHudFocusToCanvas } from "./browserHudInputWindows";
+import type { WorkspaceBrowserHud } from "./BrowserCanvasHud";
 import { AgentChatHistoryHud } from "./AgentChatHistoryHud";
 import { CanvasRegionCard } from "./CanvasRegionCard";
 import { CanvasRegionMenu } from "./CanvasRegionMenu";
@@ -82,9 +87,11 @@ import {
 } from "./canvasRegions";
 import {
   boundsEqual,
+  boundsOverlap,
   bringCanvasLayerToFront,
   canvasLayerIsOccluded,
   canvasLayerZIndex,
+  canvasScreenRect,
   keepLiveIds,
   pruneToLive,
   reconcileCanvasLayerOrder,
@@ -197,6 +204,8 @@ type RegionMovePreview = {
 };
 
 interface WorkspaceCanvasProps {
+  onBrowserHudChange(workspace: WorkspaceBrowserHud | null): void;
+  hudSnapshotRects: readonly BrowserViewportClipBounds[] | null;
   sharedWorkspace?: boolean;
   sharedDocument?: boolean;
   duoSharedFolders?: readonly DuoSharedFolder[];
@@ -223,6 +232,7 @@ interface WorkspaceCanvasProps {
   onCameraChange(camera: CameraState): void;
   onGoHome(): void;
   onOpenSettings(target?: SettingsDestination): void;
+  onHomeTimeEditorPresenceChange?(present: boolean): void;
   onOpenShortcutReference(): void;
   onOpenAgent(provider: AgentProviderId, position?: Point): void;
   onOpenTerminal(position?: Point): void;
@@ -299,6 +309,7 @@ interface WorkspaceCanvasProps {
 // kept out of the startup bundle: lazy-load the card so its weight is fetched
 // only when a Files card exists (see tests/renderer-bundle-splitting.test.mjs).
 const FileBrowserCard = lazy(() => import("../files/FileBrowserCard").then((module) => ({ default: module.FileBrowserCard })));
+const BrowserCard = lazy(() => import("../browser/BrowserCard").then((module) => ({ default: module.BrowserCard })));
 
 export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element {
   const {
@@ -359,7 +370,13 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   // only: unlike the marquee selection it never makes them a drag group or narrows the next sort.
   const [autoSortMarked, setAutoSortMarked] = useState<ReadonlySet<string>>(EMPTY_MARQUEE_SELECTION);
   const [masterPixelSkinSessionIds, setMasterPixelSkinSessionIds] = useState<ReadonlySet<string>>(() => new Set());
-  const overlays = useRef<HTMLDivElement>(null);
+  const overlays = useRef<HTMLDivElement | null>(null);
+  const [remarkPopover, setRemarkPopover] = useState<HTMLDivElement | null>(null);
+  const [hudRoot, setHudRoot] = useState<HTMLDivElement | null>(null);
+  const attachOverlays = useCallback((element: HTMLDivElement | null) => {
+    overlays.current = element;
+    setHudRoot(element);
+  }, []);
   const lastPointerClient = useRef<Point | null>(null);
   const [overlayRects, setOverlayRects] = useState<SessionBounds[]>([]);
   const sessionsRef = useRef(sessions);
@@ -673,15 +690,13 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   // One owner for "bring this session to the front": HOME rows, attention and chat history
   // must both raise the card's layer, focus it, and apply the layer raise through onFocusSession.
   const focusSessionFromHome = useCallback((session: SessionSnapshot): void => {
+    returnHudFocusToCanvas();
     raiseLayer(terminalLayerId(session.id));
     focusController.focus(terminalCanvasWidgetId(session.id), "explicit");
     onFocusSession(session);
   }, [focusController, onFocusSession, raiseLayer]);
   const attention = useMemo(() => attentionSessions(renderedSessions), [renderedSessions]);
-  // The page area is a native child view, so it composites above every DOM layer including this
-  // HUD; the page can only yield by hiding. Slot boxes are measured instead of their children:
-  // they are content-sized, which keeps this effect keyed to what can move or resize a slot and
-  // not to every row inside the dynamic panels.
+  // Linux desktop embeds also need the bounds of the DOM overlays above them.
   useEffect(() => {
     const root = overlays.current;
     if (!root) return;
@@ -735,10 +750,9 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     viewport,
     settings.uiScale
   );
-  const browserOverlayObstacles = useMemo(
-    () => (popoverRect ? [...overlayRects, popoverRect] : overlayRects),
-    [overlayRects, popoverRect]
-  );
+  // A boolean derived from the camera: the workspace renders only when it flips.
+  const browserUnderOverlay = useCameraSelector(camera, (current) => renderedBrowserCanvas !== null
+    && popoverRect !== null && boundsOverlap(canvasScreenRect(renderedBrowserCanvas, current), popoverRect));
   const nativeContentVisible = browserViewVisible && fullscreenSessionId === null && !homeEditing
     && contextMenu === null && regionEditor === null && !commandPaletteOpen && radialLauncher === null;
   const wheelNavigation = useCanvasWheelNavigation({
@@ -748,6 +762,14 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     widgetFocusRef: focusController.stateRef,
     commitCamera
   });
+  const { hudSnapshotRects, onBrowserHudChange } = props;
+  const nativeHudEnabled = nativeContentVisible && surfacesMounted && renderedBrowserCanvas !== null;
+  const { routeWidgetWheelToCanvas, applyCanvasWheel } = wheelNavigation;
+  useLayoutEffect(() => {
+    if (!hudRoot) return;
+    onBrowserHudChange({ root: hudRoot, enabled: nativeHudEnabled, remarkPopover, reservedWheel: routeWidgetWheelToCanvas, applyCanvasWheel });
+    return () => onBrowserHudChange(null);
+  }, [hudRoot, nativeHudEnabled, remarkPopover, routeWidgetWheelToCanvas, applyCanvasWheel, onBrowserHudChange]);
   const pointerNavigation = useCanvasPointerNavigation({
     viewport,
     settings,
@@ -766,7 +788,6 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       : item
   );
   const widgetFocus = focusController.state;
-  const routeWidgetWheelToCanvas = wheelNavigation.routeWidgetWheelToCanvas;
   // TerminalCard is memoized: its callbacks are the same functions on every render and call the latest
   // handlers through this ref, so a pan (a workspace render per pointer move) renders no card.
   const terminalCardHandlers = useRef<TerminalCardHandlers | null>(null);
@@ -987,11 +1008,10 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     if (target === null) return;
     const session = renderedSessions.find((candidate) => terminalCanvasWidgetId(candidate.id) === target);
     if (session) {
-      raiseLayer(terminalLayerId(session.id));
-      focusController.focus(target, "explicit");
-      onFocusSession(session);
+      focusSessionFromHome(session);
       return;
     }
+    returnHudFocusToCanvas();
     const instance = renderedPluginCanvas.find((candidate) => pluginCanvasWidgetId(candidate.id) === target);
     if (instance) {
       raiseLayer(pluginLayerId(instance.id));
@@ -1011,7 +1031,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       focusController.focus(target, "explicit");
       onFocusFileCard(fileCard.id);
     }
-  }, [focusCandidates, focusController, onFocusBrowser, onFocusFileCard, onFocusPluginCanvas, onFocusSession,
+  }, [focusCandidates, focusController, focusSessionFromHome, onFocusBrowser, onFocusFileCard, onFocusPluginCanvas,
     renderedBrowserCanvas, renderedFileCards, renderedPluginCanvas, renderedSessions, raiseLayer, viewportCenterWorldPoint]);
 
   const fitCanvasRef = useRef(fitCanvas);
@@ -1095,8 +1115,12 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
 
       }
     };
-    window.addEventListener("keydown", handleShortcut, true);
-    return () => window.removeEventListener("keydown", handleShortcut, true);
+    return bindHudInputWindows((target) => {
+      target.addEventListener("keydown", handleShortcut, true);
+      return () => {
+        if (!target.closed) target.removeEventListener("keydown", handleShortcut, true);
+      };
+    });
   }, [activeSessionId, browserViewVisible, homeEditing, onOpenSettings,
     settings.shortcuts, settings.terminalBorderSkin]);
 
@@ -1171,7 +1195,110 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     />
   );
 
-  return (
+  const hudPanels: { id: BrowserCanvasHudPanelId; placement: CanvasOverlayPlacement | "top-center" | null; content: React.JSX.Element }[] = [
+    {
+      id: "remark-reference",
+      placement: remarkDraft?.picking ? "top-center" : null,
+      content: (
+        <div className="material-reference-banner" role="status" data-interactive="true">
+          <UiIcon name="crosshair" size={16} />
+          <span>{t(settings.locale, "remarkPickBanner")}</span>
+          <button type="button" onClick={remarkActions.clearReference}>{t(settings.locale, "cancel")}</button>
+        </div>
+      )
+    },
+    {
+      id: "agent-chat-history",
+      placement: settings.agentChatHistoryVisible ? settings.agentChatHistoryPlacement : null,
+      content: (
+        <AgentChatHistoryHud settings={settings} sessions={sessions} onFocusSession={focusSessionFromHome} onResume={async (item) => {
+          const session = await props.onResumeHistory(item, viewportCenterWorldPoint());
+          focusSessionFromHome(session);
+        }} />
+      )
+    },
+    {
+      id: "attention-queue",
+      placement: attentionQueuePlacement(settings, attention.length),
+      content: (
+        <section className="attention-queue" aria-label={t(settings.locale, "needsAttention")}
+          title={t(settings.locale, "needsAttentionHint")}>
+          <span className="attention-queue__title">{t(settings.locale, "needsAttention")}</span>
+          <span className="attention-queue__caption">{t(settings.locale, "needsAttentionCaption")}</span>
+          {attention.map((session) => {
+            const failureDetails = sessionFailureDetails(session, settings.locale);
+            return (
+              <div style={{ position: "relative" }} key={session.id}>
+                <button
+                  className="attention-queue__item"
+                  data-session-tone={sessionStatusTone(session.status)}
+                  type="button"
+                  title={failureDetails ? undefined : session.title}
+                  onClick={() => focusSessionFromHome(session)}
+                >
+                  <span>{session.title}</span>
+                  <span>{sessionStatusLabel(settings.locale, session.status, session.provider)}</span>
+                </button>
+                {failureDetails && <SessionFailureDetails details={failureDetails} locale={settings.locale} />}
+              </div>
+            );
+          })}
+        </section>
+      )
+    },
+    {
+      id: "minimap",
+      placement: settings.minimapPlacement,
+      content: (
+        <CanvasMinimap viewport={viewport} camera={camera} homeBounds={homeBounds}
+        canvasRegions={renderedCanvasRegions} sessions={renderedSessions} stickyNotes={renderedStickyNotes}
+        pluginCanvas={minimapPluginCanvas} fileCards={renderedFileCards}
+        materials={renderedMaterials}
+        browserCanvas={renderedBrowserCanvas} layerOrder={layerOrder}
+        locale={settings.locale} interactionMode={settings.minimapInteractionMode}
+        onCameraChange={commitCamera} />
+      )
+    },
+    {
+      id: "controls",
+      placement: settings.canvasControlsPlacement,
+      content: (
+        <div className="canvas-controls" data-interactive="true">
+          <button type="button" onClick={onGoHome} aria-label={t(settings.locale, "home")} title={t(settings.locale, "home")}><UiIcon name="home" size={17} /></button>
+          <button type="button" onClick={fitCanvas} title={t(settings.locale, "fitCanvas")} aria-label={t(settings.locale, "fitCanvas")}><UiIcon name="maximize" size={17} /></button>
+          <button type="button" onClick={() => wheelNavigation.zoomBy(0.82)} title={t(settings.locale, "zoomOut")}><UiIcon name="zoom-out" size={17} /></button>
+          <button type="button" onClick={() => wheelNavigation.zoomBy(1.22)} title={t(settings.locale, "zoomIn")}><UiIcon name="zoom-in" size={17} /></button>
+        </div>
+      )
+    },
+    {
+      id: "shortcut-hints",
+      placement: settings.showShortcutHints ? settings.shortcutHintsPlacement : null,
+      content: (
+        <details className="shortcut-hints" aria-label={t(settings.locale, "keyboardShortcuts")}><summary data-interactive="true">{t(settings.locale, "keyboardShortcuts")}</summary>
+          {([["home", "homeShortcut"], ["renameWindow", "renameWindow"], ["toggleFullscreen", "toggleFullscreen"],
+            ["focusUp", "keyboardFocusUp"]] as const).map(([action, label]) => (
+            <div key={action}><kbd>{displayShortcutBinding(settings.shortcuts[action], window.canvasTTY.window.isMacOS)}</kbd><span>{t(settings.locale, label)}</span></div>
+          ))}
+          <div><kbd>{t(settings.locale, "shortcutShiftDrag")}</kbd><span>{t(settings.locale, "marqueeSelectionHint")}</span></div>
+          {settings.canvasWheelCaptureMode === "key" && settings.canvasWheelOverride !== null && (
+            <div><kbd>{displayCanvasNavigationBinding(settings.canvasWheelOverride, window.canvasTTY.window.isMacOS)}</kbd>
+              <span>{t(settings.locale, "canvasWheelOverrideHint")}</span></div>
+          )}
+          {settings.canvasNavigationOverride !== null && (
+            <div><kbd>{displayCanvasNavigationBinding(settings.canvasNavigationOverride, window.canvasTTY.window.isMacOS)}</kbd>
+              <span>{t(settings.locale, "canvasNavigationOverrideHint")}</span></div>
+          )}
+          <button className="shortcut-hints__more" type="button" data-interactive="true"
+            aria-haspopup="dialog" onClick={(event) => void openHudDialog(event.currentTarget, props.onOpenShortcutReference)}>
+            {t(settings.locale, "viewAllShortcuts")}
+            <UiIcon name="app-window" size="1.27em" />
+          </button>
+        </details>
+      )
+    }
+  ];
+  const canvas = (
     <div
       ref={viewport}
       data-theme-background={themeBackground ?? (packBackground || isWallpaperId(settings.canvasBackground) ? "custom" : undefined)}
@@ -1312,6 +1439,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
           onRequestMedia={onRequestMedia}
           onRemoveMedia={onRemoveMedia}
           onSettingsChange={onHomeSettingsChange}
+          onHomeTimeEditorPresenceChange={props.onHomeTimeEditorPresenceChange}
           onLayoutChange={onHomeLayoutChange}
           onGridSizeChange={onHomeGridSizeChange}
           onPluginError={onPluginError}
@@ -1383,14 +1511,13 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               />
             );
           })}
-          {surfacesMounted && renderedBrowserCanvas && (
+          {surfacesMounted && renderedBrowserCanvas && <Suspense fallback={null}>
             <BrowserCard
               browser={browser}
               bounds={withGroupNudge(browserLayerId, renderedBrowserCanvas)}
               locale={settings.locale}
               camera={camera}
-              visible={nativeContentVisible && !browserOccluded}
-              overlayObstacles={browserOverlayObstacles}
+              visible={nativeContentVisible && !browserOccluded && !browserUnderOverlay}
               stackIndex={canvasLayerZIndex(layerOrder, browserLayerId)}
               uiScale={settings.uiScale}
               snapEnabled={settings.snapToGrid}
@@ -1398,6 +1525,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               focused={widgetFocus.id === browserCanvasWidgetId}
               selected={browserSelected}
               showAgentPresence={settings.browserShowAgentPresence}
+              hudSnapshotRects={hudSnapshotRects}
               getSnapTargets={snapTargets.forLayer(browserLayerId)}
               onBoundsChange={onBrowserBoundsChange}
               onActivate={() => {
@@ -1418,7 +1546,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
               onError={onPluginError}
               groupSelected={marqueeSelection.has(browserLayerId) || autoSortMarked.has(browserLayerId)}
             />
-          )}
+          </Suspense>}
           {renderedStickyNotes.map((note) => (
             <StickyNoteCard
               key={note.id}
@@ -1503,6 +1631,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
 
       {popoverMaterial && (popoverRect || remarkDraft?.picking) && (
         <RemarkPopover
+          ref={setRemarkPopover}
           locale={settings.locale}
           material={popoverMaterial}
           rect={popoverRect}
@@ -1712,96 +1841,25 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
         />
       )}
 
-      <div className="canvas-overlays" ref={overlays}>
-        {remarkDraft?.picking && (
-          <div className="canvas-overlay-slot canvas-overlay-slot--top-center">
-            <div className="material-reference-banner" role="status" data-interactive="true">
-              <UiIcon name="crosshair" size={16} />
-              <span>{t(settings.locale, "remarkPickBanner")}</span>
-              <button type="button" onClick={remarkActions.clearReference}>{t(settings.locale, "cancel")}</button>
-            </div>
-          </div>
-        )}
-        {CANVAS_OVERLAY_PLACEMENTS.map((placement) => (
-          <div className={`canvas-overlay-slot canvas-overlay-slot--${placement}`} key={placement}>
-            {settings.agentChatHistoryVisible && settings.agentChatHistoryPlacement === placement && (
-              <AgentChatHistoryHud settings={settings} sessions={sessions} onFocusSession={focusSessionFromHome} onResume={async (item) => {
-                const session = await props.onResumeHistory(item, viewportCenterWorldPoint());
-                focusSessionFromHome(session);
-              }} />
-            )}
-            {/* The canvas scene is transformed and therefore its own stacking context, so anything
-                inside it paints under this layer and scales with the camera. The queue is a
-                screen-anchored HUD: it belongs here, alongside the other corner overlays. */}
-            {attentionQueueRenderedAt(settings, placement, attention.length) && (
-              <section className="attention-queue" aria-label={t(settings.locale, "needsAttention")}
-                title={t(settings.locale, "needsAttentionHint")}>
-                <span className="attention-queue__title">{t(settings.locale, "needsAttention")}</span>
-                <span className="attention-queue__caption">{t(settings.locale, "needsAttentionCaption")}</span>
-                {attention.map((session) => {
-                  const failureDetails = sessionFailureDetails(session, settings.locale);
-                  return (
-                    <div style={{ position: "relative" }} key={session.id}>
-                      <button
-                        className="attention-queue__item"
-                        data-session-tone={sessionStatusTone(session.status)}
-                        type="button"
-                        title={failureDetails ? undefined : session.title}
-                        onClick={() => focusSessionFromHome(session)}
-                      >
-                        <span>{session.title}</span>
-                        <span>{sessionStatusLabel(settings.locale, session.status, session.provider)}</span>
-                      </button>
-                      {failureDetails && <SessionFailureDetails details={failureDetails} locale={settings.locale} />}
-                    </div>
-                  );
-                })}
-              </section>
-            )}
-            {settings.minimapPlacement === placement && (
-              <CanvasMinimap viewport={viewport} camera={camera} homeBounds={homeBounds}
-                canvasRegions={renderedCanvasRegions} sessions={renderedSessions} stickyNotes={renderedStickyNotes}
-                pluginCanvas={minimapPluginCanvas} fileCards={renderedFileCards}
-                materials={renderedMaterials}
-                browserCanvas={renderedBrowserCanvas} layerOrder={layerOrder}
-                locale={settings.locale} interactionMode={settings.minimapInteractionMode}
-                onCameraChange={commitCamera} />
-            )}
-            {settings.canvasControlsPlacement === placement && (
-              <div className="canvas-controls" data-interactive="true">
-                <button type="button" onClick={onGoHome} aria-label={t(settings.locale, "home")} title={t(settings.locale, "home")}><UiIcon name="home" size={17} /></button>
-                <button type="button" onClick={fitCanvas} title={t(settings.locale, "fitCanvas")} aria-label={t(settings.locale, "fitCanvas")}><UiIcon name="maximize" size={17} /></button>
-                <button type="button" onClick={() => wheelNavigation.zoomBy(0.82)} title={t(settings.locale, "zoomOut")}><UiIcon name="zoom-out" size={17} /></button>
-                <button type="button" onClick={() => wheelNavigation.zoomBy(1.22)} title={t(settings.locale, "zoomIn")}><UiIcon name="zoom-in" size={17} /></button>
-              </div>
-            )}
-            {settings.showShortcutHints && settings.shortcutHintsPlacement === placement && (
-              <details className="shortcut-hints" aria-label={t(settings.locale, "keyboardShortcuts")}><summary data-interactive="true">{t(settings.locale, "keyboardShortcuts")}</summary>
-                {([["home", "homeShortcut"], ["renameWindow", "renameWindow"], ["toggleFullscreen", "toggleFullscreen"],
-                  ["focusUp", "keyboardFocusUp"]] as const).map(([action, label]) => (
-                  <div key={action}><kbd>{displayShortcutBinding(settings.shortcuts[action], window.canvasTTY.window.isMacOS)}</kbd><span>{t(settings.locale, label)}</span></div>
-                ))}
-                <div><kbd>{t(settings.locale, "shortcutShiftDrag")}</kbd><span>{t(settings.locale, "marqueeSelectionHint")}</span></div>
-                {settings.canvasWheelCaptureMode === "key" && settings.canvasWheelOverride !== null && (
-                  <div><kbd>{displayCanvasNavigationBinding(settings.canvasWheelOverride, window.canvasTTY.window.isMacOS)}</kbd>
-                    <span>{t(settings.locale, "canvasWheelOverrideHint")}</span></div>
-                )}
-                {settings.canvasNavigationOverride !== null && (
-                  <div><kbd>{displayCanvasNavigationBinding(settings.canvasNavigationOverride, window.canvasTTY.window.isMacOS)}</kbd>
-                    <span>{t(settings.locale, "canvasNavigationOverrideHint")}</span></div>
-                )}
-                <button className="shortcut-hints__more" type="button" data-interactive="true"
-                  aria-haspopup="dialog" onClick={props.onOpenShortcutReference}>
-                  {t(settings.locale, "viewAllShortcuts")}
-                  <UiIcon name="app-window" size="1.27em" />
-                </button>
-              </details>
-            )}
-          </div>
+      <div className="canvas-overlays" ref={attachOverlays}>
+        {(["top-center", ...CANVAS_OVERLAY_PLACEMENTS] as const).map((placement) => (
+          <div className={`canvas-overlay-slot canvas-overlay-slot--${placement}`} key={placement}
+            data-hud-placement={placement} />
         ))}
       </div>
     </div>
   );
+  return <>
+    {canvas}
+    <HudPointerNavigation.Provider value={pointerNavigation}>
+      {hudPanels.map(({ id, placement, content }, order) => placement && (
+        <CanvasHudPanel key={id} id={id} style={{ order }}
+          placement={hudRoot?.querySelector<HTMLElement>(`[data-hud-placement="${placement}"]`) ?? null}>
+          {content}
+        </CanvasHudPanel>
+      ))}
+    </HudPointerNavigation.Provider>
+  </>;
 }
 
 /** The Files card reads its zoom from the camera store, so a pan or zoom re-renders only the card, not the canvas. */

@@ -108,6 +108,16 @@ test("native wheel sink clamps to owner edges and rejects points outside the pin
   assert.equal(browserCanvasNativeWheelSinkLayout(nearEdge, { width: 0, height: 60 }), null);
 });
 
+test("the wheel sink keeps its pinned input point without extending above the workspace", () => {
+  const sink = createBrowserCanvasNativeWheelSink("tab-a", { x: 20, y: 15, width: 100, height: 80 }, { x: 40, y: 33 });
+  const owner = { width: 100, height: 80 };
+  assert.deepEqual(browserCanvasNativeWheelSinkLayout(sink, owner, { x: 0, y: 32, width: 100, height: 48 }), {
+    clip: { x: 38, y: 32, width: 4, height: 4 },
+    view: { x: 0, y: 0, width: 4, height: 4 }
+  });
+  assert.equal(browserCanvasNativeWheelSinkLayout(sink, owner, { x: 0, y: 34, width: 100, height: 46 }), null);
+});
+
 test("freeze frame store rejects stale captures and preserves the last frame for the same tab", () => {
   const store = new BrowserCanvasFreezeFrameStore();
   const oldRequest = store.beginCapture("tab-a");

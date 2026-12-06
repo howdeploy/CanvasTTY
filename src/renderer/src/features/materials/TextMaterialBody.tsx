@@ -25,7 +25,7 @@ type Notice =
   | { kind: "saved"; kept: boolean }
   | { kind: "failed"; reason: MaterialFailure }
   | { kind: "draft-failed"; reason: MaterialFailure }
-  | { kind: "unkept"; reason: "quota" | "version-limit" }
+  | { kind: "unkept"; reason: "quota" | "version-limit"; expected: string }
   | null;
 
 interface Selection {
@@ -255,7 +255,7 @@ export function TextMaterialBody({
         if (result.reason === "conflict") {
           setLive(result.current);
         } else if (result.reason === "quota" || result.reason === "version-limit") {
-          setNotice({ kind: "unkept", reason: result.reason });
+          setNotice({ kind: "unkept", reason: result.reason, expected });
         } else {
           setNotice({ kind: "failed", reason: result.reason });
         }
@@ -317,7 +317,7 @@ export function TextMaterialBody({
         {notice?.kind === "unkept" && (
           <div className="material-text__banner material-text__banner--conflict" role="alert">
             <span>{t(locale, notice.reason === "quota" ? "materialTextUnkeptQuota" : "materialTextUnkeptLimit")}</span>
-            <button type="button" onClick={() => void save(null, true)}>{t(locale, "materialTextSaveUnkept")}</button>
+            <button type="button" onClick={() => void save(notice.expected, true)}>{t(locale, "materialTextSaveUnkept")}</button>
           </div>
         )}
         {!live.editable && <div className="material-text__banner" role="status">{t(locale, readOnlyKey(live.readOnlyReason))}</div>}

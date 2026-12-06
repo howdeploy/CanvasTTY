@@ -261,3 +261,34 @@ test("a text read that is rejected shows a failure with Reload instead of loadin
     }
   });
 });
+
+test("Save without a version after Write mine sends the hash the user wrote over", async () => {
+  await withEditor(async ({ render, settle, editor, button }) => {
+    const calls = [];
+    const replies = [
+      (live) => ({ ok: false, reason: "conflict", current: { ...live, text: "theirs\n", hash: "theirs-hash" } }),
+      () => ({ ok: false, reason: "version-limit" }),
+      () => ({ ok: false, reason: "conflict", current: { text: "theirs\n", hash: "theirs-hash" } })
+    ];
+    let live;
+    const read = window.canvasTTY.materials.readText;
+    live = (await read()).content;
+    window.canvasTTY.materials.saveText = async (_id, edit) => {
+      calls.push(edit);
+      return replies[calls.length - 1](live);
+    };
+    change(editor(), "mine\n");
+    render();
+    button("Save").props.onClick();
+    await settle();
+    button("Write mine").props.onClick();
+    await settle();
+    button("Save without a version").props.onClick();
+    await settle();
+    assert.deepEqual(calls.map(({ baseHash, allowUnversioned }) => ({ baseHash, allowUnversioned })), [
+      { baseHash: live.hash, allowUnversioned: false },
+      { baseHash: "theirs-hash", allowUnversioned: false },
+      { baseHash: "theirs-hash", allowUnversioned: true }
+    ]);
+  });
+});

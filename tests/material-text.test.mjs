@@ -119,7 +119,7 @@ test("saving replaces the file atomically, keeps its mode and line endings, and 
   });
 });
 
-test("read-only sources refuse saves", { skip: process.platform === "win32" }, async () => {
+test("read-only sources refuse saves", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, work, add }) => {
     const notes = await add("notes.txt", "protected\n");
     const file = join(work, "notes.txt");
@@ -137,7 +137,7 @@ test("read-only sources refuse saves", { skip: process.platform === "win32" }, a
   });
 });
 
-test("staged saves respect revoked write access", { skip: process.platform === "win32" }, async () => {
+test("staged saves respect revoked write access", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, work, add }) => {
     const notes = await add("notes.txt", "protected\n");
     const file = join(work, "notes.txt");
@@ -157,7 +157,7 @@ test("staged saves respect revoked write access", { skip: process.platform === "
   });
 });
 
-test("a file in a read-only folder is read-only and refuses saves without a version", { skip: process.platform === "win32" }, async () => {
+test("a file in a read-only folder is read-only and refuses saves without a version", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, work, add }) => {
     const notes = await add("notes.txt", "before\n");
     await chmod(work, 0o555);
@@ -174,7 +174,7 @@ test("a file in a read-only folder is read-only and refuses saves without a vers
   });
 });
 
-test("a file with hard links is read-only and refuses saves without a version", { skip: process.platform === "win32" }, async () => {
+test("a file with hard links is read-only and refuses saves without a version", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, work, add }) => {
     const notes = await add("notes.txt", "shared\n");
     await link(join(work, "notes.txt"), join(work, "alias.txt"));
@@ -332,7 +332,7 @@ test("removed drafts are collected; invalid drafts are preserved", async () => {
   });
 });
 
-test("unreadable drafts survive restart", { skip: process.platform === "win32" }, async () => {
+test("unreadable drafts survive restart", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, add, create, userData, work, setPersist }) => {
     const notes = await add("notes.txt", "original\n");
     const base = (await service.readText(notes.id, null)).content;
@@ -358,7 +358,7 @@ test("unreadable drafts survive restart", { skip: process.platform === "win32" }
   });
 });
 
-test("unreadable draft folders block replacement", { skip: process.platform === "win32" }, async () => {
+test("unreadable draft folders block replacement", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, add, create, userData }) => {
     const notes = await add("notes.txt", "original\n");
     const base = (await service.readText(notes.id, null)).content;
@@ -598,7 +598,7 @@ test("unreadable stores refuse text additions and saves", async () => {
   });
 });
 
-test("a save reports write-failed when the stale draft cannot be deleted", async () => {
+test("a save reports write-failed when the stale draft cannot be deleted", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, add, userData, work }) => {
     const notes = await add("notes.txt", "original\n");
     const base = (await service.readText(notes.id, null)).content;
@@ -613,7 +613,7 @@ test("a save reports write-failed when the stale draft cannot be deleted", async
   });
 });
 
-test("an unchanged save also refuses when the draft cannot be deleted", async () => {
+test("an unchanged save also refuses when the draft cannot be deleted", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, add, userData }) => {
     const notes = await add("notes.txt", "original\n");
     const base = (await service.readText(notes.id, null)).content;

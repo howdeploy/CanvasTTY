@@ -1024,7 +1024,8 @@ export class BrowserService {
       owner.contentView.removeChildView(cover);
       if (owner.contentView.children.includes(tab.view)) owner.contentView.removeChildView(tab.view);
       // Closed, put to sleep, or shown (and mounted in the clip view) meanwhile: syncViews owns it then.
-      if (this.disposed || this.tabs.get(tab.id) !== tab || tab.visible || tab.sleeping || tab.view.webContents.isDestroyed()) return;
+      if (this.disposed || this.tabs.get(tab.id) !== tab || this.clipTabId === tab.id
+        || tab.visible || tab.sleeping || tab.view.webContents.isDestroyed()) return;
       this.native.setVisible(tab.view, false);
       this.native.setBounds(tab.view, current.width > 0 ? current : { x: 0, y: 0, width, height });
     };
@@ -1831,7 +1832,9 @@ export class BrowserService {
       return;
     }
     // A tab lent a surface for a screenshot stays painted until the capture gives it back.
-    if (visible || wheelReceiver || !this.lentTabs.has(tab.id)) this.native.setVisible(tab.view, visible || wheelReceiver);
+    if (visible || wheelReceiver || this.clipTabId === tab.id || !this.lentTabs.has(tab.id)) {
+      this.native.setVisible(tab.view, visible || wheelReceiver);
+    }
     tab.visible = visible;
     this.applyBackgroundThrottling(tab);
     if (this.tabs.get(tab.id) === tab) this.lifecycle.setVisible(tab.id, visible || this.previewingTabId === tab.id);

@@ -1,11 +1,12 @@
 import { useEffect, useRef } from "react";
-import type { AppSettings } from "../../../shared/contracts";
-import { displayCanvasNavigationBinding, displayShortcutBinding } from "../lib/shortcuts";
+import type { AppSettings, SessionMetadata } from "../../../shared/contracts";
+import { displayShortcutBinding } from "../lib/shortcuts";
 import { UiIcon } from "./UiIcon";
 import { t, type TranslationKey } from "../lib/i18n";
 
-export function ShortcutReference({ settings, onClose }: {
+export function ShortcutReference({ settings, editor, onClose }: {
   settings: AppSettings;
+  editor: SessionMetadata["nativeEditor"];
   onClose(): void;
 }): React.JSX.Element {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -29,10 +30,9 @@ export function ShortcutReference({ settings, onClose }: {
       [[bindings.focusDown], "keyboardFocusDown"],
       [[bindings.focusLeft], "keyboardFocusLeft"],
       [[bindings.focusRight], "keyboardFocusRight"],
-      [[settings.canvasWheelCaptureMode === "key" && settings.canvasWheelOverride !== null
-        ? displayCanvasNavigationBinding(settings.canvasWheelOverride, mac) : ""], "canvasWheelOverrideHint"],
-      [[settings.canvasNavigationOverride === null ? ""
-        : displayCanvasNavigationBinding(settings.canvasNavigationOverride, mac)], "canvasNavigationOverrideHint"],
+      [[settings.canvasWheelCaptureMode === "key" ? settings.canvasWheelOverride ?? ""
+        : t(locale, settings.canvasWheelCaptureMode === "always" ? "on" : "off")], "canvasWheelOverrideHint"],
+      [[settings.canvasNavigationOverride ?? ""], "canvasNavigationOverrideHint"],
       [["↑ ↓ ← →"], "shortcutMinimapNavigation"]
     ] },
     { title: "keyboardTerminal", shortcuts: [
@@ -42,15 +42,18 @@ export function ShortcutReference({ settings, onClose }: {
       [[bindings.terminalRestart], "shortcutRestartExited"],
       [[bindings.terminalPageUp, bindings.terminalPageDown], "shortcutScrollPages"],
       [["Enter", "Shift+Enter"], "shortcutSearchMatches"]
-    ] },
-    { title: "keyboardCodex", shortcuts: [
-      [[bindings.codexSubmit], "keyboardSubmit"],
-      [[bindings.codexSubmitAlternate], "keyboardSubmitAlternate"],
-      [[bindings.codexSubmitSuper], "keyboardSubmitSuper"],
-      [[bindings.codexNewline], "shortcutLineBreak"],
-      [[bindings.codexSelectAll], "keyboardSelectAll"]
     ] }
   ];
+  if (editor) {
+    const shortcuts: [string[], TranslationKey][] = [
+      [[editor.submit], "keyboardSubmit"],
+      [[editor.submitAlternate], "keyboardSubmitAlternate"],
+      [[editor.submitSuper], "keyboardSubmitSuper"],
+      [[editor.newline], "shortcutLineBreak"]
+    ];
+    if (editor.selectAll) shortcuts.push([[editor.selectAll], "keyboardSelectAll"]);
+    groups.push({ title: "keyboardCodex", shortcuts });
+  }
   const contexts: [string[], TranslationKey][] = [
     [["↑ ↓", "Enter"], "shortcutPaletteNavigation"],
     [["↑ ↓ ← →", "Enter", "Space"], "shortcutRadialNavigation"],

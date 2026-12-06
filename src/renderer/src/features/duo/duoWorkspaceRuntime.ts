@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { CanvasTTYApi, ProviderId, SessionSnapshot, TerminalDataEvent } from "../../../../shared/contracts";
 import type { DuoCard, DuoCommand, DuoReply } from "../../../../shared/canvasDuo";
-import { mergeDuoSnapshot } from '../../../../shared/canvasDuo.ts';
+import { duoInputChunk, mergeDuoSnapshot } from '../../../../shared/canvasDuo.ts';
 
 type View = { reply: DuoReply | null; error: string; connected: boolean };
 let view: View = { reply: null, error: "", connected: false };
@@ -39,9 +39,9 @@ export const duoWorkspace = {
 };
 export function useDuoWorkspace(): View { return useSyncExternalStore(duoWorkspace.subscribe, duoWorkspace.get); }
 export function duoSession(card: DuoCard): SessionSnapshot {
-  const key = JSON.stringify([card.title, card.provider, card.position, card.size, card.running, card.revision, card.control, card.nativeEditor]);
+  const key = JSON.stringify([card.title, card.provider, card.position, card.size, card.running, card.revision, card.control, card.nativeEditor, card.role, card.status, card.turnCompleted]);
   const old = sessions.get(card.id); if (old?.key === key) return old.session;
-  const session: SessionSnapshot = { id: card.id, revision: card.revision ?? 1, provider: card.provider as ProviderId, profile: "normal", title: card.title, titleCustomized: true, cwd: "", position: card.position, size: card.size, role: "agent", status: card.running ? "idle" : "done", startedAt: 0, exitCode: card.running ? null : 0, failureDetails: null, buffer: "", nativeEditor: card.nativeEditor };
+  const session: SessionSnapshot = { id: card.id, revision: card.revision ?? 1, provider: card.provider as ProviderId, profile: "normal", title: card.title, titleCustomized: true, cwd: "", position: card.position, size: card.size, role: card.role ?? "agent", status: card.status ?? (card.running ? "idle" : "done"), turnCompleted: card.turnCompleted, startedAt: 0, exitCode: card.running ? null : 0, failureDetails: null, buffer: "", nativeEditor: card.nativeEditor };
   sessions.set(card.id, { key, session }); return session;
 }
 const guest = (): boolean => view.reply?.state.role === "guest";
@@ -68,7 +68,7 @@ export function duoTerminalTransport(local: CanvasTTYApi["terminal"]): CanvasTTY
       requireConnection();
       if (!guest() || view.reply?.state.workspaceId !== pending.workspaceId || !card(id).control) throw new Error("Duo: input permission changed. Pending input discarded.");
       lastInputAt = performance.now();
-      const text = pending.text.slice(0, 4096);
+      const text = duoInputChunk(pending.text);
       pending.text = pending.text.slice(text.length);
       await duoWorkspace.command({ action: "input", cardId: id, text });
       if (pending.text) { setTimeout(() => void flushInput(id), 8); return; }
@@ -80,10 +80,17 @@ export function duoTerminalTransport(local: CanvasTTYApi["terminal"]): CanvasTTY
     ...local,
     list: () => guest() ? Promise.resolve((view.reply?.snapshot?.cards ?? []).map(duoSession)) : local.list(),
     async create(request) {
-      if (!active() || (view.reply?.state.role==="host" && view.reply.state.fullCanvas)) return local.create(request);
+      if (!active() || (view.reply?.state.role==="host" && view.reply.state.fullCanvas && !view.reply.state.demo)) return local.create(request);
       requireConnection();
-      if (request.provider !== "terminal") throw new Error("В общем столе пока можно создавать только обычные терминалы. Агент запускается хостом и добавляется через Duo.");
-      const reply = await duoWorkspace.command({ action: "create", x: request.position.x, y: request.position.y });
+      const reply = await duoWorkspace.command({
+        action: "create",
+        provider: request.provider,
+        profile: request.profile,
+        cwd: request.cwd,
+        ...(request.role && request.role !== "subagent" ? { role: request.role } : {}),
+        x: request.position.x,
+        y: request.position.y
+      });
       const created = reply.snapshot?.cards.find(c => c.id === reply.snapshot?.createdId);
       if (!created) throw new Error("Shared terminal was not confirmed by the host.");
       return duoSession(created);

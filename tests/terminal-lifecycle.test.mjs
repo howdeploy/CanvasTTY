@@ -287,7 +287,7 @@ test("clipboard replies cannot paste into a restarted or exited session while no
 test("palette changes retheme the live xterm without recreating it", async () => {
   const source = await readFile(terminalCardPath, "utf8");
   const mountDependencies = effectDependenciesContaining(source, "new Terminal({");
-  assert.equal(mountDependencies, "session.id");
+  assert.equal(mountDependencies, "session.id, terminalEngine");
   const marker = source.indexOf("terminal.options.theme =");
   assert.notEqual(marker, -1);
   const start = source.lastIndexOf("  useEffect(() => {", marker);
@@ -301,11 +301,12 @@ test("palette changes retheme the live xterm without recreating it", async () =>
   const theme = source.match(/^function terminalTheme\([\s\S]*?^\}/m)?.[0];
   assert.ok(theme);
   const { code } = await transform(`${theme}\n${effect}`, { loader: "ts", target: "esnext" });
-  const renderEffect = new Function("useEffect", "terminalRef", "palette", "pixelSkinTheme", "hasAsciiBackground",
+  const renderEffect = new Function("useEffect", "terminalRef", "ghosttySurfaceRef", "palette", "pixelSkinTheme", "hasAsciiBackground",
     "backgroundReadability", "backgroundReadabilityStrength", code);
   const refreshes = [];
   const terminal = { options: {}, rows: 24, refresh: (...args) => refreshes.push(args) };
   const terminalRef = { current: terminal };
+  const ghosttySurfaceRef = { current: null };
   // Execute the actual effect callback; mount identity is guarded separately above, not simulated here.
   for (const [palette, skin, ascii, background, cursor] of [
     ["night", null, false, "#171a24", "#b8cf99"],
@@ -313,13 +314,13 @@ test("palette changes retheme the live xterm without recreating it", async () =>
     ["night", "pixel:sakura", false, "#00000000", "#b8cf99"],
     ["night", null, true, "#00000000", "#b8cf99"]
   ]) {
-    renderEffect((callback) => callback(), terminalRef, palette, skin, ascii, true, 0.7);
+    renderEffect((callback) => callback(), terminalRef, ghosttySurfaceRef, palette, skin, ascii, true, 0.7);
     assert.strictEqual(terminalRef.current, terminal);
     assert.deepEqual(terminal.options.theme, { background, foreground: "#f7f4ec", cursor, selectionBackground: "#7b789966" });
   }
   assert.deepEqual(refreshes, [[0, 23], [0, 23], [0, 23], [0, 23]]);
   terminalRef.current = null;
-  renderEffect((callback) => callback(), terminalRef, "night", null, false, false, 0);
+  renderEffect((callback) => callback(), terminalRef, ghosttySurfaceRef, "night", null, false, false, 0);
   assert.equal(refreshes.length, 4, "an unmounted terminal must not refresh");
 });
 
@@ -357,8 +358,8 @@ test("terminal mouse coordinates are adapted for a transformed canvas", async ()
 test("logical focus moves keyboard input independently of terminal selection", async () => {
   const source = await readFile(terminalCardPath, "utf8");
 
-  assert.match(source, /if \(focused && !renaming && !summaryMode\) terminal\.focus\(\)/);
-  assert.match(source, /else if \(!focused\) \{\s*terminal\.blur\(\)/);
+  assert.match(source, /if \(focused && !renaming && !summaryMode\) \{\s*ghostty\?\.focus\(\);\s*terminal\?\.focus\(\);/);
+  assert.match(source, /else if \(!focused\) \{\s*ghostty\?\.blur\(\);\s*terminal\?\.blur\(\);/);
   assert.match(source, /terminal-card--selected/);
 });
 
@@ -457,7 +458,7 @@ test("renaming is inline and does not join the xterm mount dependencies", async 
   const source = await readFile(terminalCardPath, "utf8");
   const mountDependencies = effectDependenciesContaining(source, "new Terminal({");
 
-  assert.equal(mountDependencies, "session.id");
+  assert.equal(mountDependencies, "session.id, terminalEngine");
   assert.match(source, /window\.canvasTTY\.terminal\.rename|onRename\(session\.id, title\)/);
   assert.match(source, /data-terminal-rename="true"/);
   // The rename field is seeded once from the visible title, never re-synced from a prop.

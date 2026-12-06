@@ -1,7 +1,7 @@
 import { SkinMediaView } from "./SkinMediaView";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PixelTerminalBorderSkinId, SessionStatus } from "../../../../shared/contracts";
-import { acquireSkinImage, isPixelSkinPackId, PILOT_SKIN_ASSETS, usePixelSkinPackAssets } from "./SkinAssets";
+import { acquireSkinImage, isPixelSkinPackId, PILOT_SKIN_ASSETS, usePixelSkinPackAsset } from "./SkinAssets";
 import { pixelSkinArtworkBounds, pixelSkinSurfaceBounds } from "./SkinLayout";
 import type { PixelSkinSurfaceBounds, SkinDetailLevel } from "./SkinLayout";
 import { needsGoldMinimalWorkingMarker, resolvePixelSkinViewAsset } from "./skinViewAssets";
@@ -10,6 +10,60 @@ import type { PixelSkinArtState, PixelSkinThemeId } from "./skinCatalog";
 
 const MAX_CANVAS_PIXELS = 2_000_000;
 type ArtworkDetail = SkinDetailLevel;
+interface OpaqueFrameInsets { left: number; right: number; top: number; bottom: number }
+const ZERO_FRAME_INSETS: OpaqueFrameInsets = { left: 0, right: 0, top: 0, bottom: 0 };
+const opaqueFrameInsetsCache = new Map<string, OpaqueFrameInsets>();
+
+function measureOpaqueFrameInsets(
+  cacheKey: string,
+  image: HTMLImageElement,
+  art: { x: number; y: number; width: number; height: number }
+): OpaqueFrameInsets {
+  const cached = opaqueFrameInsetsCache.get(cacheKey);
+  if (cached) return cached;
+  const sample = 128;
+  const probe = document.createElement("canvas");
+  probe.width = sample;
+  probe.height = sample;
+  const context = probe.getContext("2d", { willReadFrequently: true });
+  if (!context || !image.naturalWidth || !image.naturalHeight) return ZERO_FRAME_INSETS;
+  context.clearRect(0, 0, sample, sample);
+  context.drawImage(
+    image,
+    art.x * image.naturalWidth,
+    art.y * image.naturalHeight,
+    art.width * image.naturalWidth,
+    art.height * image.naturalHeight,
+    0,
+    0,
+    sample,
+    sample
+  );
+  const data = context.getImageData(0, 0, sample, sample).data;
+  let minX = sample, maxX = -1, minY = sample, maxY = -1;
+  for (let y = 0; y < sample; y++) {
+    for (let x = 0; x < sample; x++) {
+      if (data[(y * sample + x) * 4 + 3]! > 20) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  let result = ZERO_FRAME_INSETS;
+  if (maxX >= minX && maxY >= minY) {
+    const left = Math.min(0.35, Math.max(0, minX / sample));
+    const right = Math.min(0.35, Math.max(0, (sample - 1 - maxX) / sample));
+    const top = Math.min(0.35, Math.max(0, minY / sample));
+    const bottom = Math.min(0.35, Math.max(0, (sample - 1 - maxY) / sample));
+    if (left + right < 0.7 && top + bottom < 0.7) {
+      result = { left, right, top, bottom };
+    }
+  }
+  opaqueFrameInsetsCache.set(cacheKey, result);
+  return result;
+}
 const THEME_COLORS: Record<PixelSkinThemeId, string> = {
   sakura: "#ef5a9e",
   matrix: "#24ee76",
@@ -159,14 +213,14 @@ export function Canvas2DSkinView({ theme, status, artState, width, height, detai
   const [artwork, setArtwork] = useState<SkinArtwork | null>(null);
   const previousArtwork = useRef<SkinArtwork | null>(null);
   const transitions = useRef(new Set<() => void>());
-  const packUrls = usePixelSkinPackAssets(isPixelSkinPackId(theme) ? theme : null);
   const stateName = artState ?? pixelSkinStateForSession(status);
+  const packAsset = usePixelSkinPackAsset(isPixelSkinPackId(theme) ? theme : null, `${detail}_${stateName}`);
   const resolution = isPixelSkinThemeId(theme)
     ? resolvePixelSkinViewAsset(theme, detail, stateName, PILOT_SKIN_ASSETS)
     : null;
   const assetUrl = resolution?.kind === "asset" ? resolution.url
-    : packUrls ? packUrls[`${detail}_${stateName}`] : null;
-  const liveMedia = packUrls?.media?.[`${detail}_${stateName}`];
+    : packAsset?.url ?? null;
+  const liveMedia = packAsset?.media;
   const transparentCenter = artwork?.transparentCenter ?? false;
   const bounds = surfaceBounds ?? pixelSkinSurfaceBounds(theme, detail, width, height);
 
@@ -201,6 +255,31 @@ export function Canvas2DSkinView({ theme, status, artState, width, height, detai
     previousArtwork.current = artwork;
   }, [artwork, theme, status, stateName, width, height, detail,
     bounds.left, bounds.right, bounds.top, bounds.bottom]);
+
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current;
+    const cardEl = typeof canvas?.closest === "function" ? canvas.closest<HTMLElement>(".terminal-card") : null;
+    if (!cardEl) return;
+    const applyInsets = (insets: OpaqueFrameInsets): void => {
+      cardEl.style.setProperty("--pixel-frame-left", `${(insets.left * 100).toFixed(2)}%`);
+      cardEl.style.setProperty("--pixel-frame-right", `${(insets.right * 100).toFixed(2)}%`);
+      cardEl.style.setProperty("--pixel-frame-top", `${(insets.top * 100).toFixed(2)}%`);
+      cardEl.style.setProperty("--pixel-frame-bottom", `${(insets.bottom * 100).toFixed(2)}%`);
+    };
+    if (artwork?.image && assetUrl) {
+      const art = pixelSkinArtworkBounds(artwork.theme, artwork.detail);
+      const cacheKey = `${assetUrl}|${art.x.toFixed(4)},${art.y.toFixed(4)},${art.width.toFixed(4)},${art.height.toFixed(4)}`;
+      applyInsets(measureOpaqueFrameInsets(cacheKey, artwork.image, art));
+    } else {
+      applyInsets(ZERO_FRAME_INSETS);
+    }
+    return () => {
+      cardEl.style.removeProperty("--pixel-frame-left");
+      cardEl.style.removeProperty("--pixel-frame-right");
+      cardEl.style.removeProperty("--pixel-frame-top");
+      cardEl.style.removeProperty("--pixel-frame-bottom");
+    };
+  }, [artwork, assetUrl]);
 
   useLayoutEffect(() => () => {
     for (const cleanup of transitions.current) cleanup();

@@ -58,7 +58,9 @@ export function buildFileTree(
       if (entry.kind !== "directory") {
         return { entry, children: null } satisfies FileTreeNode;
       }
-      const loaded = childrenByDirectory[entry.relativePath];
+      const loaded = Object.hasOwn(childrenByDirectory, entry.relativePath)
+        ? childrenByDirectory[entry.relativePath]
+        : undefined;
       return {
         entry,
         children: loaded === undefined ? null : build(loaded)

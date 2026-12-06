@@ -121,6 +121,23 @@ test("Windows native launch preserves the resolved executable and child PATH", (
   });
 });
 
+test("Windows resolves explicit native and batch filenames on PATH without appending another extension", () => {
+  const commandPrompt = "C:\\Windows\\System32\\cmd.exe";
+  for (const [name, launcher] of [["proxy-agent.EXE", "native"], ["proxy-agent.cmd", "batch"]]) {
+    const executable = "C:\\Tools\\" + name;
+    const registry = createProviderCliRegistry({
+      platform: "win32",
+      environment: { Path: "C:\\Tools", ComSpec: commandPrompt },
+      homeDirectory: "C:\\Users\\Kisa",
+      directoryExists: () => true,
+      inspectCandidate: inspection(new Map([[executable, null], [commandPrompt, null]]))
+    });
+    const resolution = registry.setOverrides({ codex: name }).codex;
+    assert.equal(resolution.executable, executable);
+    assert.equal(resolution.launcher, launcher);
+  }
+});
+
 test("Windows batch launch uses the startup-resolved command prompt", () => {
   const claude = "C:\\Users\\Kisa\\AppData\\Roaming\\npm\\claude.cmd";
   const commandPrompt = "C:\\Windows\\System32\\cmd.exe";

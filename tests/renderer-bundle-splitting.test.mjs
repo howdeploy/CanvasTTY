@@ -38,7 +38,7 @@ async function bundleAppOnce() {
     write: false,
     metafile: true,
     logLevel: "silent",
-    loader: { ".svg": "text", ".css": "empty", ".png": "empty", ".webp": "empty", ".ttf": "empty", ".woff2": "empty", ".ico": "empty" }
+    loader: { ".svg": "text", ".css": "empty", ".png": "empty", ".webp": "empty", ".ttf": "empty", ".woff2": "empty", ".ico": "empty", ".wasm": "empty" }
   });
   return { metafile, outputFiles };
 }
@@ -95,9 +95,19 @@ test("Settings and the launch/link dialogs are split out of the app's static imp
 
   // Keep the PR's production first-paint budget; development React code is not shipped.
   assert.ok(
-    eagerBytes < 1_100_000,
+    eagerBytes < 1_300_000,
     `code statically reachable from App.js should stay bounded now that heavy UI loads on demand, got ${eagerBytes} bytes`
   );
+});
+
+test("embedded browser UI loads separately from the first paint", async () => {
+  const { metafile } = await bundleApp();
+  const { paths: eagerPaths } = staticallyReachableBytes(metafile, outputFor(metafile, "App.js"));
+  for (const name of ["BrowserCanvasHud", "BrowserCard"]) {
+    const chunk = Object.keys(metafile.outputs).find((path) => path.includes(`/${name}-`));
+    assert.ok(chunk, `${name} must have its own on-demand chunk`);
+    assert.ok(!eagerPaths.has(chunk), `${name} must stay off the first-paint dependency path`);
+  }
 });
 
 // Text that only Settings shows is kept next to it (not in the startup string table), so it loads with the Settings

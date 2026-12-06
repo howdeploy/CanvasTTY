@@ -902,6 +902,95 @@ test("pairing diagnostics are written in batches, not on every unauthenticated r
   assert.equal((await readFile(log, "utf8")).trim().split("\n").length, 10);
 });
 
+test("configuration changes persist the effective grants for every paired device", async (t) => {
+  const f = await fixture(t);
+  await f.enable({ allowInput: false });
+  await f.pair();
+  await f.pair();
+  for (const allowInput of [true, false]) {
+    const changed = await f.enable({ allowInput, allowClose: !allowInput,
+      sessionIds: allowInput ? ["private"] : ["one"] });
+    const copy = new EvenG2Controller({ ...f.options, addresses: () => [] });
+    try {
+      await copy.load();
+      assert.equal(copy.state().peers.length, 2);
+      for (const { id, grant } of copy.state().peers) {
+        const live = changed.peers.find((peer) => peer.id === id).grant;
+        assert.equal(grant.allowInput, allowInput);
+        assert.equal(grant.allowClose, !allowInput);
+        assert.deepEqual(grant.sessionIds, live.sessionIds);
+      }
+    } finally { await copy.close(); }
+  }
+});
+
+test("legacy device grants respect disabled desktop permissions without widening a narrower grant", async (t) => {
+  const f = await fixture(t);
+  await f.enable({ allowInput: true, allowClose: true, allowCreate: true, allowBrowser: true });
+  const first = await f.pair();
+  await f.pair();
+  const created = await f.call("/g2/api/create", { token: first.token, body: { provider: "terminal" } });
+  assert.equal(created.status, 201);
+  await f.controller.close();
+  const settings = join(f.directory, "even-g2.json");
+  const old = JSON.parse(await readFile(settings, "utf8"));
+  old.config.enabled = false;
+  old.config.allowClose = false;
+  old.config.allowInput = false;
+  old.config.allowBrowser = false;
+  old.peers[1].grant.allowCreate = false;
+  old.peers[1].grant.sessionIds = [created.data.session.id];
+  for (const allowCreate of [true, false]) {
+    old.config.allowCreate = allowCreate;
+    await writeFile(settings, JSON.stringify(old));
+    const restart = new EvenG2Controller(f.options);
+    try {
+      await restart.load();
+      const [owner, restricted] = restart.state().peers.map((peer) => peer.grant);
+      assert.deepEqual(owner.sessionIds, allowCreate ? ["one", created.data.session.id] : ["one"]);
+      assert.deepEqual(restricted.sessionIds, []);
+      assert.equal(owner.allowCreate, allowCreate);
+      assert.equal(restricted.allowCreate, false);
+      for (const grant of [owner, restricted]) {
+        assert.equal(grant.allowInput, false);
+        assert.equal(grant.allowClose, false);
+        assert.equal(grant.allowBrowser, false);
+      }
+    } finally { await restart.close(); }
+  }
+});
+
+test("a session creation queued during configuration cannot restore old grants on disk", async (t) => {
+  const f = await fixture(t);
+  await f.enable({ allowInput: true, allowCreate: true });
+  const peer = await f.pair();
+  // Hold disk I/O until both normal entry points have enqueued their writes.
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  f.controller.saveQueue = gate;
+  const waitForQueue = async (previous) => {
+    const limit = Date.now() + 3000;
+    while (f.controller.saveQueue === previous) {
+      assert.ok(Date.now() < limit, "write was queued");
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  const configure = f.enable({ allowInput: false });
+  let create;
+  try {
+    await waitForQueue(gate);
+    const configuredQueue = f.controller.saveQueue;
+    create = f.call("/g2/api/create", { token: peer.token, body: { provider: "terminal" } });
+    await waitForQueue(configuredQueue);
+  } finally { release(); }
+  await configure;
+  assert.equal((await create).status, 201);
+  const local = f.controller.state();
+  const saved = JSON.parse(await readFile(join(f.directory, "even-g2.json"), "utf8"));
+  assert.equal(saved.config.allowInput, false);
+  assert.deepEqual(saved.peers[0].grant, local.peers[0].grant);
+});
+
 test("a configure that cannot be saved changes nothing; a revoke that cannot be saved still holds and is saved later", { skip: process.platform === "win32" }, async (t) => {
   const f = await fixture(t);
   await f.enable();

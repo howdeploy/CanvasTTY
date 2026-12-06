@@ -280,6 +280,7 @@ test("tolerates a bounded read that splits the final multi-byte code point", asy
     assert.equal(result.kind, "text");
     assert.equal(result.truncated, true);
     assert.equal(result.size, 4);
+    assert.equal(result.content, "");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -398,6 +399,7 @@ test("searches file names case-insensitively and returns relative paths", async 
       relativePaths: ["src/Widget.tsx"],
       truncated: false
     });
+    assert.deepEqual((await service.search(rootId, "  SRC/wid ")).relativePaths, ["src/Widget.tsx"]);
     assert.deepEqual(await service.search(rootId, "missing"), {
       relativePaths: [],
       truncated: false
@@ -512,4 +514,16 @@ test("rejects list and search on a root that failed re-validation", async () => 
 
   await assert.rejects(service.list(descriptor.rootId, ""), /unavailable/);
   await assert.rejects(service.search(descriptor.rootId, "anything"), /unavailable/);
+});
+
+test("reopens a listed POSIX filename containing a literal backslash", { skip: process.platform === "win32" }, async (t) => {
+  const root = await makeTempDir("canvastty-files-posix-");
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const name = "report\\draft.txt";
+  await writeFile(join(root, name), "draft");
+  const service = createService();
+  const { rootId } = service.registerFolderRoot(root);
+  const [entry] = await service.list(rootId, "");
+  assert.equal(entry.relativePath, name);
+  assert.equal((await service.read(rootId, entry.relativePath)).content, "draft");
 });

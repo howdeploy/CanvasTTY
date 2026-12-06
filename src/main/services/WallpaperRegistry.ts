@@ -28,7 +28,9 @@ export class WallpaperRegistry {
           || !item.media || !Object.hasOwn(SKIN_MEDIA_MIME, item.media.format) || typeof item.media.animated !== "boolean") continue;
         validateWallpaperDimensions(item.media.width, item.media.height);
         item.recipe = validateWallpaperRecipe(item.recipe);
-        this.items.set(id, item);
+        const bundledSha256 = typeof item.bundledSha256 === "string" && /^[0-9a-f]{64}$/.test(item.bundledSha256)
+          ? item.bundledSha256 : undefined;
+        this.items.set(id, { id: item.id, name: item.name, media: item.media, recipe: item.recipe, ...(bundledSha256 ? { bundledSha256 } : {}) });
       } catch { /* A damaged item must not hide the remaining library. */ }
     }
   }
@@ -37,11 +39,12 @@ export class WallpaperRegistry {
   private serial<T>(action: () => Promise<T>): Promise<T> {
     const run = this.queue.then(action); this.queue = run.catch(() => undefined); return run;
   }
-  install(request: WallpaperInstallRequest): Promise<WallpaperSummary> {
+  install(request: WallpaperInstallRequest, bundledSha256?: string): Promise<WallpaperSummary> {
     return this.serial(async () => {
       if (!request || !(request.bytes instanceof Uint8Array) || !request.bytes.length || request.bytes.length > MAX_WALLPAPER_BYTES) throw new Error("Media must be at most 80 MB.");
       if (this.items.size >= 100) throw new Error("Wallpaper library is full (100 items).");
       if (typeof request.name !== "string" || !request.name.trim() || request.name.length > 100) throw new Error("Enter a name of 1–100 characters.");
+      if (bundledSha256 !== undefined && !/^[0-9a-f]{64}$/.test(bundledSha256)) throw new Error("Invalid bundled wallpaper digest.");
       const media = inspectSkinMedia(request.bytes);
       if (media.format !== "mp4" && media.format !== "webm" && request.bytes.length > 20 * 1024 * 1024) throw new Error("Images must be at most 20 MB.");
       validateWallpaperDimensions(request.width, request.height);
@@ -50,7 +53,7 @@ export class WallpaperRegistry {
       media.width = request.width; media.height = request.height;
       const recipe = validateWallpaperRecipe(request.recipe);
       const uuid = randomUUID(), id: WallpaperId = `wallpaper:${uuid}`;
-      const summary: WallpaperSummary = { id, name: request.name.trim(), media, recipe };
+      const summary: WallpaperSummary = { id, name: request.name.trim(), media, recipe, ...(bundledSha256 ? { bundledSha256 } : {}) };
       const temporary = join(this.root, `.import-${uuid}`);
       await mkdir(temporary);
       try {
@@ -60,6 +63,16 @@ export class WallpaperRegistry {
       } catch (error) { await rm(temporary, { recursive: true, force: true }); throw error; }
       this.items.set(id, summary); this.events.emit("changed");
       return structuredClone(summary);
+    });
+  }
+  setBundledSha256(id: WallpaperId, bundledSha256: string): Promise<void> {
+    return this.serial(async () => {
+      if (!isWallpaperId(id) || !/^[0-9a-f]{64}$/.test(bundledSha256)) return;
+      const existing = this.items.get(id);
+      if (!existing || existing.bundledSha256 === bundledSha256) return;
+      const updated: WallpaperSummary = { ...existing, bundledSha256 };
+      await writeFile(join(this.root, id.slice(10), "wallpaper.json"), JSON.stringify(updated));
+      this.items.set(id, updated);
     });
   }
   async read(id: WallpaperId): Promise<{ summary: WallpaperSummary; bytes: Uint8Array } | null> {
@@ -96,7 +109,7 @@ export class WallpaperRegistry {
     return Buffer.from(JSON.stringify({ schemaVersion: 1, kind: "canvastty-wallpaper", name: summary.name, recipe: summary.recipe,
       source: { file: `media.${summary.media.format}`, width: summary.media.width, height: summary.media.height, base64: Buffer.from(bytes).toString("base64") } }));
   }
-  async importPackage(bytes: Uint8Array): Promise<WallpaperSummary> {
+  async importPackage(bytes: Uint8Array, bundledSha256?: string): Promise<WallpaperSummary> {
     if (!(bytes instanceof Uint8Array) || bytes.length > MAX_WALLPAPER_PACKAGE_BYTES) throw new Error("Wallpaper package is too large.");
     const data = JSON.parse(Buffer.from(bytes).toString("utf8"));
     if (data?.schemaVersion !== 1 || data?.kind !== "canvastty-wallpaper" || typeof data.source?.base64 !== "string"
@@ -104,6 +117,6 @@ export class WallpaperRegistry {
       || data.source.base64.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(data.source.base64)) throw new Error("Invalid wallpaper package.");
     const mediaBytes = Buffer.from(data.source.base64, "base64");
     if (mediaBytes.toString("base64") !== data.source.base64) throw new Error("Invalid base64 media.");
-    return this.install({ name: data.name, bytes: mediaBytes, recipe: data.recipe, width: data.source.width, height: data.source.height });
+    return this.install({ name: data.name, bytes: mediaBytes, recipe: data.recipe, width: data.source.width, height: data.source.height }, bundledSha256);
   }
 }

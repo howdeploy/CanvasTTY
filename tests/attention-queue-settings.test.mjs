@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { normalizeSettings, SettingsStore } from "../src/main/services/SettingsStore.ts";
-import { attentionQueueRenderedAt, attentionSessions } from "../src/renderer/src/features/home/attentionQueue.ts";
+import { attentionQueuePlacement, attentionSessions } from "../src/renderer/src/features/home/attentionQueue.ts";
 
 const settingsPanelPath = new URL("../src/renderer/src/features/settings/SettingsPanel.tsx", import.meta.url);
 const workspacePath = new URL("../src/renderer/src/features/workspace/WorkspaceCanvas.tsx", import.meta.url);
@@ -113,11 +113,8 @@ test("the panel renders only when enabled and at least one session needs attenti
   for (const attentionNotifications of [true, false]) {
     for (const attentionQueueVisible of [true, false]) {
       const settings = { attentionNotifications, attentionQueueVisible, attentionQueuePlacement: "bottom-right" };
-      assert.equal(attentionQueueRenderedAt(settings, "bottom-right", 1), attentionQueueVisible);
-      assert.equal(attentionQueueRenderedAt(settings, "bottom-right", 0), false);
-      for (const other of PLACEMENTS.filter((placement) => placement !== "bottom-right")) {
-        assert.equal(attentionQueueRenderedAt(settings, other, 1), false);
-      }
+      assert.equal(attentionQueuePlacement(settings, 1), attentionQueueVisible ? "bottom-right" : null);
+      assert.equal(attentionQueuePlacement(settings, 0), null);
     }
   }
 });
@@ -125,8 +122,7 @@ test("the panel renders only when enabled and at least one session needs attenti
 test("the panel follows its placement setting into any of the four corners", () => {
   for (const placement of PLACEMENTS) {
     const settings = { attentionQueueVisible: true, attentionQueuePlacement: placement };
-    const rendered = PLACEMENTS.filter((corner) => attentionQueueRenderedAt(settings, corner, 1));
-    assert.deepEqual(rendered, [placement]);
+    assert.equal(attentionQueuePlacement(settings, 1), placement);
   }
 });
 
@@ -147,9 +143,7 @@ test("the workspace renders the whole panel only through the placement helper", 
     readFile(appStylesPath, "utf8")
   ]);
 
-  // No hard-coded corner and nothing of the panel (title, empty state, reserved box) outside the guard.
-  assert.doesNotMatch(canvas, /placement === "bottom-right" && \(\s*<section className="attention-queue"/);
-  assert.match(canvas, /\{attentionQueueRenderedAt\(settings, placement, attention\.length\) && \(\s*<section className="attention-queue"/);
+  assert.match(canvas, /id: "attention-queue",\s*placement: attentionQueuePlacement\(settings, attention\.length\),\s*content: \(\s*<section className="attention-queue"/);
   assert.match(canvas, /className="attention-queue__caption">\{t\(settings\.locale, "needsAttentionCaption"\)\}/);
   assert.match(canvas, /title=\{t\(settings\.locale, "needsAttentionHint"\)\}/);
   assert.match(canvas, /settings\.attentionQueuePlacement,\s*settings\.attentionQueueVisible,/);

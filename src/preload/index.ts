@@ -1,13 +1,16 @@
+import type { BrowserCanvasHudPanelId } from "../shared/browserCanvasHud.ts";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type {
   AppSettings,
   BrowserActivityStateEvent,
   BrowserCanvasFreezeFrameEvent,
+  BrowserCanvasHudPanelBounds,
   BrowserCanvasNavigationPointerEvent,
   BrowserCanvasPointerEvent,
   BrowserCanvasWheelEvent,
   BrowserCommand,
   BrowserStateEvent,
+  BrowserTabAction,
   BrowserViewportBounds,
   CanvasNavigationOverrideStateEvent,
   CanvasNavigationPointerBindingInput,
@@ -127,6 +130,7 @@ const api: CanvasTTYApi = {
     completeOpenBrowser: (requestId, ok) => send(IPC.evenG2BrowserResponse, { requestId, ok })
   },
   appVersion: () => invoke(IPC.appVersion),
+  systemFonts: () => invoke(IPC.systemFontsList),
   clipboard: {
     readText: () => invoke(IPC.clipboardRead),
     hasImage: () => invoke(IPC.clipboardHasImage),
@@ -138,6 +142,8 @@ const api: CanvasTTYApi = {
   settings: {
     get: () => invoke(IPC.settingsGet),
     update: (patch: Partial<AppSettings>) => invoke(IPC.settingsUpdate, patch),
+    setProjectFavorite: (key, favorite) => invoke(IPC.settingsProjectFavorite, key, favorite),
+    projectEnvironmentKey: (environment) => invoke(IPC.settingsProjectEnvironment, environment),
     onChanged: (listener: (settings: AppSettings) => void) => subscribe(IPC.settingsChanged, listener)
   },
   authorThemes: {
@@ -163,7 +169,7 @@ const api: CanvasTTYApi = {
     list: () => invoke(IPC.pixelSkinsList),
     install: (request: PixelSkinPackInstallRequest) => invoke(IPC.pixelSkinsInstall, request),
     installZip: (request: PixelSkinZipInstallRequest) => invoke(IPC.pixelSkinsInstallZip, request),
-    readAsset: (id: PixelTerminalBorderSkinId, slot: PixelSkinSlot) => invoke(IPC.pixelSkinsReadAsset, id, slot),
+    readAsset: (id: PixelTerminalBorderSkinId, slot: PixelSkinSlot, source?: string) => invoke(IPC.pixelSkinsReadAsset, id, slot, source),
     onChanged: (listener: () => void) => subscribe<void>(IPC.pixelSkinsChanged, listener)
   },
   agents: {
@@ -320,6 +326,8 @@ const api: CanvasTTYApi = {
     newTab: (url?: string) => invoke(IPC.browserNewTab, url),
     selectTab: (id: string) => invoke(IPC.browserSelectTab, id),
     closeTab: (id: string) => invoke(IPC.browserCloseTab, id),
+    tabAction: (action) => invoke(IPC.browserTabAction, action),
+    onTabShortcut: (listener) => subscribe<BrowserTabAction>(IPC.browserTabShortcut, listener),
     navigate: (id: string, value: string) => invoke(IPC.browserNavigate, id, value),
     back: (id: string) => invoke(IPC.browserBack, id),
     forward: (id: string) => invoke(IPC.browserForward, id),
@@ -332,6 +340,11 @@ const api: CanvasTTYApi = {
       if(!documentRouter.active())ipcRenderer.sendSync(IPC.browserSetInputFocused, focused);
     },
     setViewport: (bounds: BrowserViewportBounds) => send(IPC.browserSetViewport, bounds),
+    requestHudWindow: (panelId: BrowserCanvasHudPanelId) => ipcRenderer.invoke(IPC.browserRequestHudWindow, panelId),
+    setHudLayout: (panels: BrowserCanvasHudPanelBounds[]) => ipcRenderer.send(IPC.browserSetHudLayout, panels),
+    focusHudPanel: (panelId: BrowserCanvasHudPanelId | null) => ipcRenderer.invoke(IPC.browserFocusHudPanel, panelId),
+    onHudPanelClosed: (listener: (id: BrowserCanvasHudPanelId) => void) =>
+      subscribe(IPC.browserHudPanelClosed, listener),
     onState: (listener: (event: BrowserStateEvent) => void) => subscribe(IPC.browserState, listener),
     onActivity: (listener: (event: BrowserActivityStateEvent) => void) => subscribe(IPC.browserActivity, listener),
     onCanvasWheel: (listener: (event: BrowserCanvasWheelEvent) => void) => subscribe(IPC.browserCanvasWheel, listener),

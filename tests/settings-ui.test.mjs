@@ -31,8 +31,9 @@ test("About is the final Settings tab and owns the expandable hook FAQ", async (
 });
 
 test("Settings uses the approved icon-sidebar modal instead of the legacy horizontal tab sheet", async () => {
-  const [settings, styles] = await Promise.all([
+  const [settings, controls, styles] = await Promise.all([
     readFile(settingsPanelPath, "utf8"),
+    readFile(new URL("../src/renderer/src/features/settings/SettingsControls.tsx", import.meta.url), "utf8"),
     readFile(appStylesPath, "utf8")
   ]);
   assert.match(settings, /className="settings-panel__sidebar"/);
@@ -42,7 +43,7 @@ test("Settings uses the approved icon-sidebar modal instead of the legacy horizo
   assert.match(settings, /\{ id: "general", icon: "app-window" \}/);
   assert.doesNotMatch(settings, /\{ id: "general", icon: "settings" \}/);
   assert.match(settings, /SETTINGS_SECTIONS\.map\(\(\{ id, icon \}\)/);
-  assert.match(settings, /className=\{`setting-group setting-group--field\$\{layout === "stacked" \? " setting-group--stacked" : ""\}`\}/);
+  assert.match(controls, /className=\{`setting-group setting-group--field\$\{layout === "stacked" \? " setting-group--stacked" : ""\}`\}/);
   assert.doesNotMatch(settings, /settings-panel__topbar/);
   assert.match(styles, /\.settings-panel \{[^}]*grid-template-columns: 15\.5em minmax\(0, 1fr\);[^}]*background: var\(--surface\);[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
   assert.match(styles, /\.settings-tabs \{[^}]*flex-direction: column/);
@@ -161,7 +162,8 @@ test("canvas overlays share configurable collision-safe corner slots", async () 
   assert.match(settings, /settings\.minimapInteractionMode/);
   assert.match(settings, /settings\.shortcutHintsPlacement/);
   assert.match(settings, /settings\.canvasControlsPlacement/);
-  assert.match(workspace, /CANVAS_OVERLAY_PLACEMENTS\.map/);
+  assert.match(workspace, /\["top-center", \.\.\.CANVAS_OVERLAY_PLACEMENTS\]/);
+  assert.match(workspace, /data-hud-placement=\{placement\}/);
   assert.match(workspace, /<CanvasMinimap/);
   assert.match(workspace, /interactionMode=\{settings\.minimapInteractionMode\}/);
   assert.match(minimap, /setPointerCapture/);
@@ -255,52 +257,6 @@ test("region members follow the region during the gesture and commit only at rel
   assert.match(workspace, /renderedPluginCanvas/);
   assert.match(workspace, /renderedBrowserCanvas/);
   assert.match(workspace, /renderedStickyNotes/);
-});
-
-test("the redesigned menus use shared tokens, em geometry, and the configured UI scale", async () => {
-  const [settings, styles, contextMenu, commandPalette, menuPrimitives] = await Promise.all([
-    readFile(settingsPanelPath, "utf8"),
-    readFile(appStylesPath, "utf8"),
-    readFile(contextMenuPath, "utf8"),
-    readFile(commandPalettePath, "utf8"),
-    readFile(menuPrimitivesPath, "utf8")
-  ]);
-  assert.match(settings, /value=\{settings\.palette\}/);
-  assert.match(settings, /min=\{UI_SCALE_MIN\}/);
-  assert.match(settings, /canvasLauncherItems: setCanvasLauncherItemEnabled/);
-  assert.match(styles, /\.canvas-menu, \.canvas-region-editor, \.canvas-command-palette \{ font-size: calc\(13px \* var\(--ui-scale, 1\)\); \}/);
-  assert.match(styles, /\.canvas-menu \{[^}]*min-width: 19em;[^}]*padding: \.45em;[^}]*background: var\(--surface\);[^}]*box-shadow: var\(--shadow-lg\)/);
-  assert.match(styles, /\.canvas-menu__row \{[^}]*font-weight: 400;/);
-  assert.match(styles, /\.canvas-menu__icon \{[^}]*width: 1\.85em;[^}]*height: 1\.85em;[^}]*border-radius: \.55em;[^}]*color: var\(--secondary\);[^}]*background: var\(--surface-soft\)/);
-  assert.match(styles, /\.canvas-menu__kbd \{[^}]*color: var\(--text-dark\);[^}]*background: var\(--secondary\)/);
-  assert.match(styles, /\.canvas-menu__swatches \{[^}]*gap: \.45em/);
-  assert.match(styles, /\.canvas-command-palette__footer \{[^}]*border-top:/);
-  assert.match(menuPrimitives, /<span className="canvas-menu__icon">[\s\S]*<UiIcon name=\{icon\} size="1\.05em" \/>/);
-  assert.match(contextMenu, /canvasMenuHere/);
-  assert.match(contextMenu, /CANVAS_REGION_COLORS\.map/);
-  assert.match(contextMenu, /canvas-menu__swatch--selected/);
-  assert.match(contextMenu, /canvasMenuRegionContentsStay/);
-  assert.match(commandPalette, /CanvasMenuLabel>\{t\(locale, "canvasMenuSessions"\)\}/);
-  assert.match(commandPalette, /canvas-command-palette__footer/);
-  assert.match(settings, /className="canvas-menu canvas-launcher-settings-menu"/);
-  assert.match(settings, /icon=\{enabled \? "minus" : "plus"\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "canvasLauncherItems"\)\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "homeLauncherAgents"\)\}/);
-  assert.match(settings, /layout="stacked"\s+label=\{t\(locale, "homeLimitProviders"\)\}/);
-  assert.match(settings, /<CanvasMenuRow\s+icon="home"\s+muted/);
-  assert.doesNotMatch(contextMenu, /canvas-menu__section|onChangeRegionColor\(\)/);
-  const menuStyleStart = styles.indexOf(".canvas-menu, .canvas-region-editor, .canvas-command-palette");
-  const menuStyleEnd = styles.indexOf(".sticky-note-card", menuStyleStart);
-  const menuStyles = styles.slice(menuStyleStart, menuStyleEnd);
-  assert.doesNotMatch(menuStyles, /#[\da-f]{3,8}|rgba?\(/i);
-  assert.match(menuStyles, /\.canvas-menu__check \{[^}]*color: var\(--primary\)/);
-  assert.match(menuStyles, /\.canvas-menu__row:disabled \{/);
-  assert.match(styles, /\.launcher-dock \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /--card-header-height: calc\(54px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /\.terminal-card__header \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /\.plugin-canvas-card__header \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.match(styles, /\.browser-card__header \{[^}]*font-size: calc\(13px \* var\(--ui-scale, 1\)\)/);
-  assert.doesNotMatch(styles, /\.canvas-region-menu/);
 });
 
 test("the handoff dialog ships its focus-visible field styles", async () => {

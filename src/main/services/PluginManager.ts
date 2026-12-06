@@ -218,6 +218,8 @@ export class PluginManager {
   private readonly hookRegistryPath: string;
   private readonly dataRoot: string;
   private readonly plugins = new Map<string, InstalledPlugin>();
+  /** Registrations retained for retry when an installed manifest could not be read. */
+  private readonly unavailableRecords = new Map<string, StoredPluginRecord>();
   /** Plugin id -> service id -> trusted entry SHA-256. Present only while native code is trusted. */
   private readonly serviceTrust = new Map<string, Record<string, string>>();
   private serviceObserver: ((specs: PluginServiceSpec[]) => Promise<void>) | null = null;
@@ -288,17 +290,24 @@ export class PluginManager {
     const persistedRuntimeHooks = await readRuntimeHookRegistry(this.hookRegistryPath);
 
     this.plugins.clear();
+    this.unavailableRecords.clear();
     this.serviceTrust.clear();
     for (const [pluginId, record] of Object.entries(registry)) {
       if (!isStoredRecord(record) || !isPluginId(pluginId)) continue;
       try {
-        const manifest = await readManifest(join(this.pluginRoot, pluginId));
+        const sourceUrl = isLocalMascotSource(record.sourceUrl) ? record.sourceUrl : normalizeGithubUrl(record.sourceUrl);
+        const manifest = await readManifest(join(this.pluginRoot, pluginId)).catch((error: unknown) => {
+          // A temporary manifest failure must not turn a registered directory into an orphan.
+          // Only loaded plugins contribute executable hooks and services to the runtime.
+          this.unavailableRecords.set(pluginId, record);
+          throw error;
+        });
         if (manifest.id !== pluginId) continue;
         const selectedModules = normalizeSelectedModules(manifest, record.selectedModules);
         const active = activeManifest(manifest, selectedModules);
         this.plugins.set(pluginId, {
           manifest,
-          sourceUrl: isLocalMascotSource(record.sourceUrl) ? record.sourceUrl : normalizeGithubUrl(record.sourceUrl),
+          sourceUrl,
           enabled: record.enabled,
           installedAt: record.installedAt,
           selectedModules,
@@ -457,6 +466,7 @@ export class PluginManager {
         };
         this.plugins.set(manifest.id, installed);
         await this.persistRegistry();
+        this.unavailableRecords.delete(manifest.id);
         return structuredClone(installed);
       } catch (error) {
         if (previous) this.plugins.set(manifest.id, previous); else this.plugins.delete(manifest.id);
@@ -521,6 +531,7 @@ export class PluginManager {
       };
       this.plugins.set(installed.manifest.id, installed);
       await this.persistRegistry();
+      this.unavailableRecords.delete(installed.manifest.id);
       return structuredClone(activePlugin(installed));
     } catch (error) {
       if (installed && this.plugins.get(preview.manifest.id) === installed) this.plugins.delete(preview.manifest.id);
@@ -1429,7 +1440,7 @@ export class PluginManager {
         ? { trustedServices: { ...this.serviceTrust.get(id)! }, ...(plugin.decisionsMayAllow ? { decisionsMayAllow: true } : {}) }
         : {})
     }] satisfies [string, StoredPluginRecord]));
-    const snapshot = JSON.stringify(registry, null, 2);
+    const snapshot = JSON.stringify({ ...Object.fromEntries(this.unavailableRecords), ...registry }, null, 2);
     const desiredHookRegistry = this.runtimeHookRegistry();
     const hookSnapshot = JSON.stringify(desiredHookRegistry, null, 2);
     if (Buffer.byteLength(hookSnapshot, "utf8") > MAX_RUNTIME_HOOK_REGISTRY_BYTES) {

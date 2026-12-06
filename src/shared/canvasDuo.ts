@@ -1,8 +1,10 @@
-import type { SessionBounds, SessionMetadata } from "./contracts";
+import type { AgentProviderId, LaunchProfileId, LaunchRole, ProviderId, SessionBounds, SessionMetadata } from "./contracts";
 import type { DuoSurfaceFrame, DuoSurfaceInput } from "./duoSurface";
 import type { DuoDocument, DuoDocumentOp } from './duoDocument';
 export const DUO_CURSOR_DESIGNS = ["blob", "circle", "triangle", "square", "diamond", "capsule", "cloud", "star", "hexagon", "heart"] as const;
 export type DuoCursorDesign = typeof DUO_CURSOR_DESIGNS[number];
+export interface DuoSharedFolder { path: string; label: string }
+export interface DuoParticipants { host?: string; guest?: string }
 
 export function normalizeDuoCursorDesign(value: unknown): DuoCursorDesign | undefined {
   return DUO_CURSOR_DESIGNS.find(design => design === value);
@@ -17,10 +19,15 @@ export function normalizeDuoCursorNickname(value: unknown): string | undefined {
 }
 
 export interface DuoCard {
+  participant?: "host" | "guest" | "previous-guest";
+  focusedBy?: string[];
   id: string;
   title: string;
   provider: string;
   running: boolean;
+  role?: SessionMetadata["role"];
+  status?: SessionMetadata["status"];
+  turnCompleted?: boolean;
   control: boolean;
   text?: string;
   position: { x: number; y: number };
@@ -31,6 +38,7 @@ export interface DuoCard {
 }
 export interface DuoComment { id: string; cardId: string; author: string; text: string; at: number }
 export interface DuoCursor { cardId: string; x: number; y: number; at: number; author: string; design?: DuoCursorDesign; nickname?: string }
+export interface DuoDrag { cardId: string; author: "host" | "guest"; x: number; y: number; at: number; design?: DuoCursorDesign; nickname?: string }
 export interface DuoSnapshot {
   /** Partial acknowledgements never replace the visible workspace. */
   partial?: boolean;
@@ -41,7 +49,14 @@ export interface DuoSnapshot {
   documentSync?: boolean;
   document?: DuoDocument;
   result?: unknown;
-  surface?: DuoSurfaceFrame; fullCanvas?: boolean; sequence?: number; cards: DuoCard[]; comments: DuoComment[]; cursors: DuoCursor[]; expiresAt: number; workspaceId?: string; manage?: boolean; createdId?: string }
+  sharedFolders?: DuoSharedFolder[];
+  availableProviders?: AgentProviderId[];
+  participants?: DuoParticipants;
+  latencyMs?: number;
+  demo?: boolean;
+  dragUpdate?: boolean;
+  drags?: DuoDrag[];
+  cursorUpdate?: boolean; surface?: DuoSurfaceFrame; fullCanvas?: boolean; sequence?: number; cards: DuoCard[]; comments: DuoComment[]; cursors: DuoCursor[]; expiresAt: number; workspaceId?: string; manage?: boolean; createdId?: string }
 export interface DuoState {
   role: "idle" | "host" | "guest";
   invites: string[];
@@ -55,14 +70,21 @@ export interface DuoState {
   manage?: boolean;
   fullCanvas?: boolean;
   documentSync?: boolean;
+  demo?: boolean;
+  sharedFolders?: DuoSharedFolder[];
+  availableProviders?: AgentProviderId[];
+  participants?: DuoParticipants;
+  latencyMs?: number;
   connection?: {mode:"direct";remoteHost:string;remotePort:number};
 }
 export type DuoCommand =
   | { action: "state" }
   | { action: "invitation" }
-  | { action: "host"; selected: string[]; controlled: string[]; manage?: boolean; fullCanvas?: boolean; documentSync?: boolean; transport?: "p2p" | "lan" }
-  | { action: "select"; selected: string[]; controlled: string[]; manage?: boolean }
-  | { action: "join"; invite: string }
+  | { action: "host"; selected: string[]; controlled: string[]; manage?: boolean; fullCanvas?: boolean; documentSync?: boolean; sharedFolders?: string[]; cursorDesign?: DuoCursorDesign; cursorNickname?: string; transport?: "p2p" | "lan" }
+  | { action: "select"; selected: string[]; controlled: string[]; manage?: boolean; sharedFolders?: string[] }
+  | { action: "demo"; demoRole?: "host" | "guest"; sharedFolders?: string[]; manage?: boolean; cursorDesign?: DuoCursorDesign; cursorNickname?: string }
+  | { action: "demo-switch"; demoRole?: "host" | "guest"; manage?: boolean; sharedFolders?: string[] }
+  | { action: "join"; invite: string; cursorDesign?: DuoCursorDesign; cursorNickname?: string }
   | { action: "stop" }
   | { action: "snapshot" }
   | { action: "updates"; outputOffsets: Record<string, number>; documentVersion?: string }
@@ -74,18 +96,39 @@ export type DuoCommand =
   | { action: "input"; cardId: string; text: string }
   | { action: 'file-open' | 'file-can-open'; cardId:string; text:string }
   | { action: "comment"; cardId: string; text: string }
-  | { action: "create"; x: number; y: number }
+  | { action: "focus"; cardId?: string; nickname?: string; design?: DuoCursorDesign }
+  | { action: "create"; rootId?: string; cwd?: string; provider?: ProviderId; profile?: LaunchProfileId; role?: LaunchRole; x: number; y: number }
   | { action: "bounds"; cardId: string; bounds: SessionBounds }
   | { action: "rename"; cardId: string; text: string }
   | { action: "close"; cardId: string }
   | { action: "resize"; cardId: string; cols: number; rows: number }
+  | { action: "drag"; cardId: string; active: boolean; x?: number; y?: number; design?: DuoCursorDesign; nickname?: string }
   | { action: "cursor"; cardId: string; x: number; y: number; design?: DuoCursorDesign; nickname?: string };
 export interface DuoReply { state: DuoState; snapshot?: DuoSnapshot; invitation?: string; error?: string }
+
+/** Duo input is limited in UTF-16 units, but each chunk is encoded separately as UTF-8. */
+export function duoInputChunk(text: string, start = 0): string {
+  let end = Math.min(start + 4096, text.length);
+  if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
+  return text.slice(start, end);
+}
 
 /** Merge wire deltas without losing terminal history, documents or deleted cards. */
 export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSnapshot): DuoSnapshot {
   if (!previous) return next;
-  if (next.partial) return { ...previous, manage: next.manage, expiresAt: next.expiresAt, cards:previous.cards.map(card=>previous.documentSync?{...card,control:next.manage===true}:card) };
+  if (next.partial) {
+    const cards = previous.documentSync && next.manage !== previous.manage
+      ? previous.cards.map(card => ({ ...card, control: next.manage === true }))
+      : previous.cards;
+    return { ...previous, cards, cursors: next.cursorUpdate ? next.cursors : previous.cursors,
+      drags: next.dragUpdate ? (next.drags ?? []) : (next.drags !== undefined ? next.drags : previous.drags),
+      manage: next.manage, expiresAt: next.expiresAt,
+      ...(next.sharedFolders !== undefined ? { sharedFolders: next.sharedFolders } : {}),
+      ...(next.availableProviders !== undefined ? { availableProviders: next.availableProviders } : {}),
+      ...(next.participants !== undefined ? { participants: next.participants } : {}),
+      ...(next.latencyMs !== undefined ? { latencyMs: next.latencyMs } : {}),
+      ...(next.demo !== undefined ? { demo: next.demo } : {}) };
+  }
   if ((next.sequence ?? 0) < (previous.sequence ?? 0)) return previous;
   if (!next.incremental) return next;
   const cards = next.cards.map(card => {
@@ -95,10 +138,17 @@ export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSna
       const start = card.output.startOffset;
       const oldStart = old.output.outputOffset - old.output.buffer.length;
       if (start >= oldStart && start <= old.output.outputOffset) {
-        output = { ...card.output, buffer: (old.output.buffer.slice(0, start - oldStart) + card.output.buffer).slice(-32768), restorePrefix: card.output.restorePrefix ?? old.output.restorePrefix };
+        const buffer = (old.output.buffer.slice(0, start - oldStart) + card.output.buffer).slice(-32768);
+        output = { ...card.output, buffer, startOffset: card.output.outputOffset - buffer.length, restorePrefix: card.output.restorePrefix ?? old.output.restorePrefix };
       }
     }
     return { ...card, ...(output ? { output } : {}) };
   });
-  return { ...next, cards, document: next.document ?? previous.document, documentVersion: next.documentVersion ?? previous.documentVersion };
+  return { ...next, cards, document: next.document ?? previous.document, documentVersion: next.documentVersion ?? previous.documentVersion,
+    drags: next.drags ?? previous.drags,
+    sharedFolders: next.sharedFolders ?? previous.sharedFolders,
+    availableProviders: next.availableProviders ?? previous.availableProviders,
+    participants: next.participants ?? previous.participants,
+    latencyMs: next.latencyMs ?? previous.latencyMs,
+    demo: next.demo ?? previous.demo };
 }

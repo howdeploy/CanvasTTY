@@ -10,6 +10,7 @@ import { RemarkDrawHint, RemarkEditor } from "./RemarkEditor";
 import { RemarkPanel, type RemarkAction } from "./RemarkPanel";
 
 export function RemarkPopover({
+  ref,
   locale,
   material,
   rect,
@@ -19,6 +20,7 @@ export function RemarkPopover({
   materialNames,
   remarkActions
 }: {
+  ref: React.Ref<HTMLDivElement>;
   locale: LocaleId;
   material: CanvasMaterial;
   rect: SessionBounds | null;
@@ -30,6 +32,7 @@ export function RemarkPopover({
 }): React.JSX.Element {
   return (
     <div
+      ref={ref}
       className={`material-remark-popover ${remarkDraft?.picking ? "material-remark-popover--hidden" : ""}`}
       data-interactive="true"
       data-canvas-wheel-priority="local"

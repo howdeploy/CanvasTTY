@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
 import { EvenG2Controller } from "./services/companion/EvenG2Controller";
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, Menu, net, Notification, protocol, safeStorage, session } from "electron";
+import { app, BrowserWindow, dialog, Menu, net, Notification, protocol, safeStorage, session, WebContentsView } from "electron";
 import {
   IPC,
   type LocaleId,
@@ -72,6 +72,7 @@ import { AgentIsolation } from "./services/isolation/AgentIsolation";
 import type { AgentProviderId, LaunchProfileId } from "../shared/contracts";
 import { HermesHudService } from "./services/HermesHudService";
 import { BrowserService, type BrowserServiceOptions } from "./services/BrowserService";
+import { installBrowserCanvasHud } from "./services/browser/BrowserCanvasHud";
 import { CanvasNavigationInputController } from "./services/CanvasNavigationOverride";
 import { activeCanvasWheelBinding } from "../shared/canvasNavigation";
 import type { ProviderSmokeTarget } from "./services/browser/ProviderElectronSmoke";
@@ -105,7 +106,7 @@ import { startupPageUrl } from "./startupPage";
 import { mainWindowChromeOptions } from "./windowChrome";
 import { markMainBoot, mainBootMarks } from "./bootMarks";
 import { attachEditContextMenu } from "./editContextMenu";
-import { macApplicationMenuTemplate } from "./macApplicationMenu";
+import { macApplicationMenuTemplate, startupMenuTemplate } from "./macApplicationMenu";
 import { configureCanvasLinkStartup, installCanvasLink } from "./services/canvasLink";
 import { connectedLaunchEnvironment } from "../agent-runtime/launch-environment.mjs";
 
@@ -127,7 +128,11 @@ if (process.env.CANVASTTY_USER_DATA_DIR) {
   if (!isAbsolute(process.env.CANVASTTY_USER_DATA_DIR)) throw new Error("CANVASTTY_USER_DATA_DIR must be absolute");
   app.setPath("userData", process.env.CANVASTTY_USER_DATA_DIR);
   delete process.env.CANVASTTY_USER_DATA_DIR;
+} else if (!app.isPackaged) {
+  // Keep unpackaged dev builds in a dedicated persistent profile separate from release CanvasTTY.
+  app.setPath("userData", join(app.getPath("appData"), "CanvasTTY-Dev"));
 }
+const skipSessionReopen = process.argv.includes("--no-reopen") || process.env.CANVASTTY_NO_REOPEN === "1";
 
 const diagnostics = new DiagnosticLog(join(app.getPath("userData"), "logs"));
 diagnostics.captureConsole();
@@ -298,7 +303,14 @@ function createWindow(): BrowserWindow {
   // A fresh window is not closing; the previous one's flag must not leak in.
   mainWindowClosing = false;
 
-  window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  installBrowserCanvasHud(window, {
+    createView: (webContents) => new WebContentsView({ webContents }),
+    attachInput: (contents) => {
+      canvasNavigationInput?.attach(contents, { preventMouseBindings: false });
+      attachEditContextMenu(contents, () => editMenuLocale(),
+        (template) => Menu.buildFromTemplate(template).popup({ window }));
+    }
+  });
   window.webContents.on("before-input-event", (_event, input) => {
     if (input.type !== "keyDown" || (!input.control && !input.meta)
       || (input.code !== "KeyC" && input.code !== "KeyV")) return;
@@ -341,12 +353,31 @@ function createWindow(): BrowserWindow {
   // Both handlers are registered before the first load: a close landing inside
   // that load has to be visible to the load's own failure handling, and the dead
   // window must not stay in `mainWindow` until the load settles.
+  let hidingAfterFullScreen = false;
   window.on("close", (event) => {
     // macOS keeps the application and its PTYs alive after the red close button.
     // Keep their parser/renderer too: destroying it stalls output at backpressure
     // and rebuilds every terminal and skin when the Dock reopens the window.
     if (process.platform === "darwin" && !shutdownRunning && !shutdownComplete) {
       event.preventDefault();
+      // Hiding a BrowserWindow while macOS native fullscreen is active leaves
+      // the user stranded on an empty black fullscreen Space. Exit fullscreen first.
+      if (typeof window.isFullScreen === "function" && window.isFullScreen()) {
+        if (!hidingAfterFullScreen) {
+          hidingAfterFullScreen = true;
+          window.once("leave-full-screen", () => {
+            hidingAfterFullScreen = false;
+            if (!window.isDestroyed() && !shutdownRunning && !shutdownComplete) {
+              window.hide();
+            }
+          });
+          window.setFullScreen(false);
+        }
+        return;
+      }
+      if (typeof window.isSimpleFullScreen === "function" && window.isSimpleFullScreen()) {
+        window.setSimpleFullScreen(false);
+      }
       window.hide();
       return;
     }
@@ -412,6 +443,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     wallpapers.initialize(),
     pluginManager.load()
   ]);
+  providerClis.setOverrides(settings.get().providerCliOverrides);
   // The renderer is already loading: what its first frame reads (settings, appearance, CLI availability, installed
   // plugins, window chrome) answers from here on; every other call waits in the gate for its own service group.
   protocol.handle("canvastty-plugin", (request) => proxyDuoAsset(request,()=>pluginManager!.protocolResponse(request.url)));
@@ -725,7 +757,9 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // OpenCode's auto profile runs shell commands without asking only while base protection guards them.
   terminalManager.configureBaseProtection(() => settings.get().baseProtectionEnabled);
   const terminalSessionStore = new TerminalSessionStore(userDataPath);
-  terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode);
+  if (!skipSessionReopen) {
+    terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode);
+  }
   agentChatHistory = new AgentChatHistoryService(settings, providerClis, terminalManager, hermesHomeDirectory);
 
   // Plugin services see card events and control only the cards they start (EP-4).
@@ -869,16 +903,30 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   };
   await applyAgentControlSetting(settings.get().agentControlEnabled);
   // Restored orchestrators need their private control grant at PTY launch, just like new cards.
-  await terminalManager.restorePersistedSessions();
+  if (!skipSessionReopen) {
+    await terminalManager.restorePersistedSessions();
+  }
   limitsService = new LimitsService(providerClis, app.getVersion(), {
     ...(process.platform === "win32"
       ? { resolveCodexProxy: (url: string) => session.defaultSession.resolveProxy(url) }
       : {})
   });
   // Read-only accounting collection; history is stored in the normal app userData directory.
+  // Only poll quota providers that the user has enabled for HOME limits so disabled CLIs
+  // (e.g. codex app-server) are never spawned in the background.
   usageHistory = new UsageHistoryService({
     directory: userDataPath,
-    limits: limitsService,
+    limits: {
+      getProviders: (providers) => {
+        const currentSettings = settings!.get();
+        const widgetEnabled = currentSettings.homeLayout.some((placement) => placement.widgetId === "core.limits");
+        if (!widgetEnabled || currentSettings.homeLimitProviders.length === 0) {
+          return Promise.resolve({ fetchedAt: Date.now(), providers: [] });
+        }
+        const enabled = new Set(currentSettings.homeLimitProviders);
+        return limitsService!.getProviders(providers.filter((provider) => enabled.has(provider)));
+      }
+    },
     createCollector: (state) => new LocalUsageCollector(homedir(), state, process.env)
   });
   await usageHistory.load();
@@ -935,7 +983,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     mascots: mascotManager,
     settings,
     recheckProviderClis: async () => {
-      providerClis!.refresh();
+      providerClis!.setOverrides(settings.get().providerCliOverrides);
       agentBrowserBridge?.providerClisRefreshed();
       void agentBrowserBridge?.warmProviderProbes().catch(() => undefined);
       await limitsService!.providerClisRefreshed();
@@ -1257,6 +1305,11 @@ async function startApplication(): Promise<void> {
 }
 
 function buildProviderCliRegistry(): ProviderCliRegistry {
+  if (process.env.CANVASTTY_BROWSER_SMOKE_URL) {
+    // The local browser fixture uses a synthetic actor; app boot must not query
+    // the operator's configured agents while running it.
+    return createProviderCliRegistry({ inspectCandidate: () => "missing" });
+  }
   const providerSmoke = process.env.CANVASTTY_PROVIDER_SMOKE;
   const smokeOverrides = providerSmoke ? {
     ...(process.env.CANVASTTY_PROVIDER_SMOKE_KIMI_COMMAND
@@ -1328,6 +1381,8 @@ if (hasSingleInstanceLock) {
   void app.whenReady()
     .then(() => {
       markMainBoot("appReady");
+      const menu = Menu.getApplicationMenu();
+      if (menu) Menu.setApplicationMenu(Menu.buildFromTemplate(startupMenuTemplate(menu)));
       // Register before creating/loading any renderer: its URLLoaderFactory snapshots
       // custom handlers. Registering after service startup yields UNKNOWN_URL_SCHEME.
       protocol.handle("canvastty-preview", request => proxyDuoAsset(request,()=>filePreviewService?.protocolResponse(request)

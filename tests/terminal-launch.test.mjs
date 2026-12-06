@@ -218,7 +218,7 @@ test("restored agent windows use each provider's native continue mode", () => {
     providerCli: available("antigravity", "/resolved/agy"),
     resumePrevious: true
   });
-  assert.deepEqual(restored.args, ["--bridge"]);
+  assert.deepEqual(restored.args, ["--bridge", "--continue"]);
 });
 
 test("Codex restore with resumeThreadId launches codex resume <UUID>", () => {

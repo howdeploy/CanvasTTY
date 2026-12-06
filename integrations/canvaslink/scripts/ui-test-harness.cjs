@@ -17,7 +17,7 @@ function fixtureTransport(){
  },discover(){calls.push({type:'discover'});emit({discovery:'searching'});},connect(options){calls.push({type:'connect',computerId:options.computerId,manual:Boolean(options.host),codeLength:options.code?.length});if(!/^\d{6}$/.test(options.code||'')){emit({error:'invalid-code'});return false;}emit({connection:'pairing',error:''});return true;},setDraft(text){calls.push({type:'draft',text});state.draft=String(text).slice(0,8000);return behavior.saveDraft;},sendText(text){calls.push({type:'text',text});try{ensure();}catch(error){return Promise.reject(error);}emit({pending:1,delivery:{id:'fixture-text',kind:'text',status:'pending'}});if(behavior.deferText)return new Promise((resolve,reject)=>{pendingText={resolve,reject};});emit({pending:0,delivery:{id:'fixture-text',kind:'text',status:'processed'}});return Promise.resolve({id:'fixture-text',status:'processed'});},sendKey(key,modifiers=[]){calls.push({type:'key',key,modifiers});try{ensure();return Promise.resolve({id:'fixture-key',status:'processed'});}catch(error){return Promise.reject(error);}},sendInput(input){calls.push({type:'input',input});if(input.type==='text')return api.sendText(input.text);try{ensure();return Promise.resolve({id:'fixture-input',status:'processed',...(input.action==='up'&&behavior.focus?{focus:behavior.focus}:{})});}catch(error){return Promise.reject(error);}},hideKeyboard(){calls.push({type:'hide-keyboard'});},resume(){calls.push({type:'resume'});},disconnect(){calls.push({type:'disconnect'});emit({connection:'idle'});}};
 }
 async function openUI({width=1024,height=768,touch=false,connected=false}={}){
- const browser=await chromium.launch({headless:true});const context=await browser.newContext({viewport:{width,height},isMobile:touch,hasTouch:touch});
+ const browser=await chromium.launch({headless:true});try { const context=await browser.newContext({viewport:{width,height},isMobile:touch,hasTouch:touch});
  const errors=[];const page=await context.newPage();page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));page.on('console',event=>{if(event.type()==='error')errors.push(event.text());});
  await page.route('https://appassets.androidplatform.net/client/**',route=>{
   const file=new URL(route.request().url()).pathname.split('/').pop();
@@ -28,5 +28,6 @@ async function openUI({width=1024,height=768,touch=false,connected=false}={}){
  await page.goto('https://appassets.androidplatform.net/client/index.html');
  if(connected)await page.evaluate(()=>__uiFixture.emit({connection:'connected'}));
  return {browser,context,page,errors};
+ } catch (error) { await browser.close().catch(()=>{}); throw error; }
 }
 module.exports={openUI,root};

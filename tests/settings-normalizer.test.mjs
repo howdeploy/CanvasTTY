@@ -27,7 +27,7 @@ const fallback = {
   },
   sessionRowColorMode: "status",
   homeLauncherProviders: ["codex", "claude", "qwen", "kimi", "opencode", "hermes", "grok", "omp", "pi", "cursor", "minimax", "devin", "antigravity"],
-  homeLimitProviders: ["codex", "claude", "qwen", "kimi", "opencode", "grok"],
+  homeLimitProviders: ["codex", "claude", "qwen", "kimi", "opencode", "grok", "antigravity"],
   canvasLauncherItems: ["codex", "claude", "qwen", "opencode", "terminal"],
   radialLauncherItems: ["codex", "claude", "qwen", "opencode", "note", "terminal", "browser", "settings"],
   radialLauncherEnabled: false,

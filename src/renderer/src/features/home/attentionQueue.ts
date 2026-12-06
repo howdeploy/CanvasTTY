@@ -12,16 +12,13 @@ export function attentionSessions(sessions: readonly SessionSnapshot[]): Session
 }
 
 /**
- * Whether the non-empty attention panel is rendered in the given overlay corner.
+ * The overlay corner for the visible, non-empty attention panel.
  * OS notifications (`attentionNotifications`) are a separate channel and never
  * decide whether the HUD is visible.
  */
-export function attentionQueueRenderedAt(
+export function attentionQueuePlacement(
   settings: Pick<AppSettings, "attentionQueueVisible" | "attentionQueuePlacement">,
-  placement: CanvasOverlayPlacement,
   attentionCount: number
-): boolean {
-  return attentionCount > 0
-    && settings.attentionQueueVisible
-    && settings.attentionQueuePlacement === placement;
+): CanvasOverlayPlacement | null {
+  return attentionCount > 0 && settings.attentionQueueVisible ? settings.attentionQueuePlacement : null;
 }

@@ -40,7 +40,7 @@ async function preloadHarness({ reducedMotion = false } = {}) {
   const result = await build({ entryPoints: ["src/preload/browser.ts"], bundle: true,
     platform: "node", format: "cjs", write: false, external: ["electron"] });
   vm.runInNewContext(result.outputFiles[0].text, {
-    require: () => ({ ipcRenderer }), window, document, Element: class {},
+    require: () => ({ ipcRenderer, webFrame: { insertCSS() {} } }), window, document, Element: class {},
     performance: { now: () => now },
     setTimeout: (callback, delay) => { const id = nextId++; timers.set(id, { callback, delay }); return id; },
     clearTimeout: (id) => timers.delete(id),

@@ -28,6 +28,7 @@ import {
 import { sessionStatusIcon, sessionStatusLabel } from "../../lib/sessionStatus";
 import { sessionStatusTone } from "../../lib/sessionStatusTone";
 import { scheduleMinuteTicks } from "./homeClockSchedule";
+import { HomeClock } from "./HomeClock";
 import { HomeMediaWidget } from "./HomeMediaWidget";
 import { SessionFailureDetails, sessionFailureDetails } from "./SessionFailureDetails";
 import { PluginFrame } from "../plugins/PluginFrame";
@@ -54,7 +55,6 @@ import { homeCanvasWidgetId } from "../workspace/canvasWidgetFocus";
 
 const HomeLauncherDock = lazy(() => import("./HomeLauncherDock"));
 const HomeWidgetControls = lazy(() => import("./HomeWidgetControls"));
-const ClockWidget = lazy(() => import("./ClockWidget"));
 
 interface HomeZoneProps {
   settings: AppSettings;
@@ -73,6 +73,7 @@ interface HomeZoneProps {
   onRequestMedia(): Promise<void>;
   onRemoveMedia(): Promise<void>;
   onSettingsChange(patch: Partial<AppSettings>): Promise<void>;
+  onHomeTimeEditorPresenceChange?(present: boolean): void;
   onLayoutChange(layout: HomeWidgetPlacement[]): void;
   onGridSizeChange(gridSize: HomeGridSize): void;
   onPluginError(message: string): void;
@@ -116,6 +117,7 @@ export function HomeZone({
   onFocusSession,
   onRequestMedia,
   onSettingsChange,
+  onHomeTimeEditorPresenceChange,
   onRemoveMedia,
   onLayoutChange,
   onGridSizeChange,
@@ -335,9 +337,8 @@ export function HomeZone({
       );
     }
     if (widgetId === "core.clock") {
-      return settings.homeClockDesign === "new"
-        ? <Suspense fallback={null}><ClockWidget locale={locale} now={now} settings={settings} onChange={onSettingsChange} /></Suspense>
-        : <ClassicClockWidget locale={locale} now={now} />;
+      return <HomeClock locale={locale} now={now} settings={settings} onChange={onSettingsChange}
+        onEditorPresenceChange={onHomeTimeEditorPresenceChange} />;
     }
     if (widgetId === "core.media") {
       return (
@@ -464,19 +465,6 @@ function isFocusableHomeWidget(widgetId: string, plugins: readonly InstalledPlug
 }
 
 
-function ClassicClockWidget({ locale, now }: { locale: LocaleId; now: Date }): React.JSX.Element {
-  const formatLocale = locale === "ru" ? "ru-RU" : "en-GB";
-  const time = now.toLocaleTimeString(formatLocale, { hour: "2-digit", minute: "2-digit" });
-  const date = now.toLocaleDateString(formatLocale, { weekday: "short", day: "numeric", month: "long", year: "numeric" });
-
-  return (
-    <section className="tile clock-tile">
-      <time className="clock-tile__time" dateTime={now.toISOString()}>{time}</time>
-      <span className="clock-tile__date">{date}</span>
-    </section>
-  );
-}
-
 function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; locale: LocaleId; now: number; onOpenSettings(target?: SettingsDestination): void }): React.JSX.Element {
   const providerLabel = PROVIDERS[row.provider].limitsLabel ?? PROVIDERS[row.provider].label;
   const meta = limitMeta(row, locale);
@@ -497,10 +485,31 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
     .filter(Boolean)
     .join(", ");
 
+  const multiBuckets = row.buckets && row.buckets.length > 1 ? row.buckets : null;
+
   return (
-    <article className={`limit-row limit-row--${row.state}`} aria-label={accessibleLabel} title={accessibleLabel}>
+    <article className={`limit-row limit-row--${row.state}${multiBuckets ? " limit-row--multi" : ""}`} aria-label={accessibleLabel} title={accessibleLabel}>
       <ProviderIcon provider={row.provider} size="medium" />
-      {row.window ? (
+      {multiBuckets ? (
+        <span className="limit-row__buckets">
+          {multiBuckets.map((bucket) => (
+            <span className="limit-row__bucket" key={bucket.id}>
+              <span className="limit-row__bucket-head">
+                <span className="limit-row__bucket-name">{bucket.label}</span>
+                <span className="limit-row__bucket-stats">
+                  <strong className="limit-row__bucket-value">{formatPercent(bucket.window.usedPercent, locale)}</strong>
+                  {bucket.window.resetsAt !== null && (
+                    <span className="limit-row__bucket-countdown">{formatResetCountdown(bucket.window.resetsAt, now, locale)}</span>
+                  )}
+                </span>
+              </span>
+              <span className="limit-row__track" aria-hidden="true">
+                <i className="limit-row__fill" style={{ width: `${bucket.window.usedPercent}%` }} />
+              </span>
+            </span>
+          ))}
+        </span>
+      ) : row.window ? (
         <span className="limit-row__metric">
           <span className="limit-row__summary">
             <span className="limit-row__share">
@@ -526,6 +535,19 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
 function limitMeta(row: HomeLimitRow, locale: LocaleId): string {
   if (row.state === "loading") return t(locale, "limitLoading");
   if (row.state === "error") return t(locale, "limitError");
+  if (row.buckets && row.buckets.length > 1) {
+    const parts = row.buckets.map((bucket) => {
+      const items = [
+        bucket.label,
+        t(locale, "limitUsedPercent").replace("{percent}", formatPercent(bucket.window.usedPercent, locale)),
+        limitLeft(bucket.window.usedPercent, locale),
+        bucket.window.resetsAt !== null ? formatReset(bucket.window.resetsAt, locale) : null
+      ].filter(Boolean);
+      return items.join(" · ");
+    });
+    if (row.state === "stale") parts.push(limitReasonLabel(row.reason, locale));
+    return parts.join(" | ");
+  }
   if (!row.window) return limitReasonLabel(row.reason, locale);
 
   const details = [

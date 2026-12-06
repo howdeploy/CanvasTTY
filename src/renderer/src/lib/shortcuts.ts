@@ -56,12 +56,18 @@ export function matchesPointerShortcut(
   return shortcutFromPointerEvent(event)?.toLowerCase() === shortcut.toLowerCase();
 }
 
+function isShortcutElement(target: EventTarget | null): target is Element {
+  // HUD controls adopted into a sibling WebContents can belong to a different DOM realm.
+  return target instanceof Element || (target !== null && "nodeType" in target && target.nodeType === 1
+    && "closest" in target && typeof target.closest === "function");
+}
+
 export function isShortcutCaptureTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(target.closest('[data-shortcut-capture="true"]'));
+  return isShortcutElement(target) && Boolean(target.closest('[data-shortcut-capture="true"]'));
 }
 
 export function isRenameInputTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && Boolean(target.closest('[data-terminal-rename="true"]'));
+  return isShortcutElement(target) && Boolean(target.closest('[data-terminal-rename="true"]'));
 }
 
 /**
@@ -71,7 +77,7 @@ export function isRenameInputTarget(target: EventTarget | null): boolean {
  */
 export function isTerminalEditTarget(target: EventTarget | null): boolean {
   return isShortcutCaptureTarget(target)
-    || (target instanceof Element && Boolean(target.closest(".terminal-card__surface, .xterm")));
+    || (isShortcutElement(target) && Boolean(target.closest(".terminal-card__surface, .xterm")));
 }
 
 /** Reports changes in renderer-owned edit focus, including shortcut recorders (macOS edit-shortcut routing). */
@@ -101,17 +107,17 @@ export function shouldKeepNativeKeyboardInput(
   _isMacOS: boolean,
   _event?: ShortcutEvent
 ): boolean {
-  return target instanceof Element
+  return isShortcutElement(target)
     && Boolean(target.closest('.terminal-card__surface, input, textarea, select, [contenteditable="true"]'));
 }
 
 // Terminal Command+A bypasses the Electron menu, so ordinary fields need their DOM selection here.
 export function handleMacNativeSelectAll(event: KeyboardEvent, isMacOS: boolean): boolean {
   if (!isMacOS || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
-    || !matchesPhysicalOrLayoutKey(event, "KeyA", "a") || !(event.target instanceof Element)) return false;
-  if (isShortcutCaptureTarget(event.target) || event.target.closest(".xterm")) return false;
-  const field = event.target.closest("input, textarea");
-  if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) field.select();
+    || !matchesPhysicalOrLayoutKey(event, "KeyA", "a") || !isShortcutElement(event.target)) return false;
+  if (isShortcutCaptureTarget(event.target) || event.target.closest(".xterm, .ghostty-terminal")) return false;
+  const field = event.target.closest<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+  if (field) field.select();
   else {
     let editable = event.target.closest<HTMLElement>("[contenteditable]");
     if (!editable?.isContentEditable) return false;
@@ -125,20 +131,13 @@ export function handleMacNativeSelectAll(event: KeyboardEvent, isMacOS: boolean)
   return true;
 }
 
-/**
- * An action shortcut as the hints panel and the shortcut reference show it: arrows as glyphs, Meta as Command or
- * Super. Key by key, so the Comma key is not looked for inside "Command".
- */
 export function displayShortcutBinding(binding: string, isMacOS: boolean): string {
-  const names: Record<string, string> = { Meta: isMacOS ? "Command" : "Super", Comma: ",", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" };
+  const names: Record<string, string> = {
+    Meta: isMacOS ? "Command" : globalThis.window?.canvasTTY?.window.platform === "win32" ? "Win" : "Super",
+    Alt: isMacOS ? "Option" : "Alt",
+    Comma: ",", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→"
+  };
   return binding.split("+").map((key) => names[key] ?? key).join("+");
 }
 
-export function displayCanvasNavigationBinding(binding: string, isMacOS: boolean): string {
-  if (!isMacOS) return binding;
-  return binding.split("+").map((part) => {
-    if (part === "Alt") return "Option";
-    if (part === "Meta") return "Command";
-    return part;
-  }).join("+");
-}
+export const displayCanvasNavigationBinding = displayShortcutBinding;

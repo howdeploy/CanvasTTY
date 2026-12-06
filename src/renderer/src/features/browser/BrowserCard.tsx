@@ -8,7 +8,9 @@ import type {
   BrowserCanvasState,
   BrowserDownloadSnapshot,
   BrowserSnapshot,
+  BrowserTabAction,
   BrowserTabSnapshot,
+  BrowserViewportClipBounds,
   BrowserViewportSurface,
   FocusActivation,
   LocaleId,
@@ -16,6 +18,7 @@ import type {
   SessionBounds
 } from "../../../../shared/contracts";
 import { BROWSER_PROVIDER_COLORS } from "../../../../shared/contracts";
+import { browserTabShortcut } from "../../../../shared/browserTabShortcut";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { shouldActivateCanvasFromClick } from "../workspace/focus";
@@ -36,6 +39,7 @@ interface BrowserCardProps {
   focused: boolean;
   selected: boolean;
   showAgentPresence: boolean;
+  hudSnapshotRects: readonly BrowserViewportClipBounds[] | null;
   /** The current layout's snap targets for this card; asked once when a drag or resize starts. */
   getSnapTargets(): readonly SessionBounds[];
   onBoundsChange(bounds: BrowserCanvasState): void;
@@ -78,6 +82,7 @@ export function BrowserCard({
   focused,
   selected,
   showAgentPresence,
+  hudSnapshotRects,
   getSnapTargets,
   onBoundsChange,
   onActivate,
@@ -140,13 +145,21 @@ export function BrowserCard({
     setSize(bounds.size);
   }, [bounds]);
 
+  const addressTab = useRef(activeTab?.id);
   useEffect(() => {
-    if (!addressFocused.current) setAddress(activeTab?.url ?? "");
+    if (!addressFocused.current || addressTab.current !== activeTab?.id) setAddress(activeTab?.url ?? "");
+    addressTab.current = activeTab?.id;
   }, [activeTab?.id, activeTab?.url]);
 
   useEffect(() => {
     setDialogPrompt(browser.pendingDialog?.defaultPrompt ?? "");
   }, [browser.pendingDialog?.defaultPrompt, browser.pendingDialog?.openedAt]);
+
+  const duoFooter = Boolean(duo.reply?.state.fullCanvas && duo.reply.state.role !== "idle");
+  const [coveredByPendingHud, setCoveredByPendingHud] = useState(false);
+  const lastReportedHudCoverage = useRef(false);
+  const hudState = useRef({ hudSnapshotRects, duoFooter });
+  hudState.current = { hudSnapshotRects, duoFooter };
 
   const viewportState = useRef({ surface, zoom, showAgentPresence });
   viewportState.current = { surface, zoom, showAgentPresence };
@@ -157,12 +170,21 @@ export function BrowserCard({
     const rect = element.getBoundingClientRect();
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
     const state = viewportState.current;
+    const { hudSnapshotRects, duoFooter } = hudState.current;
+    // Until the native HUD measures this workspace, the owner still paints its controls.
+    const covered = state.surface === "native" && (hudSnapshotRects === null || (clipRect !== undefined && hudSnapshotRects.some((hud) =>
+      Math.max(rect.left, clipRect.left, hud.x) < Math.min(rect.right, clipRect.right, hud.x + hud.width)
+      && Math.max(rect.top, clipRect.top, hud.y) < Math.min(rect.bottom, clipRect.bottom, hud.y + hud.height))));
+    if (lastReportedHudCoverage.current !== covered) {
+      lastReportedHudCoverage.current = covered;
+      setCoveredByPendingHud(covered);
+    }
     window.canvasTTY.browser.setViewport({
       x: rect.left,
       y: rect.top,
       width: rect.width,
       height: rect.height,
-      surface: state.surface,
+      surface: covered ? "hidden" : state.surface,
       ...(clipRect ? {
         clipBounds: {
           x: clipRect.left,
@@ -171,6 +193,7 @@ export function BrowserCard({
           height: clipRect.height
         }
       } : {}),
+      ...(duoFooter ? { duoFooter: true } : {}),
       canvasScale: state.zoom,
       showAgentPresence: state.showAgentPresence
     });
@@ -178,7 +201,7 @@ export function BrowserCard({
 
   useLayoutEffect(() => {
     reportViewport();
-  }, [camera.x, camera.y, position, reportViewport, showAgentPresence, size, surface, zoom]);
+  }, [camera.x, camera.y, duoFooter, hudSnapshotRects, position, reportViewport, showAgentPresence, size, surface, zoom]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -341,11 +364,33 @@ export function BrowserCard({
     setSize(next.size);
   };
 
-  const run = (action: () => Promise<unknown>): void => {
+  const run = useCallback((action: () => Promise<unknown>): void => {
     void action().catch((error: unknown) => {
       onError(error instanceof Error ? error.message : t(locale, "browserActionFailed"));
     });
-  };
+  }, [locale, onError]);
+
+  useEffect(() => {
+    const dispatch = (action: BrowserTabAction): void => run(() => window.canvasTTY.browser.tabAction(action));
+    const unsubscribe = remote ? undefined : window.canvasTTY.browser.onTabShortcut(dispatch);
+    const keyDown = (event: KeyboardEvent): void => {
+      const target = event.target;
+      const inCard = target instanceof Element && target.closest(".browser-card");
+      if (!inCard && !(focused && visible && target === document.body)) return;
+      const action = browserTabShortcut({
+        code: event.code, meta: event.metaKey, control: event.ctrlKey, shift: event.shiftKey, alt: event.altKey
+      }, window.canvasTTY.window.isMacOS);
+      if (!action) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) dispatch(action);
+    };
+    window.addEventListener("keydown", keyDown, true);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("keydown", keyDown, true);
+    };
+  }, [focused, visible, remote, run]);
 
   const submitAddress = (event: React.FormEvent<HTMLFormElement>): void => {
     event.preventDefault();
@@ -407,7 +452,7 @@ export function BrowserCard({
       data-canvas-widget-focusable="true"
       data-canvas-zoom-surface="application"
       data-wheel-owner={summaryMode ? undefined : "local"}
-      data-browser-canvas-wheel-owner={surface !== "native" || freezeFrameVisible ? "canvas" : undefined}
+      data-browser-canvas-wheel-owner={surface !== "native" || coveredByPendingHud || freezeFrameVisible ? "canvas" : undefined}
       tabIndex={-1}
       onPointerDownCapture={() => {
         onWidgetFocus();

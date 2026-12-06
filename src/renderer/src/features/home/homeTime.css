@@ -94,6 +94,10 @@
 
 /* Share the actual settings palette, typography and controls through the app portal. */
 .home-time-editor { padding: 0; border-radius: var(--radius-lg, 16px); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); font: calc(13px * var(--ui-scale, 1))/1.5 var(--font-sans); }
+.home-time-editor { transition: opacity .2s ease; }
+.home-time-editor--closing { opacity: 0; pointer-events: none; }
+.home-time-editor--closing::backdrop { pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) { .home-time-editor { transition: none; } }
 .home-time-editor::backdrop { background: #0008; backdrop-filter: none; }
 .home-time-editor header { position: sticky; top: 0; z-index: 1; padding: 20px 24px; margin: 0; border-bottom: 1px solid color-mix(in srgb, var(--text) 10%, transparent); background: var(--surface); }
 .home-time-editor header small { color: var(--text-muted-on-dark); font-weight: 650; }

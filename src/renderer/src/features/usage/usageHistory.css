@@ -6,7 +6,7 @@
   top: 6px;
   right: calc(3 * 46px + 12px);
   height: calc(var(--titlebar-height, 44px) - 12px);
-  padding: 0 12px 0 10px;
+  padding: var(--usage-trigger-padding, 0 12px 0 10px);
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -29,9 +29,30 @@
 .app--macos-fullscreen .usage-history-trigger { top: 10px; right: auto; left: 50%; height: 30px; transform: translateX(-50%); }
 .app--macos-fullscreen .usage-history-trigger:hover,
 .app--macos-fullscreen .usage-history-trigger:focus-visible { transform: translateX(-50%) translateY(-1px); }
+.app > [data-browser-hud-slot="usage-trigger"] {
+  position: fixed;
+  z-index: 9100;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.app { --usage-trigger-label: inline; --usage-trigger-padding: 0 12px 0 10px; }
+.usage-history-trigger > span:last-child { display: var(--usage-trigger-label); }
+:is([data-browser-hud-slot="usage-trigger"], html[data-browser-hud-panel="usage-trigger"]) .canvas-hud-content {
+  display: flex;
+}
+:is([data-browser-hud-slot="usage-trigger"], html[data-browser-hud-panel="usage-trigger"]) .usage-history-trigger {
+  position: static;
+  height: 30px;
+  transform: none;
+}
+:is([data-browser-hud-slot="usage-trigger"], html[data-browser-hud-panel="usage-trigger"])
+  .usage-history-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  transform: none;
+  box-shadow: inset 0 0 0 2px var(--secondary);
+}
 @media (max-width: 640px) {
-  .usage-history-trigger { padding: 0 9px; }
-  .usage-history-trigger span { display: none; }
+  .app { --usage-trigger-label: none; --usage-trigger-padding: 0 9px; }
 }
 
 .usage-history-backdrop {

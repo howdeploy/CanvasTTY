@@ -46,24 +46,27 @@ export class BrowserCanvasWheelSequence {
     pointer: null
   };
 
-  begin(pointer: Point, now: number): { started: boolean } {
+  begin(pointer: Point, now: number): { started: boolean; pointerChanged: boolean } {
     const started = !this.state.active;
+    const previous = this.state.pointer;
+    const pointerChanged = !previous || previous.x !== pointer.x || previous.y !== pointer.y;
     this.state = {
       active: true,
       collisionLatched: started ? false : this.state.collisionLatched,
       lastWheelAt: now,
       pointer: { ...pointer }
     };
-    return { started };
+    return { started, pointerChanged };
   }
 
-  shouldFreeze(rectangle: BrowserCanvasRectangle | null): boolean {
+  shouldFreeze(rectangle: BrowserCanvasRectangle | null, blocksCollision?: (point: Point) => boolean): boolean {
     if (!this.state.active) return false;
     if (this.state.collisionLatched) return true;
     if (!rectangle || !this.state.pointer) return false;
     if (!pointInsideExpandedRectangle(this.state.pointer, rectangle, BROWSER_CANVAS_FREEZE_GUARD_DIP)) {
       return false;
     }
+    if (blocksCollision?.(this.state.pointer)) return false;
     this.state = { ...this.state, collisionLatched: true };
     return true;
   }
@@ -162,26 +165,31 @@ export function createBrowserCanvasNativeWheelSink(
 
 export function browserCanvasNativeWheelSinkLayout(
   sink: BrowserCanvasNativeWheelSink,
-  content: Size
+  content: Size,
+  workspace?: BrowserCanvasRectangle
 ): BrowserCanvasNativeWheelSinkLayout | null {
   if (!sizeIsFinite(content) || content.width <= 0 || content.height <= 0) return null;
-  const contentWidth = Math.floor(content.width);
-  const contentHeight = Math.floor(content.height);
+  const left = Math.max(0, workspace?.x ?? 0);
+  const top = Math.max(0, workspace?.y ?? 0);
+  const right = Math.min(Math.floor(content.width), workspace ? workspace.x + workspace.width : content.width);
+  const bottom = Math.min(Math.floor(content.height), workspace ? workspace.y + workspace.height : content.height);
+  const contentWidth = right - left;
+  const contentHeight = bottom - top;
   if (
     contentWidth <= 0
     || contentHeight <= 0
-    || !pointInsideRectangle(sink.pointer, { x: 0, y: 0, width: contentWidth, height: contentHeight })
+    || !pointInsideRectangle(sink.pointer, { x: left, y: top, width: contentWidth, height: contentHeight })
   ) return null;
 
   const width = Math.min(BROWSER_CANVAS_NATIVE_WHEEL_SINK_SIZE_DIP, contentWidth);
   const height = Math.min(BROWSER_CANVAS_NATIVE_WHEEL_SINK_SIZE_DIP, contentHeight);
   const x = Math.min(
-    contentWidth - width,
-    Math.max(0, Math.floor(sink.pointer.x) - Math.floor(width / 2))
+    right - width,
+    Math.max(left, Math.floor(sink.pointer.x) - Math.floor(width / 2))
   );
   const y = Math.min(
-    contentHeight - height,
-    Math.max(0, Math.floor(sink.pointer.y) - Math.floor(height / 2))
+    bottom - height,
+    Math.max(top, Math.floor(sink.pointer.y) - Math.floor(height / 2))
   );
   return {
     clip: { x, y, width, height },

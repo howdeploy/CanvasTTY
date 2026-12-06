@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -317,6 +317,45 @@ test("previews, installs, serves, stores, disables, and uninstalls a static pack
     await manager.dispose();
     await rm(userData, { recursive: true, force: true });
   }
+});
+
+test("restores a registered plugin once its manifest becomes readable again", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "canvastty-plugin-registry-recovery-"));
+  const fixture = new URL("../examples/plugins/studio-kit/", import.meta.url);
+  const downloader = async (url, destination) => {
+    await cp(fixture, destination, { recursive: true });
+    if (url.endsWith("/other.git")) {
+      const file = join(destination, "canvastty.plugin.json");
+      const manifest = JSON.parse(await readFile(file, "utf8"));
+      await writeFile(file, JSON.stringify({ ...manifest, id: "com.example.other" }));
+    }
+  };
+  const makeManager = () => {
+    const manager = new PluginManager(root, downloader);
+    t.after(() => manager.dispose());
+    return manager;
+  };
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const first = makeManager();
+  await first.load();
+  const preview = await first.previewInstall("https://github.com/example/studio-kit");
+  const installed = await first.install(preview.token);
+  const id = installed.manifest.id;
+  await first.setEnabled(id, false);
+  const file = join(root, "plugins", id, "canvastty.plugin.json");
+  await rename(file, file + ".offline");
+  const restarted = makeManager();
+  t.mock.method(console, "warn", () => {});
+  assert.deepEqual(await restarted.load(), []);
+  const other = await restarted.previewInstall("https://github.com/example/other");
+  await restarted.install(other.token);
+  const stored = JSON.parse(await readFile(join(root, "plugins.json"), "utf8"));
+  assert.equal(stored[id].enabled, false);
+  assert.equal(stored[id].installedAt, installed.installedAt);
+  await rename(file + ".offline", file);
+  const restored = await makeManager().load();
+  assert.equal(restored.length, 2);
+  assert.deepEqual(restored.find((entry) => entry.manifest.id === id), { ...installed, enabled: false });
 });
 
 test("parallel installs of one plugin keep the winner's files and registry entry", async () => {

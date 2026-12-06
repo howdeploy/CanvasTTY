@@ -424,7 +424,7 @@ test("unregistering releases the context and hands the slot on; a stale unregist
 test("ASCII backgrounds release an existing GPU renderer immediately and restore it when disabled", async () => {
   const source = await readFile(new URL("../src/renderer/src/features/terminal/TerminalCard.tsx", import.meta.url), "utf8");
   assert.match(source, /eligible: !hasAsciiBackground && !summaryMode && webglScaleAllowed/);
-  assert.match(source, /\[session\.id, focused, summaryMode, webglScaleAllowed, hasAsciiBackground\]/);
+  assert.match(source, /\[session\.id, terminalEngine, focused, summaryMode, webglScaleAllowed, hasAsciiBackground\]/);
   const h = harness({ budget: 1 });
   const terminal = h.card("terminal", rect(0, 0, 400, 400), { focused: true });
   h.advance(WEBGL_SETTLE_MS);

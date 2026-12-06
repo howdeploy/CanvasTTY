@@ -517,7 +517,6 @@ test("real CLIs start inside the layer with a fake HOME (version and config only
     CLAUDE_CONFIG_DIR: join(w.home, ".claude"), GROK_HOME: join(w.home, ".grok"), OPENCODE_DISABLE_AUTOUPDATE: "1", DISABLE_AUTOUPDATER: "1" };
   const cases = [
     ["opencode", "opencode", ["--version"], /\d+\.\d+/u],
-    ["opencode", "opencode", ["debug", "config"], /"\$schema"|\{/u],
     ["codex", "codex", ["--version"], /codex-cli \d/u],
     ["claude", "claude", ["--version"], /Claude Code/u],
     ["grok", "grok", ["--version"], /\d+\.\d+/u],
@@ -525,25 +524,48 @@ test("real CLIs start inside the layer with a fake HOME (version and config only
     ["codex", "codex", [...codexInsideIsolation("auto", false), "debug", "prompt-input"], /`sandbox_mode` is `danger-full-access`[\s\S]*`approvals_reviewer` is `auto_review`/u]
   ];
   let ran = 0;
-  for (const [provider, name, args, expected] of cases) {
-    const path = installed(name);
-    if (!path) { t.diagnostic(`${name} is not installed; skipped`); continue; }
-    const wrapped = isolation(w).wrap({ sessionId: `cli-${ran}`, provider, cwd: w.project, command: path, args, env });
+  let probeId = 0;
+  async function probe(provider, path, args, expected) {
+    const wrapped = isolation(w).wrap({ sessionId: `cli-${probeId++}`, provider, cwd: w.project, command: path, args, env });
     try {
       const result = await new Promise((resolve) => {
         const child = spawn(wrapped.command, wrapped.args, { cwd: w.project, env: wrapped.env, stdio: ["ignore", "pipe", "pipe"] });
         let out = "";
+        let stderr = "";
         child.stdout.on("data", (data) => { out += data; });
-        child.stderr.on("data", (data) => { out += data; });
+        child.stderr.on("data", (data) => { stderr += data; });
         const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
-        child.on("close", (code) => { clearTimeout(timer); resolve({ code, out }); });
+        child.on("close", (code) => { clearTimeout(timer); resolve({ code, out, stderr }); });
       });
-      assert.equal(result.code, 0, `${name} ${args.join(" ")} inside the layer: ${result.out.slice(-400)}`);
-      assert.match(result.out, expected, `${name} ${args.join(" ")}`);
-      ran += 1;
+      assert.equal(result.code, 0, `${provider} ${args.join(" ")} inside the layer: ${(result.out + result.stderr).slice(-400)}`);
+      if (expected) assert.match(result.out, expected, `${provider} ${args.join(" ")}`);
+      return result.out;
     } finally {
       wrapped.cleanup();
     }
+  }
+  for (const [provider, name, args, expected] of cases) {
+    const path = installed(name);
+    if (!path) { t.diagnostic(`${name} is not installed; skipped`); continue; }
+    const out = await probe(provider, path, args, expected);
+    ran += 1;
+    if (provider !== "opencode") continue;
+
+    const major = Number(out.trim().match(/^(?:opencode\s+)?v?(\d+)\.\d+\.\d+\b/iu)?.[1]);
+    assert.ok(Number.isInteger(major), `could not identify the OpenCode version: ${out.slice(-400)}`);
+    let configArgs = ["debug", "config"];
+    if (major >= 2) {
+      // Since 2.0, this command queries a server. Early 2.x lacks a private-server flag for debug config.
+      const help = await probe(provider, path, [...configArgs, "--help"]);
+      if (!/^\s*--standalone(?:\s|$)/mu.test(help)) {
+        t.diagnostic(`OpenCode ${out.trim()}: config probe skipped (debug config does not advertise --standalone)`);
+        continue;
+      }
+      configArgs = ["debug", "--standalone", "config"];
+    }
+    const config = JSON.parse(await probe(provider, path, configArgs));
+    assert.ok(config !== null && typeof config === "object", "OpenCode debug config returns JSON config data");
+    ran += 1;
   }
   t.diagnostic(`${ran} CLI runs inside the layer`);
 });

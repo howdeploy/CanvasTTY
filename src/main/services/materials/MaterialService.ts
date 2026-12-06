@@ -422,6 +422,9 @@ export class MaterialService {
       if (!latest.ok) return latest;
       if (latest.content.hash !== parsed.baseHash) return { ok: false, reason: "conflict", current: latest.content };
       if (!latest.content.editable) return this.refuseReadOnly(material);
+      if (kept.ok && material.versions.find((version) => version.id === kept.version.id)?.sha256 !== parsed.baseHash) {
+        return { ok: false, reason: "conflict", current: latest.content };
+      }
       try {
         const blocked = await replaceFile(material.path, bytes, latest.mode, async () => {
           const checked = await this.readLiveText(material.path!);

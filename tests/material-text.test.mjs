@@ -224,6 +224,29 @@ test("a draft written while a save runs is kept for recovery", async () => {
   });
 });
 
+test("a file that changes and changes back while its version is kept is not replaced", async () => {
+  await withText(async ({ service, work, add }) => {
+    const notes = await add("notes.txt", "original\n");
+    const file = join(work, "notes.txt");
+    const base = (await service.readText(notes.id, null)).content;
+    const createVersion = service.createVersion.bind(service);
+    service.createVersion = async (...args) => {
+      await writeFile(file, "changed\n");
+      const kept = await createVersion(...args);
+      await writeFile(file, "original\n");
+      return kept;
+    };
+    const saved = await service.saveText(notes.id, { baseHash: base.hash, text: "mine\n" });
+    service.createVersion = createVersion;
+    assert.equal(saved.reason, "conflict");
+    assert.equal(await readFile(file, "utf8"), "original\n");
+    const again = await service.saveText(notes.id, { baseHash: saved.current.hash, text: "mine\n" });
+    assert.equal(again.ok, true);
+    assert.equal((await service.readText(notes.id, again.previous.id)).content.text, "original\n");
+    assert.equal(await readFile(file, "utf8"), "mine\n");
+  });
+});
+
 test("a save based on an older text is refused with what is on disk now", async () => {
   await withText(async ({ service, work, add }) => {
     const notes = await add("notes.txt", "draft base\n");

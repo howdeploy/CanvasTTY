@@ -210,6 +210,24 @@ test("the archive's unstyled Codex placeholder needs current native idle and unt
   assert.equal(f.writes.length, count);
 });
 
+test("an unstyled Ultra-effort Codex placeholder also needs native idle, untouched input and the cursor at its start", async t => {
+  const f = fixture(t);
+  const ultraFrame = "\x1b[2J\x1b[H\x1b[1m\x1b[95m»\x1b[m Ask Codex to do anything\x1b[1;3H";
+  f.pty.emitData("\x1b]7501;state=idle:app=codex\x07" + ultraFrame);
+  const pending = f.send("task");
+  await until(() => f.writes.length === 1);
+  f.pty.emitData("\x1b[2J\x1b[H\x1b[1m\x1b[95m»\x1b[m task\x1b[1;7H");
+  assert.equal((await pending).delivered, true);
+  assert.deepEqual(f.writes, ["\x1b[200~task\x1b[201~", "\r"]);
+  for (const frame of [ultraFrame.replace("\x1b[1;3H", "\x1b[1;10H"), ultraFrame]) {
+    if (frame === ultraFrame) f.manager.input(f.session.id, "Ask Codex to do anything");
+    f.pty.emitData("\x1b]7501;state=idle:app=codex\x07" + frame);
+    const count = f.writes.length;
+    assert.equal((await f.send("must not append")).delivered, false);
+    assert.equal(f.writes.length, count);
+  }
+});
+
 test("a staged prompt clears the previous answer only once its Enter is written", async t => {
   for (const failure of ["veto", "enter-write", "none"]) {
     const calls = [], writes = [];

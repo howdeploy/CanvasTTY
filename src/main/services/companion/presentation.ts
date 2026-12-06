@@ -38,7 +38,7 @@ export function latestCodexReply(value: string): string {
   for (let index = start; index < lines.length; index++) {
     if (
       index > start &&
-      (/^\s*›\s/.test(lines[index]) ||
+      (/^(?:\s*›|»)\s/.test(lines[index]) ||
         /^[•●◦]\s+(?:Starting MCP servers|You have \d+ usage limit resets|Tip:)/i.test(
           lines[index],
         ) ||
@@ -106,7 +106,7 @@ export function codexMenu(value: string): ChoiceMenu | null {
   if (
     lines
       .slice(last + 1)
-      .some((line) => /^\s*›(?:\s*$|\s+(?!\d+[.)]\s)\S)/u.test(line))
+      .some((line) => /^(?:\s*›|»)(?:\s*$|\s+(?!\d+[.)]\s)\S)/u.test(line))
   )
     return null;
   const prefix = cleanCodexChrome(lines.slice(0, first).join("\n"));
@@ -184,7 +184,9 @@ export function cleanCodexChrome(value: string): string {
       )
     )
       continue;
-    if (/^\s*\? for shortcuts|^\s*Press (?:enter|esc).*|^\s*›\s*$/iu.test(line))
+    if (/^\s*\? for shortcuts|^\s*Press (?:enter|esc).*|^\s*›\s*$|^»\s*$/iu.test(line))
+      continue;
+    if (/^»\s*(?:Ask Codex|Find and fix|Implement|Summarize|Explain this|Write tests|Use \/skills)/i.test(line))
       continue;
     result.push(line);
   }

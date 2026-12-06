@@ -13,7 +13,7 @@ const EMPTY_COMPOSER_PLACEHOLDERS = new Set([
 function composerIndex(lines: readonly string[]): number {
   let index = -1, indent = Infinity;
   for (let row = 0; row < lines.length; row++) {
-    const match = lines[row].match(/^(\s*)›/);
+    const match = lines[row].match(/^(\s*)[›»]/);
     if (match && match[1].length <= indent) { index = row; indent = match[1].length; }
   }
   return index;
@@ -35,7 +35,7 @@ export function codexComposerReady(screen: string, dimPlaceholder = false, empty
   const lines = screen.split("\n");
   const index = composerIndex(lines);
   if (index < 0) return false;
-  const prompt = lines[index].match(/^\s*›\s*(.*?)\s*$/)!;
+  const prompt = lines[index].match(/^\s*[›»]\s*(.*?)\s*$/)!;
   const previous = composerIndex(lines.slice(0, index));
   const promptIndent = lines[index].match(/^\s*/u)![0].length;
   let answerIndent: number | null = null;
@@ -109,7 +109,7 @@ export function agentPromptInput(provider: string, text: string, submit = true):
 export function codexPlaceholderIsDim(terminal: import("@xterm/headless").Terminal): boolean {
   const buffer = terminal.buffer.active;
   const line = buffer.getLine(composerRow(terminal));
-  const match = line?.translateToString(true).match(/^\s*›\s*/);
+  const match = line?.translateToString(true).match(/^\s*[›»]\s*/);
   if (!line || !match) return false;
   let sawText = false;
   for (let col = match[0].length; col < line.length; col++) {
@@ -130,7 +130,7 @@ export function codexTerminalComposerReady(terminal: import("@xterm/headless").T
   const buffer = terminal.buffer.active;
   const row = composerRow(terminal);
   const line = buffer.getLine(row)?.translateToString(true) ?? "";
-  const match = line.match(/^(\s*›\s?)(.*?)\s*$/u);
+  const match = line.match(/^(\s*[›»]\s?)(.*?)\s*$/u);
   return Boolean(match && EMPTY_COMPOSER_PLACEHOLDERS.has(match[2]!)
     && buffer.baseY + buffer.cursorY === row && buffer.cursorX === match[1]!.length
     && codexComposerReady(screen, true, continuation));

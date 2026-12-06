@@ -89,9 +89,10 @@ export function TextMaterialBody({
   const state = saving ? "draft" : textEditState(baseHash, draftText, live);
   const drawing = remarking.mode === "draw" || remarking.mode === "pick";
 
+  const unsaved = state === "draft" || state === "conflict" || (live === null && draftText !== null && draftText !== baseText);
   useEffect(() => {
-    onPendingTextRef.current?.(state === "draft" || state === "conflict");
-  }, [state]);
+    onPendingTextRef.current?.(unsaved);
+  }, [unsaved]);
 
   useEffect(() => {
     if (material.state !== "ready") return;

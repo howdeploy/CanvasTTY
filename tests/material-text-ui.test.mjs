@@ -262,6 +262,34 @@ test("a text read that is rejected shows a failure with Reload instead of loadin
   });
 });
 
+test("unsaved edits still count as pending when a later read is rejected", async () => {
+  let reads = 0;
+  await withEditor(async ({ id, service, props, render, settle, editor }) => {
+    let pending = false;
+    props.onPendingText = (value) => { pending = value; };
+    change(editor(), "typed, not yet in a draft\n");
+    render();
+    await settle();
+    assert.equal(pending, true);
+    const material = service.material.bind(service);
+    service.material = (materialId) => ({ ...material(materialId), liveRevision: material(materialId).liveRevision + 1 });
+    try {
+      render();
+      await settle();
+    } finally {
+      service.material = material;
+    }
+    assert.equal(reads, 2);
+    assert.equal(pending, true);
+  }, {
+    readText: (content) => async () => {
+      reads += 1;
+      if (reads > 1) throw new Error("the Duo workspace changed during the read");
+      return content;
+    }
+  });
+});
+
 test("the conflict diff can be selected and all its rows are one height", async () => {
   const css = await readFile(new URL("../src/renderer/src/styles/app.css", import.meta.url), "utf8");
   const rule = (selector) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find(([, name]) => name.trim() === selector)?.[2] ?? "";

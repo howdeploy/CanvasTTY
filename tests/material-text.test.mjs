@@ -624,7 +624,8 @@ test("a failed metadata write refuses the save instead of replacing the source",
 test("a conflict state counts as pending text for removal confirmation", async () => {
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../src/renderer/src/features/materials/TextMaterialBody.tsx", import.meta.url), "utf8");
-  assert.match(source, /onPendingTextRef\.current\?\.\(state === "draft" \|\| state === "conflict"\)/);
+  assert.match(source, /const unsaved = state === "draft" \|\| state === "conflict" \|\|/);
+  assert.match(source, /onPendingTextRef\.current\?\.\(unsaved\)/);
 });
 
 test("eviction keeps blobs until persistence succeeds", async () => {

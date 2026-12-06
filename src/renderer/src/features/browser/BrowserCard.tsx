@@ -11,6 +11,8 @@ import type {
   BrowserSnapshot,
   BrowserTabAction,
   BrowserTabSnapshot,
+  BrowserViewportBounds,
+  BrowserViewportClipBounds,
   BrowserViewportSurface,
   FocusActivation,
   LocaleId,
@@ -25,7 +27,8 @@ import { shouldActivateCanvasFromClick } from "../workspace/focus";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
 import { browserCanvasWidgetId } from "../workspace/canvasWidgetFocus";
 import { browserCardPresentation } from "./browserCardPresentation";
-import { browserViewportLayout } from "./browserOverlayClip";
+import { browserViewportEdges, type BrowserViewportEdges } from "../../../../shared/browserViewportCoverage";
+import { canvasCardOcclusions } from "../workspace/canvasStacking";
 
 interface BrowserCardProps {
   browser: BrowserSnapshot;
@@ -35,8 +38,7 @@ interface BrowserCardProps {
   camera: CameraStore;
   visible: boolean;
   previewAllowed?: boolean;
-  /** Workspace-relative HUD rectangles that the native Browser clip avoids so the exposed page stays live. */
-  overlayObstacles?: readonly SessionBounds[];
+  remarkPopoverRect?: SessionBounds | null;
   stackIndex: number;
   higherLayers: readonly string[];
   uiScale: number;
@@ -45,6 +47,7 @@ interface BrowserCardProps {
   focused: boolean;
   selected: boolean;
   showAgentPresence: boolean;
+  hudSnapshotRects: readonly BrowserViewportClipBounds[] | null;
   /** The current layout's snap targets for this card; asked once when a drag or resize starts. */
   getSnapTargets(): readonly SessionBounds[];
   onBoundsChange(bounds: BrowserCanvasState): void;
@@ -82,7 +85,7 @@ export function BrowserCard({
   camera: cameraStore,
   visible,
   previewAllowed = visible,
-  overlayObstacles = [],
+  remarkPopoverRect = null,
   stackIndex,
   higherLayers,
   uiScale,
@@ -91,6 +94,7 @@ export function BrowserCard({
   focused,
   selected,
   showAgentPresence,
+  hudSnapshotRects,
   getSnapTargets,
   onBoundsChange,
   onActivate,
@@ -170,8 +174,14 @@ export function BrowserCard({
     setDialogPrompt(browser.pendingDialog?.defaultPrompt ?? "");
   }, [browser.pendingDialog?.defaultPrompt, browser.pendingDialog?.openedAt]);
 
-  const viewportState = useRef({ surface, zoom, showAgentPresence, overlayObstacles });
-  viewportState.current = { surface, zoom, showAgentPresence, overlayObstacles };
+  const duoFooter = Boolean(duo.reply?.state.fullCanvas && duo.reply.state.role !== "idle");
+  const [coveredByPendingHud, setCoveredByPendingHud] = useState(false);
+  const lastReportedHudCoverage = useRef(false);
+  const hudState = useRef({ hudSnapshotRects, duoFooter });
+  hudState.current = { hudSnapshotRects, duoFooter };
+
+  const viewportState = useRef({ surface, zoom, showAgentPresence, remarkPopoverRect });
+  viewportState.current = { surface, zoom, showAgentPresence, remarkPopoverRect };
 
   const reportViewport = useCallback((): void => {
     const element = viewport.current;
@@ -185,12 +195,25 @@ export function BrowserCard({
     };
     const clipRect = element.closest<HTMLElement>(".workspace")?.getBoundingClientRect();
     const state = viewportState.current;
-    // On macOS a WebContentsView can paint outside its parent clip and over the HUD.
-    const canClipNative = state.surface === "native" && !window.canvasTTY.window.isMacOS;
-    const coverage = clipRect && (state.surface === "native" || state.surface === "snapshot")
-      ? browserViewportLayout(rect, clipRect, higherCards.current.map((card) => card.getBoundingClientRect()),
-          state.overlayObstacles, canClipNative)
-      : {};
+    const { hudSnapshotRects, duoFooter } = hudState.current;
+    // An unmeasured HUD is unsafe. Measured controls still in the owner document
+    // use preview coverage until they move to their native views.
+    const covered = state.surface === "native" && hudSnapshotRects === null;
+    if (lastReportedHudCoverage.current !== covered) {
+      lastReportedHudCoverage.current = covered;
+      setCoveredByPendingHud(covered);
+    }
+    let coverage: Pick<BrowserViewportBounds, "cardOcclusion" | "cardOcclusions"> = {};
+    if (clipRect && !covered && (state.surface === "native" || state.surface === "snapshot")) {
+      const higherRects: BrowserViewportEdges[] = higherCards.current.map((card) => card.getBoundingClientRect());
+      for (const hud of hudSnapshotRects ?? []) higherRects.push(browserViewportEdges(hud));
+      const popover = state.remarkPopoverRect;
+      if (popover) higherRects.push(browserViewportEdges({
+        x: clipRect.left + popover.position.x, y: clipRect.top + popover.position.y,
+        ...popover.size
+      }));
+      coverage = canvasCardOcclusions(rect, clipRect, higherRects);
+    }
     const { width, height } = rect;
     const { zoom } = state;
     const pixelRatio = window.devicePixelRatio;
@@ -206,7 +229,16 @@ export function BrowserCard({
       y: rect.top,
       width: rect.width,
       height: rect.height,
-      surface: state.surface,
+      surface: covered ? "hidden" : state.surface,
+      ...(clipRect ? {
+        clipBounds: {
+          x: clipRect.left,
+          y: clipRect.top,
+          width: clipRect.width,
+          height: clipRect.height
+        }
+      } : {}),
+      ...(duoFooter ? { duoFooter: true } : {}),
       canvasScale: state.zoom,
       showAgentPresence: state.showAgentPresence,
       ...coverage,
@@ -224,7 +256,7 @@ export function BrowserCard({
 
   useLayoutEffect(() => {
     reportViewport();
-  }, [camera.x, camera.y, overlayObstacles, position, reportViewport, showAgentPresence, size, surface, zoom]);
+  }, [camera.x, camera.y, duoFooter, hudSnapshotRects, position, remarkPopoverRect, reportViewport, showAgentPresence, size, surface, zoom]);
 
   useLayoutEffect(() => {
     const element = viewport.current;
@@ -512,7 +544,7 @@ export function BrowserCard({
       data-canvas-widget-focusable="true"
       data-canvas-zoom-surface="application"
       data-wheel-owner={summaryMode ? undefined : "local"}
-      data-browser-canvas-wheel-owner={surface !== "native" || freezeFrameVisible ? "canvas" : undefined}
+      data-browser-canvas-wheel-owner={surface !== "native" || coveredByPendingHud || freezeFrameVisible ? "canvas" : undefined}
       tabIndex={-1}
       onPointerDownCapture={() => {
         onWidgetFocus();

@@ -19,6 +19,7 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
   });
   let nextContentsId = 1;
   let nextWindowId = 1;
+  let focusedContents;
   const windows = [];
   const browserSession = Object.assign(new EventEmitter(), {
     registerPreloadScript: () => "test-preload",
@@ -35,6 +36,7 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
     addChildView(view) { this.children = this.children.filter((child) => child !== view); this.children.push(view); }
     removeChildView(view) { this.children = this.children.filter((child) => child !== view); }
     setVisible(visible) { this.visible = visible; }
+    getVisible() { return this.visible; }
     setBounds(bounds) { this.bounds = bounds; }
     getBounds() { return this.bounds; }
     setBorderRadius() {}
@@ -51,6 +53,7 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
     zoom = 1;
     session = browserSession;
     commands = [];
+    mainFrame = { isDestroyed: () => this.destroyed };
     commandHandler = async () => ({});
     debugger = Object.assign(new EventEmitter(), {
       isAttached: () => this.attached,
@@ -84,15 +87,18 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
       this.destroyed = true;
       this.emit("destroyed");
     }
-    focus() {}
-    isFocused() { return false; }
+    focus() { focusedContents = this; }
+    isFocused() { return focusedContents === this; }
     isCurrentlyAudible() { return false; }
     isBeingCaptured() { return false; }
     isDevToolsOpened() { return false; }
   }
 
   class FakeContentsView extends FakeView {
-    webContents = new FakeContents();
+    constructor({ webContents } = {}) {
+      super();
+      this.webContents = webContents ?? new FakeContents();
+    }
   }
 
   class FakeWindow extends EventEmitter {
@@ -100,8 +106,11 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
     webContents = new FakeContents();
     contentView = new FakeView();
     visible = true;
+    focused = true;
     minimized = false;
+    fullscreen = false;
     destroyed = false;
+    contentBounds = { x: 0, y: 0, width: 1100, height: 800 };
     constructor(options = {}) {
       super();
       this.options = options;
@@ -109,11 +118,12 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
       windows.push(this);
     }
     isDestroyed() { return this.destroyed; }
-    isFocused() { return true; }
+    isFocused() { return this.focused; }
     isVisible() { return this.visible; }
     isMinimized() { return this.minimized; }
-    getContentBounds() { return { x: 0, y: 0, width: 1100, height: 800 }; }
-    getContentSize() { return [1100, 800]; }
+    isFullScreen() { return this.fullscreen; }
+    getContentBounds() { return this.contentBounds; }
+    getContentSize() { return [this.contentBounds.width, this.contentBounds.height]; }
     loadURL(url) { return this.webContents.loadURL(url); }
     async loadFile(path) { this.loadedFile = path; }
     show() { this.visible = true; this.emit("show"); }
@@ -135,7 +145,14 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
   };
   const source = join(repository, "src/main/services", `${entry}.ts`);
   const result = await build({
-    entryPoints: [source], bundle: true, platform: "node", format: "cjs", write: false,
+    ...(entry === "BrowserService" ? {
+      stdin: { resolveDir: dirname(source), contents: `
+        export { BrowserService } from "./BrowserService.ts";
+        export { DuoCanvasSurface } from "./DuoCanvasSurface.ts";
+        export { installBrowserCanvasHud, requestBrowserCanvasHudWindow, setBrowserCanvasHudLayout } from "./browser/BrowserCanvasHud.ts";
+      ` }
+    } : { entryPoints: [source] }),
+    bundle: true, platform: "node", format: "cjs", write: false,
     define: { "process.platform": JSON.stringify(platform) }, logLevel: "silent",
     plugins: [{ name: "fake-electron", setup(builder) {
       builder.onResolve({ filter: /^electron$/ }, () => ({ path: "electron", namespace: "fixture" }));
@@ -148,7 +165,7 @@ export async function browserServiceHarness(t, { platform = "darwin", entry = "B
   new Function("require", "module", "exports", "__dirname", "electronStub", result.outputFiles[0].text)(
     require, module, module.exports, dirname(source), electronStub
   );
-  return { ...module.exports, root, FakeWindow, windows, browserSession, onCleanup: (cleanup) => cleanups.push(cleanup) };
+  return { ...module.exports, root, FakeWindow, FakeContents, FakeContentsView, windows, browserSession, onCleanup: (cleanup) => cleanups.push(cleanup) };
 }
 
 export async function flushBrowser() {

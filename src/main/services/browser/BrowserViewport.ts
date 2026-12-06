@@ -42,6 +42,7 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
     height,
     surface: bounds.surface,
     ...(clipBounds ? { clipBounds } : {}),
+    ...(bounds.duoFooter === true ? { duoFooter: true } : {}),
     ...(canvasScale === undefined ? {} : { canvasScale }),
     showAgentPresence: bounds.showAgentPresence === true,
     ...(cardOcclusion ? { cardOcclusion } : {}),
@@ -53,6 +54,7 @@ export function normalizeBrowserViewportBounds(value: unknown, rendererZoomFacto
 
 /** Two normalized viewports place the page exactly alike (the renderer reports sub-pixel moves that round the same). */
 export function sameBrowserViewport(a: BrowserViewportBounds, b: BrowserViewportBounds): boolean {
+  if (a.duoFooter !== b.duoFooter) return false;
   const clipA = a.clipBounds;
   const clipB = b.clipBounds;
   const sameClip = clipA === undefined || clipB === undefined
@@ -78,6 +80,26 @@ export function clipBrowserViewportBounds(
   const bottom = Math.min(hostBottom, clip ? clip.y + clip.height : hostBottom, bounds.y + bounds.height);
   if (right <= left || bottom <= top) return null;
   return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** The titlebar spans the window, so trimming its lower edge leaves a rectangular canvas. */
+export function clipBelowTitlebar(
+  bounds: BrowserViewportClipBounds,
+  titlebar: BrowserViewportClipBounds | null
+): BrowserViewportClipBounds | null {
+  if (!titlebar || bounds.y >= titlebar.y + titlebar.height) return bounds;
+  const y = titlebar.y + titlebar.height;
+  const height = bounds.y + bounds.height - y;
+  return height > 0 ? { ...bounds, y, height } : null;
+}
+
+export function clipAboveDuoFooter(
+  bounds: BrowserViewportClipBounds,
+  footerTop: number | undefined
+): BrowserViewportClipBounds | null {
+  if (footerTop === undefined || bounds.y + bounds.height <= footerTop) return bounds;
+  const height = footerTop - bounds.y;
+  return height > 0 ? { ...bounds, height } : null;
 }
 
 /** Native pointer relays return to the renderer's CSS coordinate space, including the zoom anchor. */

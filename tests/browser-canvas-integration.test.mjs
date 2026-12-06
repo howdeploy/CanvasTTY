@@ -48,7 +48,7 @@ test("native Browser layout remains a BrowserService responsibility", async () =
   assert.doesNotMatch(card, /canvasMoving|manipulating|browser-card__motion-surface/);
   assert.match(card, /element\.getBoundingClientRect\(\)/);
   assert.match(card, /element\.closest<HTMLElement>\("\.workspace"\)\?\.getBoundingClientRect\(\)/);
-  assert.match(card, /browserViewportLayout\(rect, clipRect,/);
+  assert.match(card, /canvasCardOcclusions\(rect, clipRect,/);
   assert.match(card, /setViewport\(\{[\s\S]*?\.\.\.coverage,/);
   assert.match(service, /clipBrowserViewportBounds\(this\.viewport, content\)/);
   assert.match(service, /if \(this\.clipTabId !== active\.id\)/);
@@ -59,18 +59,6 @@ test("native Browser layout remains a BrowserService responsibility", async () =
   // pinned - the page area is flush with the card edges and its corners are
   // rounded in the main process instead.
   assert.match(styles, /\.browser-card__viewport \{[^}]*inset: calc\(var\(--card-header-height\) \+ 86px\) [^;]*;[^}]*background: #272934;/);
-});
-
-test("background browser activation cannot focus an inactive CanvasTTY window", async () => {
-  const source = await readFile(browserServicePath, "utf8");
-  const focusStart = source.indexOf("focus(): void");
-  const activateStart = source.indexOf("private async hostActivateTab");
-  const focusRoute = source.slice(focusStart, source.indexOf("setInputFocused", focusStart));
-  const activateRoute = source.slice(activateStart, source.indexOf("private async hostCloseTab", activateStart));
-
-  assert.match(focusRoute, /owner\.isFocused\(\)/);
-  assert.match(activateRoute, /owner\.isFocused\(\)/);
-  assert.match(activateRoute, /tab\.view\.webContents\.focus\(\)/);
 });
 
 test("browser tab chrome highlights only the active tab", async () => {

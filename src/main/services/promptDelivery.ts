@@ -11,7 +11,7 @@ export interface PromptDeliveryReceipt {
 export function promptComposer(terminal: Terminal, provider: string, throughCursor = false): { text: string; typed: string; atStart: boolean } | null {
   const buffer = terminal.buffer.active;
   const pattern = provider === "claude" ? /^(\s*)❯\s?/u
-    : provider === "kimi" ? /^(\s*)│\s*>\s?/u : /^(\s*)›\s?/u;
+    : provider === "kimi" ? /^(\s*)│\s*>\s?/u : provider === "codex" ? /^(\s*)[›»]\s?/u : /^(\s*)›\s?/u;
   let row = -1, column = 0, indent = Infinity;
   for (let at = 0; at < terminal.rows; at++) {
     const line = buffer.getLine(buffer.baseY + at);

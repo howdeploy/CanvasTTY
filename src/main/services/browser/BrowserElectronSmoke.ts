@@ -6,6 +6,7 @@ import { IPC, type BrowserActor, type BrowserCommand, type BrowserElementRef, ty
 import type { BrowserService } from "../BrowserService.ts";
 import { BROWSER_CANVAS_WHEEL_IDLE_MS } from "./BrowserCanvasFreeze.ts";
 import { clipBrowserViewportBounds, normalizeBrowserViewportBounds } from "./BrowserViewport.ts";
+import { findBrowserSmokeNativeSurface } from "./BrowserSmokeNativeViews.ts";
 import {
   waitForBrowserSmokeWheelReady,
   runBrowserSmokeCleanup,
@@ -28,6 +29,13 @@ export async function runBrowserElectronSmoke(
   const parsedOrigin = new URL(origin);
   if (parsedOrigin.protocol !== "http:" || parsedOrigin.hostname !== "127.0.0.1") {
     throw new Error("Browser smoke fixture must be an HTTP loopback origin.");
+  }
+  if (process.env.CANVASTTY_BROWSER_HUD_SMOKE === "1") {
+    if (app.isPackaged) throw new Error("The HUD smoke requires a built source checkout.");
+    const { runBrowserHudElectronSmoke } = await import("./BrowserHudElectronSmoke.ts");
+    const inputModule = process.platform === "darwin" ? join(userDataPath, "browser-hud-input.node") : undefined;
+    await runBrowserHudElectronSmoke(service, `${parsedOrigin.origin}/hud`, inputModule);
+    return;
   }
   const uploadPath = join(userDataPath, "fixture-upload.txt");
   await writeFile(uploadPath, "CanvasTTY upload fixture", { mode: 0o600 });
@@ -278,9 +286,7 @@ async function assertBrowserRendererZoom(service: BrowserService, url: string): 
           height: Math.ceil(rect.height * zoom)
         };
         await waitUntil(async () => {
-          const clip = owner.contentView.children.find((view) => view.children.some(
-            (child) => 'webContents' in child && child.webContents === contents
-          ));
+          const clip = findBrowserSmokeNativeSurface(owner, contents)?.clip;
           if (!clip) return false;
           const actual = clip.getBounds();
           return Object.entries(expected).every(([key, value]) => actual[key as keyof typeof actual] === value)
@@ -291,9 +297,7 @@ async function assertBrowserRendererZoom(service: BrowserService, url: string): 
             + JSON.stringify({ expected, actual: bounds, pageZoom: contents.getZoomFactor() }));
         });
       }
-      const clip = owner.contentView.children.find((view) => view.children.some(
-        (child) => 'webContents' in child && child.webContents === contents
-      ));
+      const clip = findBrowserSmokeNativeSurface(owner, contents)?.clip;
       if (!clip) throw new Error("Browser zoom smoke lost the native clip.");
       const bounds = clip.getBounds();
       await owner.webContents.executeJavaScript("globalThis.__canvasttyZoomPointers = []; void 0;");
@@ -341,9 +345,7 @@ async function assertBrowserRendererZoom(service: BrowserService, url: string): 
             clipBounds: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } };
         })()
       `) as { x: number; y: number; width: number; height: number } | null;
-      const clip = owner.contentView.children.find((view) => view.children.some(
-        (child) => 'webContents' in child && child.webContents === contents
-      ));
+      const clip = findBrowserSmokeNativeSurface(owner, contents)?.clip;
       const zoom = owner.webContents.getZoomFactor();
       // The matrix above checks zoom arithmetic independently; the real card also clips to its workspace.
       const normalized = rect && normalizeBrowserViewportBounds({ ...rect, surface: "native" }, zoom);

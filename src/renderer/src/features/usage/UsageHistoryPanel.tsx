@@ -1,9 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { LocaleId } from "../../../../shared/contracts.ts";
 import type { UsageHistory } from "../../../../shared/usageHistory.ts";
 import type { UsagePeriod, WeightBasis } from "../../../../shared/usageReport.ts";
 import { UiIcon } from "../../components/UiIcon";
+import { CanvasHudPanel } from "../workspace/CanvasHudPanel";
+import { openHudDialog, useHudActionButton } from "../workspace/browserHudFocus";
 import { loadUsageHistory, resolveUsageHistoryApi, UsageHistoryUnavailableError } from "./usageHistoryApi.ts";
 import { startUsageHistoryPoller, type UsageHistoryPoller } from "./usageHistoryPoller.ts";
 import { usageText } from "./usageText.ts";
@@ -16,13 +18,15 @@ interface UsageHistoryPanelProps {
   /** Portal host outside the transformed canvas; it must carry the app's theme tokens. */
   container: Element | null;
   titlebarSlot?: Element | null;
+  fullscreenHud?: boolean;
+  windowDialogOpen?: boolean;
   onOpenChange(open: boolean): void;
 }
 
 const TABBABLE = "button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, a[href], [tabindex]:not([tabindex='-1'])";
 
 /** Toolbar trigger plus the modal overlay. All hooks run unconditionally on every render. */
-export function UsageHistoryPanel({ locale, open, container, titlebarSlot, onOpenChange }: UsageHistoryPanelProps): React.JSX.Element {
+export function UsageHistoryPanel({ locale, open, container, titlebarSlot, fullscreenHud = false, windowDialogOpen = false, onOpenChange }: UsageHistoryPanelProps): React.JSX.Element {
   const [Report, setReport] = useState<typeof import("./UsageHistoryReport").UsageHistoryReport | null>(null);
   const [reportLoadError, setReportLoadError] = useState<string | null>(null);
   const [history, setHistory] = useState<UsageHistory | null>(null);
@@ -36,7 +40,8 @@ export function UsageHistoryPanel({ locale, open, container, titlebarSlot, onOpe
   const pollerRef = useRef<UsageHistoryPoller | null>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const { attach: attachTrigger, restore: restoreTriggerFocus, wasOrigin: wasTriggerOrigin } =
+    useHudActionButton(open || windowDialogOpen);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
   const dialogId = useId();
@@ -85,10 +90,11 @@ export function UsageHistoryPanel({ locale, open, container, titlebarSlot, onOpe
     };
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeButtonRef.current?.focus({ preventScroll: true });
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog) return;
+    const document = dialog.ownerDocument;
+    const previous = document.activeElement;
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -99,29 +105,45 @@ export function UsageHistoryPanel({ locale, open, container, titlebarSlot, onOpe
       }
     };
     const keepFocusInside = (event: FocusEvent): void => {
-      const dialog = dialogRef.current;
-      if (dialog && event.target instanceof Node && !dialog.contains(event.target)) closeButtonRef.current?.focus({ preventScroll: true });
+      if (event.target instanceof Node && !dialog.contains(event.target)) closeButtonRef.current?.focus({ preventScroll: true });
     };
-    window.addEventListener("keydown", handleKeyDown, true);
+    document.addEventListener("keydown", handleKeyDown, true);
     document.addEventListener("focusin", keepFocusInside);
     return () => {
-      window.removeEventListener("keydown", handleKeyDown, true);
+      document.removeEventListener("keydown", handleKeyDown, true);
       document.removeEventListener("focusin", keepFocusInside);
-      const target = previous?.isConnected ? previous : triggerRef.current;
-      target?.focus({ preventScroll: true });
+      const active = document.activeElement;
+      if (active !== document.body && active !== previous && !dialog.contains(active)) return;
+      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected && !wasTriggerOrigin(previous)) {
+        previous.focus({ preventScroll: true });
+      } else {
+        queueMicrotask(() => {
+          if (!dialogRef.current) restoreTriggerFocus();
+        });
+      }
     };
-  }, [open, Report]);
+  }, [open, container, restoreTriggerFocus, wasTriggerOrigin]);
+
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (open && dialog && !dialog.contains(dialog.ownerDocument.activeElement)) {
+      closeButtonRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, container, Report]);
 
   const trigger = (
     <button
-      ref={triggerRef}
+      ref={attachTrigger}
       type="button"
       className={`usage-history-trigger${open ? " usage-history-trigger--open" : ""}`}
       aria-haspopup="dialog"
       aria-expanded={open}
-      aria-controls={open ? dialogId : undefined}
+      aria-controls={open && !fullscreenHud && !titlebarSlot ? dialogId : undefined}
       title={text.trigger}
-      onClick={() => onOpenChange(!open)}
+      onClick={(event) => {
+        if (open) onOpenChange(false);
+        else void openHudDialog(event.currentTarget, () => onOpenChange(true));
+      }}
     >
       <UiIcon name="sliders-horizontal" size={15} />
       <span>{text.trigger}</span>
@@ -130,7 +152,9 @@ export function UsageHistoryPanel({ locale, open, container, titlebarSlot, onOpe
 
   return (
     <>
-      {titlebarSlot ? createPortal(trigger, titlebarSlot) : trigger}
+      {fullscreenHud ? <CanvasHudPanel id="usage-trigger" style={{ visibility: windowDialogOpen && !open ? "hidden" : undefined }}>
+        {trigger}
+      </CanvasHudPanel> : titlebarSlot ? createPortal(trigger, titlebarSlot) : trigger}
       {open && container && createPortal(
         <div className="usage-history-backdrop" role="presentation" onMouseDown={(event) => {
           if (event.target === event.currentTarget) onOpenChange(false);
@@ -199,7 +223,7 @@ function wrapFocus(event: KeyboardEvent, dialog: HTMLElement | null): void {
     dialog.focus({ preventScroll: true });
     return;
   }
-  const active = document.activeElement;
+  const active = dialog.ownerDocument.activeElement;
   if (!dialog.contains(active)) {
     event.preventDefault();
     first.focus({ preventScroll: true });

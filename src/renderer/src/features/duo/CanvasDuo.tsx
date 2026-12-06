@@ -1,7 +1,9 @@
 import "./canvasDuo.css";
 import { duoWorkspace, useDuoWorkspace } from "./duoWorkspaceRuntime";
 import { createPortal } from "react-dom";
-import { useEffect, useRef, useState } from "react";
+import { CanvasHudPanel } from "../workspace/CanvasHudPanel";
+import { openHudDialog, useHudActionButton } from "../workspace/browserHudFocus";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { LocaleId } from "../../../../shared/contracts";
 import {
   DUO_CURSOR_DESIGNS,
@@ -37,6 +39,8 @@ function folderBasename(path: string): string {
 
 export default function CanvasDuo({
   titlebarSlot,
+  fullscreenHud = false,
+  windowDialogOpen,
   locale,
   defaultSharedFolder = "",
   cursorDesign,
@@ -46,6 +50,8 @@ export default function CanvasDuo({
   onVisibilityChange
 }: {
   titlebarSlot: HTMLDivElement | null;
+  fullscreenHud?: boolean;
+  windowDialogOpen: boolean;
   locale: LocaleId;
   defaultSharedFolder?: string;
   cursorDesign?: DuoCursorDesign;
@@ -79,6 +85,12 @@ export default function CanvasDuo({
   const [chatReadCount, setChatReadCount] = useState(0);
   const chatListRef = useRef<HTMLDivElement>(null);
   const active = useRef(true);
+  const { attach: attachLaunch, restore: restoreLaunchFocus } = useHudActionButton(open || windowDialogOpen);
+  const openedFromLaunch = useRef(false);
+  const betaPanel = useRef<HTMLDivElement>(null);
+  const chatToggle = useRef<HTMLButtonElement>(null);
+  const chatInput = useRef<HTMLInputElement>(null);
+  const focusChat = useRef(false);
   const panel = useRef<HTMLElement>(null);
   const lastState = useRef(EMPTY);
   const initializedFolders = useRef(Boolean(defaultSharedFolder));
@@ -159,7 +171,14 @@ export default function CanvasDuo({
     return () => { active.current = false; onVisibilityChange(false); };
   }, []);
 
-  useModalFocus(panel, open);
+  // Keep one focus trap across confirmation so the launcher is restored only on close.
+  const dialogScope = useCallback((dialog: HTMLElement) => betaPanel.current ?? dialog, []);
+  useModalFocus(panel, open, restoreLaunchFocus, dialogScope);
+  useLayoutEffect(() => {
+    if (open || !openedFromLaunch.current) return;
+    openedFromLaunch.current = false;
+    restoreLaunchFocus();
+  }, [open, restoreLaunchFocus]);
 
   useEffect(() => {
     const receive = (): void => {
@@ -232,6 +251,7 @@ export default function CanvasDuo({
   const cursorDesignLabel = ru ? "Дизайн курсора" : "Cursor design";
   const selectedCursorDesign = cursorDesign ?? defaultDuoCursorDesign(state.role === "idle" ? demoRole : state.role);
   const nextNickname = normalizeDuoCursorNickname(nicknameDraft ?? cursorNickname) ?? "";
+  const sharedFullCanvas = sharedActive && workspace.reply?.state.fullCanvas === true;
   const launchLabel = status ? `Duo · ${status}` : "Duo";
   const participants = state.participants ?? shared?.participants;
   const hostName = participants?.host
@@ -262,12 +282,20 @@ export default function CanvasDuo({
   const unreadChatCount = chatOpen ? 0 : Math.max(0, canvasChatMessages.length - chatReadCount);
 
   useEffect(() => {
-    if (!sharedActive) {
-      setChatOpen(false);
-      setChatDraft("");
-      setChatReadCount(0);
-    }
-  }, [sharedActive]);
+    setChatOpen(false);
+    setChatDraft("");
+    setChatReadCount(0);
+  }, [sharedActive, workspace.reply?.state.workspaceId]);
+
+  const toggleChat = (): void => {
+    focusChat.current = true;
+    setChatOpen(value => !value);
+  };
+  useLayoutEffect(() => {
+    if (!focusChat.current) return;
+    focusChat.current = false;
+    (chatOpen ? chatInput : chatToggle).current?.focus({ preventScroll: true });
+  }, [chatOpen]);
 
   useEffect(() => {
     if (!chatOpen) return;
@@ -295,152 +323,175 @@ export default function CanvasDuo({
     <button
       type="button"
       className="duo-launch"
-      onClick={() => changeOpen(!open)}
+      ref={attachLaunch}
+      onClick={event => {
+        if (open) changeOpen(false);
+        else void openHudDialog(event.currentTarget, () => {
+          openedFromLaunch.current = true;
+          changeOpen(true);
+        });
+      }}
       aria-label={launchLabel}
       title={launchLabel}
       aria-haspopup="dialog"
       aria-expanded={open}
-      aria-controls={open ? "canvas-duo-panel" : undefined}
+      aria-controls={open && !fullscreenHud && !titlebarSlot
+        ? betaNoticeOpen ? "duo-beta-alert" : "canvas-duo-panel"
+        : undefined}
     >
       <UiIcon name="app-window" size="1.05em" /><span>Duo</span>
       {status && <span className="duo-status-dot" data-connected={workspace.connected} aria-hidden="true" />}
     </button>
   );
 
-  return (
-    <>
-      {sharedActive && (
-        <aside className="duo-info-banner" role="status" aria-label={ru ? "Статус сессии Duo" : "Duo session status"}>
-          <span className="duo-info-banner__item duo-info-banner__status">
-            <span className="duo-status-dot" data-connected={workspace.connected} aria-hidden="true" />
-            <span>{bannerStatus}</span>
-          </span>
+  const banner = sharedActive && (
+    <aside data-canvas-wheel-priority="local" className="duo-info-banner" role="status" aria-label={ru ? "Статус сессии Duo" : "Duo session status"}>
+      <span className="duo-info-banner__item duo-info-banner__status">
+        <span className="duo-status-dot" data-connected={workspace.connected} aria-hidden="true" />
+        <span>{bannerStatus}</span>
+      </span>
+      <span className="duo-info-banner__sep" aria-hidden="true" />
+      <span className="duo-info-banner__item duo-info-banner__metric" title={ru ? "Соединение и задержка" : "Connection and latency"}>
+        {speedText}
+      </span>
+      <span className="duo-info-banner__sep" aria-hidden="true" />
+      <span className="duo-info-banner__item">
+        <small>{ru ? "Хост:" : "Host:"}</small>
+        <b>{hostName}</b>
+      </span>
+      <span className="duo-info-banner__sep" aria-hidden="true" />
+      <span className="duo-info-banner__item">
+        <small>{ru ? "Гость:" : "Guest:"}</small>
+        <b>{guestName ?? (ru ? "ожидание…" : "waiting…")}</b>
+      </span>
+      {workspace.error && (
+        <>
           <span className="duo-info-banner__sep" aria-hidden="true" />
-          <span className="duo-info-banner__item duo-info-banner__metric" title={ru ? "Соединение и задержка" : "Connection and latency"}>
-            {speedText}
-          </span>
-          <span className="duo-info-banner__sep" aria-hidden="true" />
-          <span className="duo-info-banner__item">
-            <small>{ru ? "Хост:" : "Host:"}</small>
-            <b>{hostName}</b>
-          </span>
-          <span className="duo-info-banner__sep" aria-hidden="true" />
-          <span className="duo-info-banner__item">
-            <small>{ru ? "Гость:" : "Guest:"}</small>
-            <b>{guestName ?? (ru ? "ожидание…" : "waiting…")}</b>
-          </span>
-          {workspace.error && (
-            <>
-              <span className="duo-info-banner__sep" aria-hidden="true" />
-              <span className="duo-info-banner__error" role="alert">{workspace.error}</span>
-            </>
-          )}
-          <span className="duo-info-banner__sep" aria-hidden="true" />
-          {state.role === "host" && !isDemo && state.invites[0] && (
-            <>
-              <button
-                type="button"
-                className="duo-info-banner__btn"
-                onClick={() => {
-                  const link = state.invites[0];
-                  if (!link) return;
-                  window.canvasTTY.clipboard.writeText(link);
-                  void navigator.clipboard?.writeText(link).catch(() => undefined);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 2500);
-                }}
-                title={ru ? "Скопировать ссылку-приглашение" : "Copy invitation link"}
-              >
-                {copied ? (ru ? "Ссылка скопирована" : "Link copied") : (ru ? "Ссылка" : "Copy link")}
-              </button>
-              <span className="duo-info-banner__sep" aria-hidden="true" />
-            </>
-          )}
+          <span className="duo-info-banner__error" role="alert">{workspace.error}</span>
+        </>
+      )}
+      <span className="duo-info-banner__sep" aria-hidden="true" />
+      {state.role === "host" && !isDemo && state.invites[0] && (
+        <>
           <button
             type="button"
-            className="duo-info-banner__btn duo-info-banner__btn--danger"
-            onClick={() => void run({ action: "stop" })}
-            title={ru ? "Отключиться от сессии" : "Disconnect from session"}
+            className="duo-info-banner__btn"
+            onClick={() => {
+              const link = state.invites[0];
+              if (!link) return;
+              window.canvasTTY.clipboard.writeText(link);
+              void navigator.clipboard?.writeText(link).catch(() => undefined);
+              setCopied(true);
+              setTimeout(() => setCopied(false), 2500);
+            }}
+            title={ru ? "Скопировать ссылку-приглашение" : "Copy invitation link"}
           >
-            {ru ? "Отключиться" : "Disconnect"}
+            {copied ? (ru ? "Ссылка скопирована" : "Link copied") : (ru ? "Ссылка" : "Copy link")}
           </button>
-        </aside>
+          <span className="duo-info-banner__sep" aria-hidden="true" />
+        </>
       )}
-
-      {sharedActive && (
-        <aside className={`duo-chat duo-shared-comments ${chatOpen ? "duo-chat--open" : ""}`} aria-label={ru ? "Чат Duo" : "Duo chat"}>
-          {!chatOpen ? (
+      <button
+        type="button"
+        className="duo-info-banner__btn duo-info-banner__btn--danger"
+        onClick={() => void run({ action: "stop" })}
+        title={ru ? "Отключиться от сессии" : "Disconnect from session"}
+      >
+        {ru ? "Отключиться" : "Disconnect"}
+      </button>
+    </aside>
+  );
+  const chat = sharedActive && (
+    <aside data-canvas-wheel-priority="local" onKeyDown={event => {
+      if (!chatOpen || event.defaultPrevented || event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleChat();
+    }} className={`duo-chat duo-shared-comments ${chatOpen ? "duo-chat--open" : ""}`} aria-label={ru ? "Чат Duo" : "Duo chat"}>
+      {!chatOpen ? (
+        <button
+          type="button"
+          className="duo-chat__toggle"
+          ref={chatToggle}
+          onClick={toggleChat}
+          aria-expanded={false}
+        >
+          <span className="duo-chat__toggle-dot" data-unread={unreadChatCount > 0} aria-hidden="true" />
+          <span>{ru ? "Чат Duo" : "Duo Chat"}</span>
+          {unreadChatCount > 0 && <span className="duo-chat__badge">{unreadChatCount}</span>}
+        </button>
+      ) : (
+        <div className="duo-chat__panel" role="region" aria-label={ru ? "Чат Duo" : "Duo chat"}>
+          <header className="duo-chat__header">
+            <strong>{ru ? "Чат Duo" : "Duo Chat"}</strong>
             <button
               type="button"
-              className="duo-chat__toggle"
-              onClick={() => setChatOpen(true)}
-              aria-expanded={false}
+              className="duo-chat__collapse"
+              onClick={toggleChat}
+              aria-label={ru ? "Свернуть чат" : "Collapse chat"}
+              title={ru ? "Свернуть чат" : "Collapse chat"}
             >
-              <span className="duo-chat__toggle-dot" data-unread={unreadChatCount > 0} aria-hidden="true" />
-              <span>{ru ? "Чат Duo" : "Duo Chat"}</span>
-              {unreadChatCount > 0 && <span className="duo-chat__badge">{unreadChatCount}</span>}
+              −
             </button>
-          ) : (
-            <div className="duo-chat__panel" role="region" aria-label={ru ? "Чат Duo" : "Duo chat"}>
-              <header className="duo-chat__header">
-                <strong>{ru ? "Чат Duo" : "Duo Chat"}</strong>
-                <button
-                  type="button"
-                  className="duo-chat__collapse"
-                  onClick={() => setChatOpen(false)}
-                  aria-label={ru ? "Свернуть чат" : "Collapse chat"}
-                  title={ru ? "Свернуть чат" : "Collapse chat"}
-                >
-                  −
-                </button>
-              </header>
-              <div ref={chatListRef} className="duo-chat__messages">
-                {canvasChatMessages.length === 0 ? (
-                  <p className="duo-chat__empty">
-                    {ru ? "Сообщений пока нет. Напишите участнику прямо здесь." : "No messages yet. Say hi to your peer here."}
-                  </p>
-                ) : (
-                  canvasChatMessages.map(msg => {
-                    const mine = msg.author === myAuthor;
-                    const sender = msg.author === "host" ? hostName : (guestName ?? (ru ? "Гость" : "Guest"));
-                    const time = new Date(msg.at).toLocaleTimeString(ru ? "ru-RU" : "en-US", { hour: "2-digit", minute: "2-digit" });
-                    return (
-                      <div key={msg.id} className={`duo-chat__msg ${mine ? "duo-chat__msg--mine" : ""}`}>
-                        <div className="duo-chat__meta">
-                          <strong>{sender}</strong>
-                          <time>{time}</time>
-                        </div>
-                        <p>{msg.text}</p>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-              <form
-                className="duo-chat__form"
-                onSubmit={event => {
-                  event.preventDefault();
-                  void sendCanvasChat();
-                }}
-              >
-                <input
-                  aria-label={ru ? "Сообщение в чат Duo" : "Duo chat message"}
-                  placeholder={ru ? "Написать в чат…" : "Message…"}
-                  maxLength={1000}
-                  disabled={chatSending}
-                  value={chatDraft}
-                  onChange={event => setChatDraft(event.target.value)}
-                />
-                <button type="submit" className="duo-action duo-action--primary duo-action--compact" disabled={chatSending || !chatDraft.trim()}>
-                  {ru ? "→" : "→"}
-                </button>
-              </form>
-            </div>
-          )}
-        </aside>
+          </header>
+          <div ref={chatListRef} className="duo-chat__messages">
+            {canvasChatMessages.length === 0 ? (
+              <p className="duo-chat__empty">
+                {ru ? "Сообщений пока нет. Напишите участнику прямо здесь." : "No messages yet. Say hi to your peer here."}
+              </p>
+            ) : (
+              canvasChatMessages.map(msg => {
+                const mine = msg.author === myAuthor;
+                const sender = msg.author === "host" ? hostName : (guestName ?? (ru ? "Гость" : "Guest"));
+                const time = new Date(msg.at).toLocaleTimeString(ru ? "ru-RU" : "en-US", { hour: "2-digit", minute: "2-digit" });
+                return (
+                  <div key={msg.id} className={`duo-chat__msg ${mine ? "duo-chat__msg--mine" : ""}`}>
+                    <div className="duo-chat__meta">
+                      <strong>{sender}</strong>
+                      <time>{time}</time>
+                    </div>
+                    <p>{msg.text}</p>
+                  </div>
+                );
+              })
+            )}
+          </div>
+          <form
+            className="duo-chat__form"
+            onSubmit={event => {
+              event.preventDefault();
+              void sendCanvasChat();
+            }}
+          >
+            <input
+              aria-label={ru ? "Сообщение в чат Duo" : "Duo chat message"}
+              placeholder={ru ? "Написать в чат…" : "Message…"}
+              maxLength={1000}
+              disabled={chatSending}
+              ref={chatInput}
+              value={chatDraft}
+              onChange={event => setChatDraft(event.target.value)}
+            />
+            <button type="submit" className="duo-action duo-action--primary duo-action--compact" disabled={chatSending || !chatDraft.trim()}>
+              {ru ? "→" : "→"}
+            </button>
+          </form>
+        </div>
       )}
+    </aside>
+  );
 
-      {titlebarSlot ? createPortal(launch, titlebarSlot) : launch}
+  return (
+    <>
+      {sharedFullCanvas ? <CanvasHudPanel id="duo-footer" style={{ visibility: windowDialogOpen ? "hidden" : undefined }}>
+        {banner}
+      </CanvasHudPanel> : banner}
+      {sharedFullCanvas ? <CanvasHudPanel id="duo-comments" style={{ display: windowDialogOpen ? "none" : undefined }}>
+        {chat}
+      </CanvasHudPanel> : chat}
+      {fullscreenHud ? <CanvasHudPanel id="duo-launch" style={{ visibility: windowDialogOpen ? "hidden" : undefined }}>
+        {launch}
+      </CanvasHudPanel> : titlebarSlot ? createPortal(launch, titlebarSlot) : launch}
 
       {open && betaNoticeOpen && (
         <div
@@ -450,6 +501,8 @@ export default function CanvasDuo({
           }}
         >
           <div
+            ref={betaPanel}
+            id="duo-beta-alert"
             className="duo-beta-alert"
             role="alertdialog"
             aria-modal="true"
@@ -496,6 +549,7 @@ export default function CanvasDuo({
 
       {open && (
         <div
+          inert={betaNoticeOpen}
           className="dialog-backdrop duo-backdrop"
           onMouseDown={event => {
             if (event.target === event.currentTarget) changeOpen(false);

@@ -66,6 +66,7 @@ import type { PluginMediaService } from "../services/PluginMediaService";
 import type { PluginSecretsService } from "../services/PluginSecretsService";
 import type { ProviderSecretsService } from "../services/ProviderSecretsService";
 import type { BrowserService } from "../services/BrowserService";
+import { focusBrowserCanvasHudPanel, requestBrowserCanvasHudWindow, setBrowserCanvasHudLayout } from "../services/browser/BrowserCanvasHud";
 import type { FileAccessService } from "../services/FileAccessService";
 import type { IpcRegistrar } from "./IpcReadinessGate";
 import { normalizePluginBrowserUrl } from "../services/browser/PluginBrowserOpenPolicy";
@@ -1196,6 +1197,21 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   ipcMain.on(IPC.browserSetViewport, (event, bounds) => {
     assertMainRenderer(event, getMainWindow);
     browser.setViewport(bounds, event.sender.getZoomFactor());
+  });
+  ipcMain.handle(IPC.browserRequestHudWindow, (event, panelId: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    const owner = getMainWindow();
+    return owner ? requestBrowserCanvasHudWindow(owner, panelId) : null;
+  });
+  ipcMain.on(IPC.browserSetHudLayout, (event, layout: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    const owner = getMainWindow();
+    if (owner) setBrowserCanvasHudLayout(owner, layout, event.sender.getZoomFactor());
+  });
+  ipcMain.handle(IPC.browserFocusHudPanel, (event, panelId: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    const owner = getMainWindow();
+    return owner ? focusBrowserCanvasHudPanel(owner, panelId) : false;
   });
   ipcMain.on(IPC.browserPageWheelDecision, (event, input: unknown) => {
     event.returnValue = browser.decidePageWheel(event.sender, input);

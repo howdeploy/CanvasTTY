@@ -51,6 +51,20 @@ function panelHarness() {
   const effects = [];
   const listeners = new Map();
   const changes = [];
+  const doc = {
+    body: {},
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); }
+  };
+  doc.activeElement = doc.body;
+  class TestElement {
+    constructor(parent = null) { this.parent = parent; }
+    ownerDocument = doc;
+    isConnected = true;
+    contains(element) { return element === this || element?.parent === this; }
+    focus() { doc.activeElement = this; }
+  }
+  let dialog = null;
   const react = {
     useState(initial) {
       const index = cursor++;
@@ -68,13 +82,15 @@ function panelHarness() {
       }
     }
   };
+  react.useLayoutEffect = react.useEffect;
   const module = { exports: {} };
   const jsx = (type, props) => ({ type, props });
+  const actionButton = { attach() {}, restore() {}, wasOrigin() { return false; } };
   runInNewContext(panelCode, {
-    exports: module.exports, module, Intl, Date, Error,
+    exports: module.exports, module, Intl, Date, Error, queueMicrotask,
     __loadReport() { moduleRequests++; return pendingModule; },
-    HTMLElement: class {},
-    document: { activeElement: null, addEventListener() {}, removeEventListener() {} },
+    HTMLElement: TestElement,
+    document: doc,
     window: {
       canvasTTY: {},
       addEventListener(name, fn) { listeners.set(name, fn); },
@@ -89,6 +105,8 @@ function panelHarness() {
       if (name.endsWith("usageHistoryApi.ts")) return {};
       if (name.endsWith("usageText.ts")) return { usageText: () => ({ title: "Usage", trigger: "Usage", close: "Close", loading: "Loading", reportFailed: "Report failed: {message}" }) };
       if (name.endsWith("UiIcon")) return { UiIcon: "icon" };
+      if (name.endsWith("CanvasHudPanel")) return { CanvasHudPanel: "hud" };
+      if (name.endsWith("browserHudFocus")) return { useHudActionButton: () => actionButton, openHudDialog: (_trigger, open) => open() };
       if (name.endsWith(".css")) return {};
       throw new Error(`Unexpected import ${name}`);
     }
@@ -99,6 +117,18 @@ function panelHarness() {
     render(open) {
       cursor = 0;
       const tree = module.exports.UsageHistoryPanel({ locale: "en", open, container: {}, onOpenChange: (value) => changes.push(value) });
+      if (open) {
+        const all = nodes(tree);
+        const section = all.find((node) => node.props?.role === "dialog");
+        const close = all.find((node) => node.type === "button" && node.props.children === "Close");
+        dialog ??= { element: new TestElement(), ref: section.props.ref };
+        dialog.ref.current = dialog.element;
+        if (close?.props.ref) close.props.ref.current = new TestElement(dialog.element);
+      } else if (dialog) {
+        dialog.ref.current = null;
+        dialog = null;
+        doc.activeElement = doc.body;
+      }
       while (effects.length) effects.shift()();
       return tree;
     }

@@ -162,7 +162,8 @@ test("canvas overlays share configurable collision-safe corner slots", async () 
   assert.match(settings, /settings\.minimapInteractionMode/);
   assert.match(settings, /settings\.shortcutHintsPlacement/);
   assert.match(settings, /settings\.canvasControlsPlacement/);
-  assert.match(workspace, /CANVAS_OVERLAY_PLACEMENTS\.map/);
+  assert.match(workspace, /\["top-center", \.\.\.CANVAS_OVERLAY_PLACEMENTS\]/);
+  assert.match(workspace, /data-hud-placement=\{placement\}/);
   assert.match(workspace, /<CanvasMinimap/);
   assert.match(workspace, /interactionMode=\{settings\.minimapInteractionMode\}/);
   assert.match(minimap, /setPointerCapture/);
@@ -239,7 +240,9 @@ test("canvas windows use click-to-front stacking and Browser occlusion", async (
   assert.match(workspace, /canvasLayersAbove\(layerOrder, browserLayerId\)/);
   assert.match(workspace, /higherLayers=\{higherBrowserLayers\}/);
   assert.match(workspace, /visible=\{nativeContentVisible\}/);
-  assert.match(workspace, /overlayObstacles=\{browserOverlayObstacles\}/);
+  assert.match(workspace, /remarkPopoverRect=\{popoverRect\}/);
+  assert.match(workspace, /previewAllowed=\{browserPreviewAllowed\}/);
+  assert.match(workspace, /hudSnapshotRects=\{hudSnapshotRects\}/);
 });
 
 test("region members follow the region during the gesture and commit only at release", async () => {

@@ -1,5 +1,7 @@
 import { duoJpeg } from "./DuoCanvasSurface";
-import { validSurfaceInputs,duoKeyCode,type DuoSurfaceInput } from '../../shared/duoSurface';
+import { captureDuoNativeLayer, compositeDuoNativeLayers, type DuoNativeLayer } from "./DuoNativeCanvasLayers";
+import { validSurfaceInputs, duoKeyCode, type DuoSurfaceInput, type DuoSurfaceLayer, type DuoSurfaceRect } from "../../shared/duoSurface";
+import type { Point } from "../../shared/contracts.ts";
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -12,7 +14,7 @@ import {
   View,
   WebContentsView
 } from "electron";
-import type { DownloadItem, NavigationEntry, Session, WebContents, WebPreferences } from "electron";
+import type { DownloadItem, NativeImage, NavigationEntry, Session, WebContents, WebPreferences } from "electron";
 import type {
   AgentPresenceSnapshot,
   BrowserActivityEvent,
@@ -42,11 +44,22 @@ import {
 import { browserViewportCovered, browserViewportEdges } from "../../shared/browserViewportCoverage.ts";
 import type { SnapshotRegion } from "./browser/BrowserSnapshotMotion.ts";
 import { BrowserCanvasGestureController } from "./browser/BrowserCanvasGestureController.ts";
+import {
+  browserCanvasHudHasFocus,
+  browserCanvasHudOverlaps,
+  browserCanvasHudOwnsInput,
+  browserCanvasDuoHudOwnsInput,
+  getBrowserCanvasDuoFooterBounds,
+  getBrowserCanvasHudPanels,
+  getBrowserCanvasTitlebarState,
+  observeBrowserCanvasHudBounds,
+  syncBrowserCanvasHud
+} from "./browser/BrowserCanvasHud.ts";
 import { BrowserCanvasPointerRouter } from "./browser/BrowserCanvasPointerRouter.ts";
 import { BrowserCanvasSinkViewportController } from "./browser/BrowserCanvasSinkViewport.ts";
 import { BrowserAuditStore } from "./browser/BrowserAuditStore.ts";
 import { browserPageWheelReply, type BrowserPageWheelReply } from "./browser/BrowserCanvasWheel.ts";
-import { browserCanvasEventToCss, clipBrowserViewportBounds, normalizeBrowserViewportBounds, sameBrowserViewport } from "./browser/BrowserViewport.ts";
+import { browserCanvasEventToCss, clipAboveDuoFooter, clipBelowTitlebar, clipBrowserViewportBounds, normalizeBrowserViewportBounds, sameBrowserViewport } from "./browser/BrowserViewport.ts";
 import { BrowserCore, type BrowserCoreHost, type BrowserCoreTab, type BrowserOpenedTab } from "./browser/BrowserCore.ts";
 import { BrowserEngineTabs, type BrowserEngineProvider } from "./browser/BrowserEngineTabs.ts";
 import type { EngineFallbackReason } from "./browser/BrowserErrors.ts";
@@ -198,6 +211,7 @@ export class BrowserService {
   private readonly readyPromise: Promise<void>;
   private readonly downloadWaiters = new Set<DownloadWaiter>();
   private readonly observedOwners = new WeakSet<BrowserWindow>();
+  private readonly hudBoundsObservers = new Set<() => void>();
   private browserSession: Session | null = null;
   private browserPagePreloadId: string | null = null;
   private currentTabId: string | null = null;
@@ -226,8 +240,9 @@ export class BrowserService {
   private readonly historyGesture = new BrowserHistoryGesture();
   private gestureMonitor: ReturnType<typeof observeBrowserHistoryGestures> = null;
   private restoreTabsEnabled: boolean;
-  private clipOwnerId: number | null = null;
+  private clipOwner: BrowserWindow | null = null;
   private clipTabId: string | null = null;
+  private duoWorkspaceOwnerSize: Electron.Size | null = null;
   /** Background tabs whose view is in the window only for a screenshot (lendCaptureSurface). */
   private readonly lentTabs = new Set<string>();
   private pointerTabId: string | null = null;
@@ -291,6 +306,10 @@ export class BrowserService {
         navigationActive: this.canvasNavigationInput?.active ?? false
       }),
       getCursorScreenPoint: () => screen.getCursorScreenPoint(),
+      hudOwnsPoint: (point) => {
+        const owner = this.getOwner();
+        return owner !== null && browserCanvasHudOwnsInput(owner, point);
+      },
       requestSurfaceSync: () => this.syncViews(),
       canRelayNativeWheel: () => this.gestureMonitor?.canRelay === true,
       beforeSequenceEnd: () => this.canvasPointers.cancelSequenceRelays(),
@@ -415,7 +434,9 @@ export class BrowserService {
     const owner = this.getOwner();
     if (!owner || owner.isDestroyed() || !owner.isFocused()) return;
     const active = this.tabs.get(this.activeTabId);
-    if (!active || active.view.webContents.isDestroyed()) return;
+    if (!active || !this.canFocusPage(active) || active.view.webContents.isDestroyed()) return;
+    // Restoring the page after zoom or a dialog can race keyboard focus in a native panel.
+    if (browserCanvasHudHasFocus(owner)) return;
     active.view.webContents.focus();
   }
 
@@ -497,26 +518,81 @@ export class BrowserService {
     return null;
   }
 
-  /** The live native browser is part of Duo, including logged-in page state; cookies never leave this process. */
-  async duoCapture(viewport: import("../../shared/duoSurface").DuoSurfaceRect): Promise<import("../../shared/duoSurface").DuoSurfaceLayer[]> {
-    const active=this.activeTabId?this.tabs.get(this.activeTabId):undefined;
-    if(!active?.visible||active.view.webContents.isDestroyed())return [];
-    const clip=this.clipView.getBounds(),bounds=active.view.getBounds();
-    const x=Math.max(clip.x,viewport.x),y=Math.max(clip.y,viewport.y);
-    const width=Math.min(clip.x+clip.width,viewport.x+viewport.width)-x;
-    const height=Math.min(clip.y+clip.height,viewport.y+viewport.height)-y;
-    if(width<=0||height<=0)return [];
-    let image=await active.view.webContents.capturePage({x:x-clip.x-bounds.x,y:y-clip.y-bounds.y,width,height},{stayAwake:true,stayHidden:true});
-    if(image.isEmpty())return [];
-    if(image.getSize().width>1280)image=image.resize({width:1280,quality:'good'});
-    return [{x:(x-viewport.x)/viewport.width,y:(y-viewport.y)/viewport.height,width:width/viewport.width,height:height/viewport.height,image:duoJpeg(image)}];
+  /** Include the native surfaces in the shared canvas without sending a new frame format to guests. */
+  async duoCapture(viewport: DuoSurfaceRect, base: NativeImage): Promise<{ image: NativeImage; layers: DuoSurfaceLayer[] }> {
+    const owner = this.getOwner();
+    if (!owner || owner.isDestroyed()) return { image: base, layers: [] };
+    const browserClip = this.duoBrowserClip(owner);
+    const tab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+    const page = tab?.view.webContents;
+    const pageViewport = this.viewport;
+    const documentRevision = tab?.documentRevision;
+    const panels = getBrowserCanvasHudPanels(owner);
+    const [pageLayer, ...panelLayers] = await Promise.all([
+      tab && page && browserClip ? captureDuoNativeLayer(page, viewport, browserClip, this.nativePageOffset(tab)) : null,
+      ...panels.map(({ view, bounds, offset }) => captureDuoNativeLayer(view.webContents, viewport, bounds, {
+        x: bounds.x - offset.x, y: bounds.y - offset.y
+      }))
+    ]);
+    if (this.getOwner() !== owner || owner.isDestroyed() || owner.isMinimized()) return { image: base, layers: [] };
+    const currentPanels = getBrowserCanvasHudPanels(owner);
+    const hudLayers: DuoNativeLayer[] = [];
+    for (const { view, bounds, offset } of currentPanels) {
+      const index = panels.findIndex((panel) => panel.view === view && sameDuoRect(panel.bounds, bounds)
+        && panel.offset.x === offset.x && panel.offset.y === offset.y);
+      const layer = panelLayers[index];
+      if (layer) hudLayers.push(layer);
+    }
+    const browserLayer = pageLayer && tab?.visible && page && !page.isDestroyed() && this.activeTabId === tab.id
+      && this.tabs.get(tab.id) === tab && this.viewport === pageViewport && tab.documentRevision === documentRevision
+      && browserClip && sameDuoRect(this.duoBrowserClip(owner), browserClip) ? pageLayer : null;
+    if (browserLayer && hudLayers.length > 0 && browserCanvasHudOverlaps(owner)) {
+      hudLayers.unshift(browserLayer);
+      return { image: compositeDuoNativeLayers(base, hudLayers), layers: [] };
+    }
+    const canvas = compositeDuoNativeLayers(base, hudLayers);
+    if (!browserLayer) return { image: canvas, layers: [] };
+    const { image, ...bounds } = browserLayer;
+    const resized = image.getSize().width > 1280 ? image.resize({ width: 1280, quality: "good" }) : image;
+    return { image: canvas, layers: [{ ...bounds, image: duoJpeg(resized) }] };
   }
-  duoInputTarget(x:number,y:number):{contents:WebContents;offsetX:number;offsetY:number}|null {
-    const active=this.activeTabId?this.tabs.get(this.activeTabId):undefined;
-    if(!active?.visible||active.view.webContents.isDestroyed())return null;
-    const clip=this.clipView.getBounds(),bounds=active.view.getBounds();
-    if(x<clip.x||y<clip.y||x>=clip.x+clip.width||y>=clip.y+clip.height)return null;
-    return {contents:active.view.webContents,offsetX:clip.x+bounds.x,offsetY:clip.y+bounds.y};
+
+  duoInputTarget(x: number, y: number): { contents: WebContents; offsetX: number; offsetY: number } | null {
+    const owner = this.getOwner();
+    if (!owner || owner.isDestroyed() || browserCanvasDuoHudOwnsInput(owner, { x, y })) return null;
+    const panels = getBrowserCanvasHudPanels(owner);
+    for (let index = panels.length - 1; index >= 0; index -= 1) {
+      const { view, bounds, offset } = panels[index];
+      if (duoRectContains(bounds, x, y)) {
+        return { contents: view.webContents, offsetX: bounds.x - offset.x, offsetY: bounds.y - offset.y };
+      }
+    }
+    const active = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+    const visible = this.duoBrowserClip(owner);
+    if (!active?.visible || !visible || active.view.webContents.isDestroyed() || !duoRectContains(visible, x, y)) return null;
+    const offset = this.nativePageOffset(active);
+    return { contents: active.view.webContents, offsetX: offset.x, offsetY: offset.y };
+  }
+
+  isDuoNativeTargetVisible(contents: WebContents): boolean {
+    const owner = this.getOwner();
+    if (!owner || owner.isDestroyed()) return false;
+    if (getBrowserCanvasHudPanels(owner).some(({ view }) => view.webContents === contents)) return true;
+    const active = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+    return active?.visible === true && active.view.webContents === contents && this.duoBrowserClip(owner) !== null;
+  }
+
+  private duoBrowserClip(owner: BrowserWindow): Electron.Rectangle | null {
+    if (owner.isMinimized() || !owner.isVisible() || !this.clipView.getVisible()
+      || this.canvasGestures.isFreezeActive) return null;
+    const clip = clipBelowTitlebar(this.clipView.getBounds(), getBrowserCanvasTitlebarState(owner)?.bounds ?? null);
+    return clip && clipAboveDuoFooter(clip, getBrowserCanvasDuoFooterBounds(owner)?.y);
+  }
+
+  private nativePageOffset(tab: BrowserTab): Point {
+    const clip = this.clipView.getBounds();
+    const page = tab.view.getBounds();
+    return { x: clip.x + page.x, y: clip.y + page.y };
   }
 
   setInputFocused(focused: boolean): void {
@@ -587,6 +663,8 @@ export class BrowserService {
     if (this.disposed) return;
     await this.readyPromise.catch(() => undefined);
     this.disposed = true;
+    for (const dispose of this.hudBoundsObservers) dispose();
+    this.hudBoundsObservers.clear();
     this.gestureMonitor?.stop();
     this.gestureMonitor = null;
     this.historyGesture.clear();
@@ -599,6 +677,8 @@ export class BrowserService {
     this.canvasGestures.clear();
     this.agents.dispose();
     this.engineTabs.dispose();
+    this.hideClipView();
+    this.clipOwner = null;
     this.destroyRuntimeTabs();
     if (this.browserSession && this.browserPagePreloadId) {
       this.browserSession.unregisterPreloadScript(this.browserPagePreloadId);
@@ -610,7 +690,6 @@ export class BrowserService {
       this.browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
       this.browserSession.setDevicePermissionHandler(() => false);
     }
-    this.hideClipView();
     this.destroyPresenceWindow();
     for (const waiter of this.downloadWaiters) {
       this.cleanupDownloadWaiter(waiter);
@@ -773,6 +852,8 @@ export class BrowserService {
       this.setInputFocused(false);
     }
     this.viewport = normalized;
+    if (!previous.duoFooter || !normalized.duoFooter || !normalized.clipBounds
+      || !sameDuoRect(previous.clipBounds ?? null, normalized.clipBounds)) this.duoWorkspaceOwnerSize = null;
     if (normalized.surface === "hidden") {
       this.canvasPointers.cancelNavigationGesture();
     }
@@ -985,6 +1066,7 @@ export class BrowserService {
       && owner
       && !owner.isDestroyed()
       && owner.isFocused()
+      && this.canFocusPage(tab)
       && !tab.view.webContents.isDestroyed()
     ) {
       tab.view.webContents.focus();
@@ -1211,7 +1293,8 @@ export class BrowserService {
       const nativeSink = this.canvasGestures.activeNativeSink?.tabId === tab.id
         ? this.canvasGestures.activeNativeSink
         : null;
-      if ((this.viewport.surface !== "native" && !nativeSink) || this.activeTabId !== tab.id) return;
+      if (this.activeTabId !== tab.id) return;
+      if (this.viewport.surface !== "native" && !nativeSink) return;
       const owner = this.getOwner();
       if (!owner || owner.isDestroyed()) return;
       this.canvasGestures.observeBrowserWheel(tab.id, mouse);
@@ -1239,15 +1322,7 @@ export class BrowserService {
           contents.focus();
           this.setInputFocused(true);
         }
-        this.pointerTabId = pointerType === "leave" ? null : tab.id;
-        const payload: BrowserCanvasPointerEvent = {
-          tabId: tab.id,
-          type: pointerType,
-          clientX: this.viewport.x + mouse.x,
-          clientY: this.viewport.y + mouse.y,
-          clickCount: pointerType === "down" || pointerType === "up" ? Math.max(1, mouse.clickCount ?? 1) : 0
-        };
-        owner.webContents.send(IPC.browserCanvasPointer, browserCanvasEventToCss(payload, owner.webContents.getZoomFactor()));
+        this.sendCanvasPointer(owner, tab.id, mouse, pointerType);
       }
 
     });
@@ -1567,8 +1642,7 @@ export class BrowserService {
     tab.canvasCursor.dispose();
     tab.canvasSinkViewport.dispose();
     this.automation.unregister(tab.id);
-    this.clipView.removeChildView(tab.view);
-    if (this.clipTabId === tab.id) this.clipTabId = null;
+    this.detachClipTab(tab);
     if (this.pointerTabId === tab.id) this.pointerTabId = null;
     this.busyAutomationTabs.delete(tab.id);
     this.setTabVisible(tab, false);
@@ -1585,7 +1659,7 @@ export class BrowserService {
   private layoutViews(): SnapshotRegion | void {
     const owner = this.getOwner();
     if (!owner || owner.isDestroyed()) {
-      this.native.setVisible(this.clipView, false);
+      this.hideClipView();
       return;
     }
     this.observeOwner(owner);
@@ -1595,7 +1669,15 @@ export class BrowserService {
       return;
     }
     const content = owner.getContentBounds();
-    const visibleRectangle = clipBrowserViewportBounds(this.viewport, content);
+    const titlebar = process.platform === "darwin" ? getBrowserCanvasTitlebarState(owner, content) : null;
+    const uncoveredTitlebarHeight = titlebar && !titlebar.ready ? titlebar.bounds.height : 0;
+    const footer = this.viewport.duoFooter ? getBrowserCanvasDuoFooterBounds(owner, content) : null;
+    const workspaceBottom = this.duoWorkspaceBottom(content, footer?.y);
+    const uncoveredFooterTop = process.platform === "darwin" && workspaceBottom !== undefined
+      && (footer === null || footer.y > workspaceBottom) ? workspaceBottom : undefined;
+    const workspaceClip = clipBrowserViewportBounds(this.viewport, content);
+    const belowTitlebar = workspaceClip && clipBelowTitlebar(workspaceClip, titlebar?.bounds ?? null);
+    const visibleRectangle = belowTitlebar && clipAboveDuoFooter(belowTitlebar, footer?.y);
     const left = visibleRectangle?.x ?? 0;
     const top = visibleRectangle?.y ?? 0;
     const right = left + (visibleRectangle?.width ?? 0);
@@ -1618,7 +1700,12 @@ export class BrowserService {
     }
     const canvasSurface = this.canvasGestures.surfaceDecision(active.id, visibleRectangle, content);
     if (canvasSurface.kind === "sink") {
+      if (exposesNativeChrome(canvasSurface.layout.clip, uncoveredTitlebarHeight, uncoveredFooterTop)) {
+        this.hideBehindNativeChrome(owner, active);
+        return;
+      }
       this.mountClipTab(owner, active);
+      syncBrowserCanvasHud(owner, null);
       this.native.setBounds(this.clipView, canvasSurface.layout.clip);
       this.native.setBounds(active.view, canvasSurface.layout.view);
       this.native.setBorderRadius(active.view, 0);
@@ -1635,12 +1722,18 @@ export class BrowserService {
       this.syncPresenceOverlay(null);
       return;
     }
+    // AppKit can paint the full page past a logical clip within the window.
+    if (exposesNativeChrome(this.viewport, uncoveredTitlebarHeight, uncoveredFooterTop)) {
+      this.hideBehindNativeChrome(owner, active);
+      return;
+    }
 
     const preview = covered || canvasSurface.kind === "frozen";
     // Remove the native hit target before moving it under the pointer.
     if (preview) this.native.setVisible(this.clipView, false);
     this.mountClipTab(owner, active);
-    this.native.setBounds(this.clipView, { x: left, y: top, width: right - left, height: bottom - top });
+    const wasVisible = active.visible;
+    this.native.setBounds(this.clipView, visibleRectangle);
     if (!this.canvasGestures.pinnedSource) {
       this.applyPageScale(active);
       this.native.setBounds(active.view, {
@@ -1650,6 +1743,7 @@ export class BrowserService {
         height: this.viewport.height
       });
     }
+    syncBrowserCanvasHud(owner, preview ? null : visibleRectangle);
     this.native.setBorderRadius(active.view, pageCornerRadius(this.viewport.canvasScale));
     if (preview) {
       const region = this.visibleSnapshotRegion(owner, visibleRectangle);
@@ -1660,6 +1754,7 @@ export class BrowserService {
     }
     this.setTabVisible(active, true);
     this.native.setVisible(this.clipView, true);
+    if (!wasVisible) this.canvasGestures.refreshFrame();
     this.syncPresenceOverlay({ owner, tabId: active.id, left, top, right, bottom });
     if (!this.canvasGestures.isFreezeActive) this.canvasGestures.ensureFrame();
   }
@@ -1689,10 +1784,18 @@ export class BrowserService {
       this.clipView.addChildView(active.view);
       this.clipTabId = active.id;
     }
-    if (this.clipOwnerId !== owner.id) {
+    if (this.clipOwner !== owner) {
+      const previousOwner = this.clipOwner;
+      if (previousOwner && !previousOwner.isDestroyed()) syncBrowserCanvasHud(previousOwner, null);
+      this.native.setVisible(this.clipView, false);
       owner.contentView.addChildView(this.clipView);
-      this.clipOwnerId = owner.id;
+      this.clipOwner = owner;
     }
+  }
+
+  private detachClipTab(tab: BrowserTab): void {
+    if (this.clipTabId === tab.id) this.clipTabId = null;
+    this.clipView.removeChildView(tab.view);
   }
 
   private applyPageScale(tab: BrowserTab): void {
@@ -1706,12 +1809,18 @@ export class BrowserService {
     this.canvasGestures.setSnapshotRegion(null);
     this.previewingTabId = null;
     this.pointerTabId = null;
+    const owner = this.clipOwner;
+    const active = this.clipTabId ? this.tabs.get(this.clipTabId)?.view.webContents : undefined;
+    if (owner && !owner.isDestroyed() && active && !active.isDestroyed() && active.isFocused()) {
+      owner.webContents.focus();
+    }
     for (const tab of this.tabs.values()) {
       this.setTabVisible(tab, false);
       // A hidden view must not carry stale corner geometry into its next show.
       this.native.setBorderRadius(tab.view, 0);
     }
     this.native.setVisible(this.clipView, false);
+    if (owner && !owner.isDestroyed()) syncBrowserCanvasHud(owner, null);
   }
 
   /** A mounted wheel receiver is an input target, not a visible page. */
@@ -1821,8 +1930,7 @@ export class BrowserService {
     tab.canvasCursor.dispose();
     tab.canvasSinkViewport.dispose();
     this.automation.unregister(tab.id);
-    this.clipView.removeChildView(tab.view);
-    if (this.clipTabId === tab.id) this.clipTabId = null;
+    this.detachClipTab(tab);
     if (this.pointerTabId === tab.id) this.pointerTabId = null;
     this.busyAutomationTabs.delete(tab.id);
     this.pendingDialogs.delete(tab.id);
@@ -1856,11 +1964,6 @@ export class BrowserService {
     if (this.tabs.get(tabId) === tab) void this.persistRuntime();
   }
 
-  /**
-   * Chromium background throttling is disabled only for a tab that is on screen or that an agent
-   * command/screenshot is currently driving; every other hidden/inactive tab runs throttled to save
-   * idle CPU. `sandbox/security` and the wheel-continuity sink surface are untouched by this.
-   */
   private applyBackgroundThrottling(tab: BrowserTab): void {
     if (tab.view.webContents.isDestroyed()) return;
     const keepUnthrottled = tab.visible || this.busyAutomationTabs.has(tab.id)
@@ -1876,7 +1979,8 @@ export class BrowserService {
       && input.x >= x && input.x < x + width && input.y >= y && input.y < y + height ? this.activeTabId : null;
     const previousTab = this.activeTabId;
     const previous = previousTab ? this.historyGesture.snapshot(previousTab) : null;
-    const signal = this.historyGesture.observe(input, targetId);
+    const liveTarget = targetId && owner && this.historyPointIsExposed(owner, input) ? targetId : null;
+    const signal = this.historyGesture.observe(input, liveTarget);
     if (signal) {
       if (signal.gesture.phase === "active") this.canvasGestures.resetPageWheelOwnership();
       this.sendHistoryGesture(signal.tabId, signal.gesture);
@@ -1902,11 +2006,74 @@ export class BrowserService {
     } else contents.send("browser:history-gesture", gesture);
   }
 
+  private historyPointIsExposed(owner: BrowserWindow, point: Point): boolean {
+    if (this.canvasGestures.isFreezeActive || !this.clipView.getVisible()) return false;
+    return duoRectContains(this.clipView.getBounds(), point.x, point.y) && !browserCanvasHudOwnsInput(owner, point);
+  }
+
+  private canFocusPage(tab: BrowserTab): boolean {
+    return tab.visible && this.clipView.getVisible() && !this.canvasGestures.isFreezeActive;
+  }
+
+  private sendCanvasPointer(
+    owner: BrowserWindow, tabId: string, mouse: Pick<Electron.MouseInputEvent, "x" | "y" | "clickCount">,
+    type: BrowserCanvasPointerEvent["type"]
+  ): void {
+    this.pointerTabId = type === "leave" ? null : tabId;
+    const payload: BrowserCanvasPointerEvent = {
+      tabId,
+      type,
+      clientX: this.viewport.x + mouse.x,
+      clientY: this.viewport.y + mouse.y,
+      clickCount: type === "down" || type === "up" ? Math.max(1, mouse.clickCount ?? 1) : 0
+    };
+    owner.webContents.send(IPC.browserCanvasPointer, browserCanvasEventToCss(payload, owner.webContents.getZoomFactor()));
+  }
+
+  private releaseBrowserPageInput(owner: BrowserWindow, active: BrowserTab): void {
+    if (this.pointerTabId === active.id) this.sendCanvasPointer(owner, active.id, { x: 0, y: 0 }, "leave");
+    this.releaseDuoDocumentInput();
+    if (active.view.webContents.isFocused()) owner.webContents.focus();
+  }
+
+  private duoWorkspaceBottom(content: Electron.Size, coveredTop: number | undefined): number | undefined {
+    if (!this.viewport.duoFooter || process.platform !== "darwin") return undefined;
+    this.duoWorkspaceOwnerSize ??= { width: content.width, height: content.height };
+    const clip = this.viewport.clipBounds;
+    const bottom = clip ? clip.y + clip.height : 0;
+    if (bottom > 0 && bottom < content.height && this.duoWorkspaceOwnerSize.width === content.width
+      && this.duoWorkspaceOwnerSize.height === content.height) return bottom;
+    // A stale workspace measurement cannot establish where overhang starts in the resized window.
+    return coveredTop ?? 0;
+  }
+
+  private hideBehindNativeChrome(owner: BrowserWindow, active: BrowserTab): void {
+    this.native.setVisible(this.clipView, false);
+    this.releaseBrowserPageInput(owner, active);
+    this.cancelNativeHistoryGesture();
+    this.hideClipView();
+    this.syncPresenceOverlay(null);
+  }
+
   private observeOwner(owner: BrowserWindow): void {
     if (this.observedOwners.has(owner)) return;
     this.observedOwners.add(owner);
+    let titlebar = process.platform === "darwin" ? getBrowserCanvasTitlebarState(owner) : null;
+    let footerTop = process.platform === "darwin" ? getBrowserCanvasDuoFooterBounds(owner)?.y : undefined;
+    const stopHudObservation = observeBrowserCanvasHudBounds(owner, () => {
+      if (this.disposed || owner.isDestroyed() || this.getOwner() !== owner) return;
+      const next = process.platform === "darwin" ? getBrowserCanvasTitlebarState(owner) : null;
+      const nextFooterTop = process.platform === "darwin" ? getBrowserCanvasDuoFooterBounds(owner)?.y : undefined;
+      const coverageChanged = next?.ready !== titlebar?.ready || next?.bounds.height !== titlebar?.bounds.height
+        || (this.viewport.duoFooter && nextFooterTop !== footerTop);
+      titlebar = next;
+      footerTop = nextFooterTop;
+      if (coverageChanged) this.syncViews();
+      this.canvasGestures.hudLayoutChanged();
+    });
+    if (stopHudObservation) this.hudBoundsObservers.add(stopHudObservation);
     this.gestureMonitor?.stop();
-    this.gestureMonitor = observeBrowserHistoryGestures(owner, (input) => {
+    const gestureMonitor = this.gestureMonitor = observeBrowserHistoryGestures(owner, (input) => {
       if (!input.magnify) this.handleNativeHistoryGesture(input);
       return this.canvasGestures.relayNativeWheel(input);
     });
@@ -1915,6 +2082,8 @@ export class BrowserService {
     owner.on("resize", sync);
     owner.on("maximize", sync);
     owner.on("unmaximize", sync);
+    owner.on("enter-full-screen", sync);
+    owner.on("leave-full-screen", sync);
     owner.on("show", sync);
     owner.on("minimize", () => {
       this.cancelNativeHistoryGesture();
@@ -1938,8 +2107,12 @@ export class BrowserService {
       this.canvasPointers.handleOwnerMouse(event, mouse, owner);
     });
     owner.once("closed", () => {
-      this.gestureMonitor?.stop();
-      this.gestureMonitor = null;
+      if (stopHudObservation && this.hudBoundsObservers.delete(stopHudObservation)) stopHudObservation();
+      if (this.clipOwner === owner) this.clipOwner = null;
+      if (this.gestureMonitor === gestureMonitor) {
+        this.gestureMonitor?.stop();
+        this.gestureMonitor = null;
+      }
       this.historyGesture.clear();
       this.canvasGestures.endSequence(false);
       this.destroyPresenceWindow();
@@ -2159,6 +2332,19 @@ export class BrowserService {
     const owner = this.getOwner();
     if (owner && !owner.isDestroyed()) owner.webContents.send(IPC.browserActivity, { event });
   }
+}
+
+function duoRectContains(bounds: DuoSurfaceRect, x: number, y: number): boolean {
+  return x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height;
+}
+
+function exposesNativeChrome(bounds: DuoSurfaceRect, titlebarHeight: number, footerTop: number | undefined): boolean {
+  return (titlebarHeight > 0 && bounds.y < titlebarHeight)
+    || (footerTop !== undefined && bounds.y + bounds.height > footerTop);
+}
+
+function sameDuoRect(a: DuoSurfaceRect | null, b: DuoSurfaceRect): boolean {
+  return a !== null && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
 
 function downloadStatus(state: string): BrowserDownloadStatus {

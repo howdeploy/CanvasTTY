@@ -15,7 +15,6 @@ import {
   snapTargetGetters,
   reconcileCanvasLayerOrder
 } from "../src/renderer/src/features/workspace/canvasStacking.ts";
-import { browserViewportLayout } from "../src/renderer/src/features/browser/browserOverlayClip.ts";
 import { canvasWorldRect } from "../src/renderer/src/features/workspace/canvasSelectionGesture.ts";
 import { MAX_BROWSER_CARD_OCCLUSIONS } from "../src/shared/browserViewportCoverage.ts";
 
@@ -198,22 +197,13 @@ test("snap targets are built only when a card's drag starts, from the layout of 
   }
 });
 
-test("HUD clipping keeps a usable native page and combines HUD and card coverage for previews", () => {
-  const workspace = { left: 10, top: 50, width: 800, height: 600, right: 810, bottom: 650 };
-  const page = { left: 110, top: 150, width: 400, height: 300, right: 510, bottom: 450 };
-  const hud = [bounds(100, 100, 100, 300)];
-  const layout = (cards, overlays = hud, native = true) => browserViewportLayout(page, workspace, cards, overlays, native);
-  // Clipping an unobstructed page to itself rounds both edges inward at fractional zoom.
-  assert.deepEqual(layout([], [bounds(0, 0, 20, 20)]), {
-    clipBounds: { x: 10, y: 50, width: 800, height: 600 }
-  });
-  assert.deepEqual(layout([]), { clipBounds: { x: 210, y: 150, width: 300, height: 300 } });
+test("ordinary overlays combine for full browser coverage without changing workspace geometry", () => {
+  const workspace = { left: 10, top: 50, right: 810, bottom: 650 };
+  const page = { left: 110, top: 150, right: 510, bottom: 450 };
+  const left = { left: 110, top: 150, right: 210, bottom: 450 };
   const right = { left: 210, top: 150, right: 510, bottom: 450 };
-  assert.equal(layout([right]).cardOcclusion, "full");
-  const partial = layout([{ ...right, left: 310 }]);
-  assert.equal(partial.cardOcclusion, "partial");
-  assert.deepEqual(partial.clipBounds, { x: 10, y: 50, width: 800, height: 600 });
-  assert.equal(layout([], hud, false).cardOcclusion, "partial");
-  assert.equal(layout([], [bounds(100, 100, 350, 300)]).cardOcclusion, "partial");
-  assert.equal(layout([], [bounds(100, 100, 400, 300)]).cardOcclusion, "full");
+  assert.deepEqual(canvasCardOcclusions(page, workspace, []), {});
+  assert.equal(canvasCardOcclusions(page, workspace, [left]).cardOcclusion, "partial");
+  assert.equal(canvasCardOcclusions(page, workspace, [left, right]).cardOcclusion, "full");
+  assert.equal(canvasCardOcclusions(page, workspace, [left, { ...right, left: 310 }]).cardOcclusion, "partial");
 });

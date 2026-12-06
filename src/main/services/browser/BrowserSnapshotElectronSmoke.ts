@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, WebContentsView, webContents } from "electron";
 import { IPC, type AppSettings } from "../../../shared/contracts.ts";
 import type { BrowserService } from "../BrowserService.ts";
+import { getBrowserCanvasHudPanels } from "./BrowserCanvasHud.ts";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Pixel = [number, number, number];
@@ -119,42 +120,45 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     return image?.complete && image.naturalWidth > 0 && image.currentSrc === image.src ? image.currentSrc : null;
   })()`);
   try {
-    // Resize an existing HUD slot to exercise the real observer and native clip
-    // independently of display size and the user's panel placement.
-    const cover = async (fraction: number) => render<void>(`(() => {
-      const slot = document.querySelector('.canvas-overlay-slot--top-left');
-      const root = slot.parentElement.getBoundingClientRect();
-      const rect = document.querySelector('.browser-card__viewport').getBoundingClientRect();
-      Object.assign(slot.style, {
-        left: (rect.left - root.left - 2) + 'px', top: (rect.top - root.top - 2) + 'px',
-        width: (rect.width * ${fraction} + 4) + 'px', height: (rect.height + 4) + 'px',
-        background: '#13665c'
-      });
+    // Native HUD coverage is exercised by --hud. Use an ordinary canvas card
+    // here so the real overlap observer controls snapshot activation.
+    const anchor = await render<{ x: number; y: number; width: number; height: number }>(`(() => {
+      const card = document.querySelector('.browser-card');
+      const viewport = card.querySelector('.browser-card__viewport');
+      const rect = viewport.getBoundingClientRect();
+      const cardRect = card.getBoundingClientRect();
+      const matrix = new DOMMatrix(getComputedStyle(card).transform);
+      const scene = new DOMMatrix(getComputedStyle(card.closest('.workspace__scene')).transform);
+      return { x: matrix.m41 + (rect.left - cardRect.left) / scene.a - 8,
+        y: matrix.m42 + (rect.top - cardRect.top) / scene.d - 8,
+        width: rect.width / scene.a, height: rect.height / scene.d };
     })()`);
+    const cover = async (fraction: number) => {
+      await updateSettings({ stickyNotes: [{ id: "snapshot-cover", text: "Cover",
+        position: { x: anchor.x, y: anchor.y },
+        size: { width: Math.round(anchor.width * fraction) + 8, height: Math.ceil(anchor.height) + 16 }
+      }] });
+    };
     await cover(0.25);
-    if (process.platform === "darwin") {
-      await until("the preview yields to the macOS HUD", snapshotSource);
-      assert.equal(surface()?.clip.getVisible(), false, "a native child can paint over the HUD on macOS");
-    } else {
-      await until("a narrow HUD leaves an interactive native page", () => {
-        const current = surface();
-        return current?.clip.getVisible() && current.clip.getBounds().x > originalGeometry.x + originalGeometry.width * 0.24;
-      });
-      assert.deepEqual(surface()?.pageBounds, originalGeometry);
-    }
-    await cover(0.9);
-    await until("a narrow exposed strip switches to a preview", snapshotSource);
+    await until("partial card coverage displays a preview", snapshotSource);
     assert.equal(surface()?.clip.getVisible(), false);
+    await cover(0.9);
+    await until("a narrow exposed strip retains its preview", snapshotSource);
     await paintPage(COLORS[0]);
     await expectColor(COLORS[0]);
-    await cover(1);
-    await until("the HUD covers the page", () => render("document.querySelector('.browser-card__viewport').dataset.browserPagePresentation === 'covered'"));
+    await cover(1.02);
+    await until("the ordinary card covers the page", () => render("document.querySelector('.browser-card__viewport').dataset.browserPagePresentation === 'covered'"))
+      .catch(async (error: unknown) => {
+        throw new Error(`Full coverage geometry: ${JSON.stringify(await Promise.all([
+          bounds(".browser-card__viewport"), bounds('[data-sticky-note-id="snapshot-cover"]')
+        ]))}`, { cause: error });
+      });
     const beforeCover = captureTimes.length;
     await paintPage(BASE);
     await delay(400);
     assert.equal(captureTimes.length, beforeCover, "a fully covered page must stop capturing");
-    await render("document.querySelector('.canvas-overlay-slot--top-left').removeAttribute('style')");
-    await until("removing the HUD restores the native page", () => surface()?.clip.getVisible());
+    await updateSettings({ stickyNotes: [] });
+    await until("removing the cover restores the native page", () => surface()?.clip.getVisible());
     assert.deepEqual(await pageState(), originalPage);
     service.focus();
     const pointer = { clientX: originalGeometry.x + 40, clientY: originalGeometry.y + 40 };
@@ -265,7 +269,15 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
       `rgb(${BASE.join(", ")})`, "the live page lost the document changes made during static overlap");
     assert.equal(page.isDestroyed(), false);
     await updateSettings({ browserOverlapSnapshotFps: 30, stickyNotes: [] });
-    const zoom = (direction: "in" | "out") => render<void>(`
+    const control = await until("the native zoom controls are loaded", async () => {
+      for (const { view } of getBrowserCanvasHudPanels(owner)) {
+        if (await view.webContents.executeJavaScript("document.documentElement.dataset.browserHudPanel === 'controls'")) {
+          return view.webContents;
+        }
+      }
+      return null;
+    });
+    const zoom = (direction: "in" | "out") => control.executeJavaScript(`
       document.querySelector('.canvas-controls button:has(.ui-icon--zoom-${direction})').click()
     `);
     for (let i = 0; i < 5; i++) {

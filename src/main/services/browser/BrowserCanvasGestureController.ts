@@ -63,6 +63,7 @@ export interface BrowserCanvasGestureHost {
   isDisposed(): boolean;
   getOverrideState(): { wheelActive: boolean; navigationActive: boolean };
   getCursorScreenPoint(): Point;
+  hudOwnsPoint(point: Point): boolean;
   requestSurfaceSync(): void;
   canRelayNativeWheel?(): boolean;
   beforeSequenceEnd(): void;
@@ -108,6 +109,8 @@ export class BrowserCanvasGestureController {
   private relay: { tabId: string; source: BrowserViewportBounds; awaitingFrame: boolean } | null = null;
   private nativeSink: (BrowserCanvasNativeWheelSink & { source: BrowserViewportBounds }) | null = null;
   private resizeSource?: BrowserViewportBounds;
+  private captureOnFreeze = false;
+  private hudCollisionAnchor: Point | null = null;
 
   constructor(
     host: BrowserCanvasGestureHost,
@@ -152,6 +155,8 @@ export class BrowserCanvasGestureController {
     if (tab.view.webContents !== sender || sender.isDestroyed()) return failClosed;
     const owner = this.host.getOwner();
     if (!owner || owner.isDestroyed()) return failClosed;
+    const point = this.wheelClientPoint(tab.id, owner, input);
+    if (!this.nativeSink && !this.relay && this.host.hudOwnsPoint(point)) return failClosed;
     const overrides = this.host.getOverrideState();
     const decision = this.pageSequence.decide(browserWheelOwner({
       surface: viewport.surface,
@@ -163,7 +168,7 @@ export class BrowserCanvasGestureController {
       metaKey: wheel.metaKey
     }), this.now());
     if (decision.owner === "canvas") {
-      this.beginOwnerSequence(this.wheelClientPoint(tab.id, owner, input), true);
+      this.beginOwnerSequence(point, true);
     }
     return decision;
   }
@@ -287,12 +292,16 @@ export class BrowserCanvasGestureController {
       this.nativeSink = proposedSink && sinkTab?.canvasSinkViewport.preserve(proposedSink.viewport)
         ? { ...proposedSink, source: viewport }
         : null;
-      this.refreshFrame();
-      // Keep the native page on screen until the first capture settles. Otherwise
-      // activating the preview cancels that capture and briefly shows an empty card.
-      if (this.relay) this.relay.awaitingFrame = Boolean(this.capturePromise);
+      this.captureOnFreeze = this.host.hudOwnsPoint(point);
+      if (!this.captureOnFreeze) {
+        this.refreshFrame();
+        // Keep the native page on screen until the first capture settles. Otherwise
+        // activating the preview cancels that capture and briefly shows an empty card.
+        if (this.relay) this.relay.awaitingFrame = Boolean(this.capturePromise);
+      }
     }
-    this.host.requestSurfaceSync();
+    // Viewport reports already recheck collision as the card moves under a stationary pointer.
+    if (transition.started || transition.pointerChanged) this.host.requestSurfaceSync();
   }
 
   endSequence(sync = true): void {
@@ -304,6 +313,8 @@ export class BrowserCanvasGestureController {
     const frozenTabId = this.freezeTabId;
     const wasFrozen = this.freezeActive;
     const nativeSinkTabId = this.nativeSink?.tabId ?? null;
+    this.hudCollisionAnchor = null;
+    this.captureOnFreeze = false;
     this.ownerSequence.end();
     this.pageSequence.reset();
     const previousSource = this.relay?.source ?? this.nativeSink?.source;
@@ -488,11 +499,12 @@ export class BrowserCanvasGestureController {
     visibleRectangle: BrowserCanvasRectangle | null,
     ownerSize: Size
   ): BrowserCanvasSurfaceDecision {
-    if (!this.ownerSequence.shouldFreeze(visibleRectangle)) return { kind: "normal" };
+    this.hudCollisionAnchor = null;
+    if (!this.ownerSequence.shouldFreeze(visibleRectangle, this.hudBlocksCollision)) return { kind: "normal" };
     if (this.relay?.awaitingFrame) return { kind: "normal" };
     this.activateFreezeFrame(tabId);
     const layout = this.nativeSink?.tabId === tabId
-      ? browserCanvasNativeWheelSinkLayout(this.nativeSink, ownerSize)
+      ? browserCanvasNativeWheelSinkLayout(this.nativeSink, ownerSize, this.host.getViewport().clipBounds)
       : null;
     return layout ? { kind: "sink", layout } : { kind: "frozen" };
   }
@@ -613,6 +625,19 @@ export class BrowserCanvasGestureController {
     }, BROWSER_CANVAS_WHEEL_IDLE_MS);
   }
 
+  hudLayoutChanged(): void {
+    const anchor = this.hudCollisionAnchor;
+    if (!anchor || this.ownerSequence.expired(this.now()) || this.host.hudOwnsPoint(anchor)) return;
+    this.hudCollisionAnchor = null;
+    this.host.requestSurfaceSync();
+  }
+
+  private readonly hudBlocksCollision = (point: Point): boolean => {
+    if (this.nativeSink || !this.host.hudOwnsPoint(point)) return false;
+    this.hudCollisionAnchor = point;
+    return true;
+  };
+
   private endIdleSequence(): void {
     if (this.host.shouldDeferIdleEnd()) {
       this.scheduleEnd();
@@ -623,7 +648,13 @@ export class BrowserCanvasGestureController {
 
   private activateFreezeFrame(tabId: string): void {
     if (this.freezeActive && this.freezeTabId === tabId) return;
-    this.frameStore.cancelCapture();
+    // A gesture that started on the HUD skipped its initial capture. Refresh before hiding the page.
+    if (this.captureOnFreeze) {
+      this.captureOnFreeze = false;
+      this.refreshFrame();
+    } else {
+      this.frameStore.cancelCapture();
+    }
     this.freezeActive = true;
     this.freezeTabId = tabId;
     this.sendFreezeFrame(tabId);

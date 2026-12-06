@@ -1,5 +1,5 @@
 import type { SettingsDestination } from "./features/settings/settingsNavigation";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   GitRiskReport,
   AgentProviderId,
@@ -59,6 +59,7 @@ import {
   type TerminalBorderSkinStyleController
 } from "./lib/skinStyles";
 import { TitleBar } from "./components/TitleBar";
+import { openHudDialog } from "./features/workspace/browserHudFocus";
 import { UiIcon } from "./components/UiIcon";
 import { Toast } from "./components/Toast";
 import { pluginServiceNoticeKind, pluginServiceNoticeSection, pluginServiceNoticeText } from "../../shared/pluginServiceNotice.ts";
@@ -76,6 +77,10 @@ import { matchQuickOpen } from "./features/files/fileTree";
 import { GitRiskNotice } from "./features/terminal/GitRiskNotice";
 import { UsageHistoryPanel } from "./features/usage/UsageHistoryPanel";
 import { WorkspaceCanvas } from "./features/workspace/WorkspaceCanvas";
+import { canvasTitlebarHeight } from "../../shared/browserCanvasHud";
+import type { BrowserHudCoverage, WorkspaceBrowserHud } from "./features/workspace/BrowserCanvasHud";
+import { CanvasHudPanel } from "./features/workspace/CanvasHudPanel";
+import { bindHudInputWindows } from "./features/workspace/browserHudInputWindows";
 import { createCameraStore } from "./features/workspace/cameraStore";
 import { isPixelSkinThemeId } from "./features/skins/skinCatalog";
 import { isPixelSkinPackId } from "./features/skins/SkinAssets";
@@ -116,6 +121,7 @@ import { remarkNeedsWork } from "./features/materials/materialRemarksModel";
 
 import { duoWorkspace, duoTerminalTransport, duoSession, useDuoWorkspace } from "./features/duo/duoWorkspaceRuntime";
 
+const BrowserCanvasHud = lazy(() => import("./features/workspace/BrowserCanvasHud"));
 const DuoCanvasSurface = lazy(() => import("./features/duo/DuoCanvasSurface"));
 const CanvasDuo = lazy(() => import("./features/duo/CanvasDuo"));
 
@@ -482,6 +488,8 @@ export function App(): React.JSX.Element {
   const [launchProvider, setLaunchProvider] = useState<ProviderId | null>(null);
   const [launchPosition, setLaunchPosition] = useState<Point | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsPresent, setSettingsPresent] = useState(false);
+  const [clockEditorPresent, setClockEditorPresent] = useState(false);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsDestination | null>(null);
   useEffect(() => {
@@ -490,8 +498,14 @@ export function App(): React.JSX.Element {
   const [openUpdatesRequest, setOpenUpdatesRequest] = useState(0);
   const [shortcutReferenceOpen, setShortcutReferenceOpen] = useState(false);
   const [usageHistoryOpen, setUsageHistoryOpen] = useState(false);
+  const settingsModal = settingsOpen || settingsPresent;
+  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen || closeConfirmOpen;
   /** App root outside the canvas transform; overlays portal here to inherit the theme tokens. */
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
+  const [workspaceHud, setWorkspaceHud] = useState<WorkspaceBrowserHud | null>(null);
+  const [hudCoverage, setHudCoverage] = useState<BrowserHudCoverage | null>(null);
+  const hudSnapshotRects = hudCoverage && workspaceHud && hudCoverage.root === workspaceHud.root
+    && hudCoverage.enabled === workspaceHud.enabled ? hudCoverage.rects : null;
   const [titlebarActions, setTitlebarActions] = useState<HTMLDivElement | null>(null);
   const [homeEditDraft, setHomeEditDraft] = useState<HomeEditDraft | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
@@ -2247,8 +2261,9 @@ export function App(): React.JSX.Element {
       setRenamingSessionId(activeSessionId);
     };
     const handleShortcut = (event: KeyboardEvent): void => {
-      if (shortcutReferenceOpen) return;
+      if (shortcutReferenceOpen || closeConfirmOpen) return;
       if (handleMacNativeSelectAll(event, window.canvasTTY.window.isMacOS)) return;
+      if (clockEditorPresent) return;
       if (handoffRemarkIds !== null) return;
       if (usageHistoryOpen) return;
       if (duoOpen) return;
@@ -2265,6 +2280,7 @@ export function App(): React.JSX.Element {
         if (!event.repeat) toggleDesign();
         return;
       }
+      if (settingsModal) return;
       const fullscreenBinding = settings.shortcuts.toggleFullscreen;
       if ((fullscreenBinding === "F11" || (window.canvasTTY.window.isMacOS && fullscreenBinding === "Meta+F"
         && event.target instanceof Element && event.target.closest(".xterm, .ghostty-terminal")))
@@ -2305,7 +2321,7 @@ export function App(): React.JSX.Element {
     };
 
     const handlePointerShortcut = (event: PointerEvent): void => {
-      if (shortcutReferenceOpen || usageHistoryOpen || handoffRemarkIds !== null) return;
+      if (topLayerDialogOpen || settingsModal || usageHistoryOpen || handoffRemarkIds !== null) return;
       if (duoOpen) return;
       if (isShortcutCaptureTarget(event.target) || isRenameInputTarget(event.target)) return;
       const action = matchesPointerShortcut(event, settings.shortcuts.home)
@@ -2325,17 +2341,23 @@ export function App(): React.JSX.Element {
       if(duoWorkspace.get().reply?.state.role==='guest'&&duoWorkspace.get().reply?.state.fullCanvas&&event.target instanceof Element&&event.target.closest('.duo-surface'))return;
       handleShortcut(event);
     };
-    window.addEventListener("keydown", routedShortcut, true);
-    window.addEventListener("pointerdown", handlePointerShortcut, true);
+    const stopShortcutInputs = bindHudInputWindows((target) => {
+      target.addEventListener("keydown", routedShortcut, true);
+      target.addEventListener("pointerdown", handlePointerShortcut, true);
+      return () => {
+        if (target.closed) return;
+        target.removeEventListener("keydown", routedShortcut, true);
+        target.removeEventListener("pointerdown", handlePointerShortcut, true);
+      };
+    });
     const stopTerminalFocus = window.canvasTTY.window.isMacOS
       ? trackTerminalEditFocus(document, (focused) => window.canvasTTY.canvasNavigation.setTerminalEditFocus(focused))
       : () => undefined;
     return () => {
-      window.removeEventListener("keydown", routedShortcut, true);
-      window.removeEventListener("pointerdown", handlePointerShortcut, true);
+      stopShortcutInputs();
       stopTerminalFocus();
     };
-  }, [duoOpen, activeSessionId, fullscreenSessionId, goHome, handoffRemarkIds, homeEditDraft, launchProvider, pendingTerminalUrl, settings.locale, settings.shortcuts, settingsOpen, shortcutReferenceOpen, showToast, usageHistoryOpen, toggleSessionFullscreen, toggleBackgrounds, toggleDesign]);
+  }, [closeConfirmOpen, duoOpen, activeSessionId, clockEditorPresent, fullscreenSessionId, goHome, handoffRemarkIds, homeEditDraft, launchProvider, pendingTerminalUrl, settings.locale, settings.shortcuts, settingsOpen, settingsModal, shortcutReferenceOpen, topLayerDialogOpen, showToast, usageHistoryOpen, toggleSessionFullscreen, toggleBackgrounds, toggleDesign]);
 
   const displaySettings = useMemo(
     () => resolveDisplaySettings(settings, backgroundsSuspended, designDisabled),
@@ -2366,18 +2388,31 @@ export function App(): React.JSX.Element {
     ].filter(Boolean).join(" "),
     [appearance.canvasColor, appearance.homeAccentPreset, settings.palette, windowState.fullscreen, windowState.isMacOS]
   );
-  useEffect(() => {
-    if (!closeConfirmOpen) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setCloseConfirmOpen(false);
+  const closeDialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = closeDialog.current;
+    if (!closeConfirmOpen || !dialog) return;
+    dialog.showModal();
+    // Leave Tab and Escape to the native dialog even when another panel is open underneath.
+    const keepDialogKeys = (event: KeyboardEvent): void => {
+      if (event.key === "Escape" || event.key === "Tab") event.stopPropagation();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", keepDialogKeys, true);
+    return () => {
+      window.removeEventListener("keydown", keepDialogKeys, true);
+      dialog.close();
+    };
   }, [closeConfirmOpen]);
 
-  const requestWindowClose = useCallback((): void => {
+  const dismissCloseDialog = (): void => {
+    // Chromium restores the titlebar slot only while the dialog is still mounted.
+    closeDialog.current?.close();
+    setCloseConfirmOpen(false);
+  };
+
+  const requestWindowClose = useCallback((trigger: HTMLButtonElement): void => {
     if (settingsRef.current.confirmCloseWindow !== false) {
-      setCloseConfirmOpen(true);
+      if (!closeDialog.current) void openHudDialog(trigger, () => setCloseConfirmOpen(true));
       return;
     }
     window.canvasTTY.window.close();
@@ -2396,11 +2431,12 @@ export function App(): React.JSX.Element {
       return ({
         ...(appearance.homeAccentPreset === "custom" ? customHomeAccentStyle(appearance.homeAccentColors) : {}),
         "--ui-scale": settings.uiScale,
+        "--titlebar-height": `${canvasTitlebarHeight(windowState.isMacOS, windowState.fullscreen)}px`,
         "--terminal-padding-y": padding.y,
         "--terminal-padding-x": padding.x
       }) as React.CSSProperties;
     },
-    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.terminalPadding, settings.terminalPaddingPx, settings.uiScale]
+    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.terminalPadding, settings.terminalPaddingPx, settings.uiScale, windowState.isMacOS, windowState.fullscreen]
   );
 
   useEffect(() => {
@@ -2448,8 +2484,18 @@ export function App(): React.JSX.Element {
     && pendingTerminalUrl === null
     && handoffRemarkIds === null;
 
+  const fullscreenHud = windowState.isMacOS && windowState.fullscreen;
+  const otherWindowDialogOpen = topLayerDialogOpen || usageHistoryOpen || duoOpen
+    || launchProvider !== null || pendingTerminalUrl !== null || handoffRemarkIds !== null;
+  const windowDialogOpen = settingsModal || otherWindowDialogOpen;
+  const updateNotice = updateNoticeForStatus(updateStatus, dismissedUpdateNotice);
+
   return (
     <div ref={setOverlayHost} className={`${rootClasses}${duoFullCanvas?" app--duo-full":""}`} style={rootStyle} data-app-skin={displaySettings.appSkin} data-appearance-font={displaySettings.appearanceFont} data-system-window-position={settings.systemWindowPosition ?? "center"}>
+      <Suspense fallback={null}>
+        <BrowserCanvasHud root={overlayHost} workspace={workspaceHud} topLayerDialogOpen={topLayerDialogOpen}
+          onCoverageChange={setHudCoverage} />
+      </Suspense>
       <TerminalBorderSkinStyleHost skinId={displaySettings.terminalBorderSkin} />
       <TitleBar actionsRef={setTitlebarActions} locale={settings.locale} windowState={windowState} onWindowStateChange={setWindowState} onRequestClose={requestWindowClose} />
       <UsageHistoryPanel
@@ -2457,9 +2503,13 @@ export function App(): React.JSX.Element {
         open={usageHistoryOpen}
         container={overlayHost}
         titlebarSlot={titlebarActions}
+        fullscreenHud={fullscreenHud}
+        windowDialogOpen={windowDialogOpen}
         onOpenChange={changeUsageHistoryOpen}
       />
       {ready && <Suspense fallback={null}><CanvasDuo titlebarSlot={titlebarActions} locale={settings.locale}
+        fullscreenHud={fullscreenHud}
+        windowDialogOpen={windowDialogOpen}
         defaultSharedFolder={settings.lastDirectory}
         cursorDesign={settings.duoCursorDesign} onCursorDesignChange={design => void saveSettings({ duoCursorDesign: design })}
         cursorNickname={settings.duoCursorNickname} onCursorNicknameChange={nickname => void saveSettings({ duoCursorNickname: nickname })}
@@ -2470,6 +2520,9 @@ export function App(): React.JSX.Element {
         {ready && !(duoFullCanvas && duoGuest && !duoDocument) && <WorkspaceCanvas
           key={duoActive ? `duo-${duoView.reply?.state.workspaceId}` : "local-workspace"}
           sharedWorkspace={duoActive}
+          onBrowserHudChange={setWorkspaceHud}
+          onHomeTimeEditorPresenceChange={setClockEditorPresent}
+          hudSnapshotRects={hudSnapshotRects}
           sharedDocument={duoDocument}
           duoSharedFolders={duoSharedFolders}
           duoCursorEnabled={duoCursorEnabled}
@@ -2483,7 +2536,7 @@ export function App(): React.JSX.Element {
           limitsLoadState={limitsLoadState}
           plugins={plugins}
           browser={browser}
-          browserViewVisible={!(duoFullCanvas && duoGuest && !duoDocument) && !duoRestricted && !settingsOpen && !closeConfirmOpen && !usageHistoryOpen && !duoOpen && !shortcutReferenceOpen && launchProvider === null && pendingTerminalUrl === null && handoffRemarkIds === null}
+          browserViewVisible={!duoRestricted && !windowDialogOpen}
           homeEditing={homeEditDraft !== null}
           camera={cameraStore}
           onCameraChange={changeCamera}
@@ -2614,6 +2667,8 @@ export function App(): React.JSX.Element {
           openTarget={settingsTarget}
           sessions={sessions}
           open={settingsOpen}
+          foreground={!otherWindowDialogOpen}
+          onPresenceChange={setSettingsPresent}
           openUpdatesRequest={openUpdatesRequest}
           settings={settings}
           backgroundsSuspended={backgroundsSuspended}
@@ -2666,47 +2721,56 @@ export function App(): React.JSX.Element {
         />}
       </Suspense>
       {closedGitRisks.length > 0 && (
-        <div className="git-risk-panel">
-          {closedGitRisks.map((report) => (
-            <GitRiskNotice key={report.id} report={report} locale={settings.locale} closedTitle={report.title ?? report.cwd}
-              onResolved={() => setClosedGitRisks((current) => current.filter((entry) => entry.id !== report.id))} />
-          ))}
-        </div>
+        <CanvasHudPanel id="git-risk" hidden={windowDialogOpen}>
+          <div className="git-risk-panel">
+            {closedGitRisks.map((report) => (
+              <GitRiskNotice key={report.id} report={report} locale={settings.locale} closedTitle={report.title ?? report.cwd}
+                onResolved={() => setClosedGitRisks((current) => current.filter((entry) => entry.id !== report.id))} />
+            ))}
+          </div>
+        </CanvasHudPanel>
       )}
-      <UpdateNotice
-        status={settingsOpen ? null : updateNoticeForStatus(updateStatus, dismissedUpdateNotice)}
-        locale={settings.locale}
-        pending={updateNoticePending}
-        onOpen={() => {
-          if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
-          openUpdates();
-        }}
-        onAction={runUpdateNoticeAction}
-        onDismiss={() => {
-          if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
-        }}
-      />
+      {updateNotice && <CanvasHudPanel id="update-notice" hidden={windowDialogOpen}>
+        <UpdateNotice
+          status={updateNotice}
+          locale={settings.locale}
+          pending={updateNoticePending}
+          onOpen={() => {
+            if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
+            openUpdates();
+          }}
+          onAction={runUpdateNoticeAction}
+          onDismiss={() => {
+            if (updateStatus.type === "available" || updateStatus.type === "ready") setDismissedUpdateNotice(updateNoticeKey(updateStatus));
+          }}
+        />
+      </CanvasHudPanel>}
       {materials.snapshot.loadError && (
-        <div className="materials-load-error" role="alert">{t(settings.locale, "materialsLoadFailed")}</div>
+        <CanvasHudPanel id="materials-error" hidden={topLayerDialogOpen} tabStop={false}>
+          <div className="materials-load-error" role="alert">{t(settings.locale, "materialsLoadFailed")}</div>
+        </CanvasHudPanel>
       )}
       {closeConfirmOpen && (
-        <div
-          className="dialog-backdrop terminal-link-dialog__backdrop"
-          role="presentation"
+        <dialog
+          ref={closeDialog}
+          className="dialog-backdrop close-confirm-backdrop"
+          aria-label={t(settings.locale, "confirmCloseDialogTitle")}
+          onCancel={(event) => {
+            event.preventDefault();
+            dismissCloseDialog();
+          }}
           onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setCloseConfirmOpen(false);
+            if (event.target === event.currentTarget) {
+              event.preventDefault();
+              dismissCloseDialog();
+            }
           }}
         >
-          <section
-            className="terminal-link-dialog close-confirm-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={t(settings.locale, "confirmCloseDialogTitle")}
-          >
+          <section className="terminal-link-dialog close-confirm-dialog">
             <button
               className="terminal-link-dialog__close"
               type="button"
-              onClick={() => setCloseConfirmOpen(false)}
+              onClick={dismissCloseDialog}
               aria-label={t(settings.locale, "close")}
             >
               <UiIcon name="close" size={18} />
@@ -2719,7 +2783,7 @@ export function App(): React.JSX.Element {
               <p>{t(settings.locale, "confirmCloseDialogDescription")}</p>
             </div>
             <div className="terminal-link-dialog__actions">
-              <button type="button" onClick={() => setCloseConfirmOpen(false)}>
+              <button type="button" onClick={dismissCloseDialog}>
                 {t(settings.locale, "cancel")}
               </button>
               <button
@@ -2734,9 +2798,12 @@ export function App(): React.JSX.Element {
               </button>
             </div>
           </section>
-        </div>
+        </dialog>
       )}
-      <Toast message={toast} action={toastAction} />
+      <div className="toast-announcement" role="status">{toast}{toast && toastAction ? ` ${toastAction.label}` : ""}</div>
+      <CanvasHudPanel id="toast" hidden={!toast || topLayerDialogOpen} tabStop={Boolean(toastAction)}>
+        <Toast message={toast} action={toastAction} />
+      </CanvasHudPanel>
     </div>
   );
 }

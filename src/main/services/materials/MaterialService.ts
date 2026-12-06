@@ -384,6 +384,7 @@ export class MaterialService {
   }
 
   saveText(id: string, edit: unknown): Promise<MaterialSaveResult> {
+    const savedFrom = { draft: this.drafts.get(id) };
     return this.serial(async () => {
       const material = this.materials.get(id);
       if (!material || material.kind !== "text" || material.path === null) return failure("unavailable");
@@ -401,7 +402,7 @@ export class MaterialService {
       if (next.hash === current.content.hash) {
         let existed: boolean;
         try {
-          existed = await this.dropDraftStrict(id);
+          existed = await this.dropDraftStrict(id, savedFrom);
         } catch {
           return failure("write-failed");
         }
@@ -436,7 +437,7 @@ export class MaterialService {
         return failure(saveFailure(error));
       }
       try {
-        await this.dropDraftStrict(id);
+        await this.dropDraftStrict(id, savedFrom);
       } catch {
         return failure("write-failed");
       }
@@ -1131,8 +1132,9 @@ export class MaterialService {
     return existed;
   }
 
-  private async dropDraftStrict(id: string): Promise<boolean> {
+  private async dropDraftStrict(id: string, savedFrom?: { draft: MaterialDraft | undefined }): Promise<boolean> {
     if (!this.canUseDraft(id)) throw new Error("CanvasTTY could not read the saved text draft.");
+    if (savedFrom && this.drafts.get(id) !== savedFrom.draft) return false;
     const existed = this.drafts.delete(id);
     if (!isId(id) || !this.writable) return existed;
     const file = join(this.draftsPath, `${id}.json`);

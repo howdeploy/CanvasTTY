@@ -210,6 +210,20 @@ test("a file that turns read-only after the card read it updates the card when t
   }
 });
 
+test("a draft written while a save runs is kept for recovery", async () => {
+  await withText(async ({ service, add, userData }) => {
+    const notes = await add("notes.txt", "original\n");
+    const base = (await service.readText(notes.id, null)).content;
+    assert.deepEqual(await service.writeDraft(notes.id, { baseHash: base.hash, text: "older draft\n" }), { ok: true });
+    const saving = service.saveText(notes.id, { baseHash: base.hash, text: "saved\n" });
+    assert.deepEqual(await service.writeDraft(notes.id, { baseHash: base.hash, text: "typed during the save\n" }), { ok: true });
+    assert.equal((await saving).ok, true);
+    await service.flush();
+    assert.equal(service.readDraft(notes.id)?.text, "typed during the save\n");
+    assert.match(await readFile(join(userData, "materials", "drafts", `${notes.id}.json`), "utf8"), /typed during the save/);
+  });
+});
+
 test("a save based on an older text is refused with what is on disk now", async () => {
   await withText(async ({ service, work, add }) => {
     const notes = await add("notes.txt", "draft base\n");

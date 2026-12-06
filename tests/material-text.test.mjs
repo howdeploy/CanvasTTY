@@ -394,6 +394,24 @@ test("unreadable drafts survive restart", { skip: process.platform === "win32" |
   });
 });
 
+test("with saving after exit off, readable drafts are removed even when another draft is damaged", async () => {
+  await withText(async ({ service, add, create, userData, setPersist }) => {
+    const one = await add("one.txt", "one\n");
+    const two = await add("two.txt", "two\n");
+    for (const material of [one, two]) {
+      const base = (await service.readText(material.id, null)).content;
+      assert.deepEqual(await service.writeDraft(material.id, { baseHash: base.hash, text: "unsaved\n" }), { ok: true });
+    }
+    await service.dispose();
+    const drafts = join(userData, "materials", "drafts");
+    await writeFile(join(drafts, `${one.id}.json`), "{ damaged");
+    const restarted = await create();
+    setPersist(false);
+    await restarted.dispose();
+    assert.deepEqual(await readdir(drafts), [`${one.id}.json`]);
+  });
+});
+
 test("unreadable draft folders block replacement", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
   await withText(async ({ service, add, create, userData }) => {
     const notes = await add("notes.txt", "original\n");
@@ -551,7 +569,7 @@ test("the persistence-off cleanup is serialized behind draft writes", async () =
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../src/main/services/materials/MaterialService.ts", import.meta.url), "utf8");
   const cleanup = source.slice(source.indexOf("const cleanup = this.draftQueue"));
-  assert.match(cleanup, /^const cleanup = this\.draftQueue\.catch\(\(\) => undefined\)\.then\(\(\) => rm\(this\.draftsPath/);
+  assert.match(cleanup, /^const cleanup = this\.draftQueue\.catch\(\(\) => undefined\)\.then\(\(\) => [^;]*this\.draftsPath/);
   assert.match(cleanup, /this\.draftQueue = cleanup\.catch\(\(\) => undefined\);\s*await cleanup;/);
 });
 

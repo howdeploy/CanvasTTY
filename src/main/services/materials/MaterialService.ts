@@ -1037,8 +1037,11 @@ export class MaterialService {
       await mkdir(this.root, { recursive: true, mode: 0o700 });
       await writeFile(temporary, snapshot, { encoding: "utf8", mode: 0o600, flush: true });
       await rename(temporary, this.statePath);
-      if (!persist && this.draftsReadable && this.blockedDrafts.size === 0) {
-        const cleanup = this.draftQueue.catch(() => undefined).then(() => rm(this.draftsPath, { recursive: true, force: true }));
+      if (!persist && this.draftsReadable) {
+        const blocked = [...this.blockedDrafts];
+        const cleanup = this.draftQueue.catch(() => undefined).then(() => blocked.length === 0
+          ? rm(this.draftsPath, { recursive: true, force: true })
+          : removeDraftsExcept(this.draftsPath, blocked));
         this.draftQueue = cleanup.catch(() => undefined);
         await cleanup;
       }
@@ -1373,4 +1376,10 @@ function failure(reason: MaterialFailure): { ok: false; reason: MaterialFailure 
 
 function isMissing(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR"));
+}
+
+async function removeDraftsExcept(folder: string, kept: string[]): Promise<void> {
+  const keep = new Set(kept.map((id) => `${id}.json`));
+  const entries = await readdir(folder).catch(() => [] as string[]);
+  await Promise.all(entries.filter((entry) => !keep.has(entry)).map((entry) => rm(join(folder, entry), { recursive: true, force: true })));
 }

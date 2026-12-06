@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { app, BrowserWindow, WebContentsView, webContents } from "electron";
+import { app, BrowserWindow, WebContentsView, webContents, type WebContents } from "electron";
 import { IPC, type AppSettings } from "../../../shared/contracts.ts";
 import type { BrowserService } from "../BrowserService.ts";
 import { getBrowserCanvasHudPanels } from "./BrowserCanvasHud.ts";
@@ -78,8 +78,6 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
   const pageState = () => page.executeJavaScript(`({
     value: document.querySelector('#snapshot-message').value, scrollY, keys: globalThis.snapshotKeys
   })`) as Promise<{ value: string; scrollY: number; keys: number }>;
-  const originalPage = await pageState();
-  assert.ok(originalPage.scrollY > 0, "fixture starts at a nonzero scroll offset");
   const originalGeometry = surface()?.pageBounds;
   assert.ok(originalGeometry);
   const focusPage = (label: string) => until(label, () => {
@@ -92,6 +90,16 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     return page.isFocused();
   });
   await focusPage("the page owns key focus before overlap");
+  const sendProbeKey = (target: WebContents, typeCharacter = false): void => {
+    target.sendInputEvent({ type: "keyDown", keyCode: "Q" });
+    if (typeCharacter) target.sendInputEvent({ type: "char", keyCode: "Q" });
+    target.sendInputEvent({ type: "keyUp", keyCode: "Q" });
+  };
+  const beforeProbe = await pageState();
+  sendProbeKey(page);
+  await until("live page receives the probe keydown", async () => (await pageState()).keys === beforeProbe.keys + 1);
+  const originalPage = await pageState();
+  assert.ok(originalPage.scrollY > 0, "fixture starts at a nonzero scroll offset");
 
   const pageCapture = page.capturePage;
   const captureTimes: number[] = [];
@@ -146,6 +154,10 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     await until("a narrow exposed strip retains its preview", snapshotSource);
     await paintPage(COLORS[0]);
     await expectColor(COLORS[0]);
+    await updateSettings({ browserOverlapSnapshotFps: 1 });
+    const beforeSlowPolling = captureTimes.length;
+    await until("the partial preview polls at 1 FPS", () => captureTimes.length >= beforeSlowPolling + 2);
+    assert.ok(captureTimes.at(-1)! - captureTimes.at(-2)! >= 950, "observe a full polling interval before covering the page");
     await cover(1.02);
     await until("the ordinary card covers the page", () => render("document.querySelector('.browser-card__viewport').dataset.browserPagePresentation === 'covered'"))
       .catch(async (error: unknown) => {
@@ -155,9 +167,9 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
       });
     const beforeCover = captureTimes.length;
     await paintPage(BASE);
-    await delay(400);
-    assert.equal(captureTimes.length, beforeCover, "a fully covered page must stop capturing");
-    await updateSettings({ stickyNotes: [] });
+    await delay(1250);
+    assert.equal(captureTimes.length, beforeCover, "a fully covered page must stop capturing past the 1 FPS deadline");
+    await updateSettings({ browserOverlapSnapshotFps: 30, stickyNotes: [] });
     await until("removing the cover restores the native page", () => surface()?.clip.getVisible());
     assert.deepEqual(await pageState(), originalPage);
     service.focus();
@@ -256,7 +268,7 @@ export async function runBrowserSnapshotElectronSmoke(service: BrowserService, o
     owner.webContents.focus();
     await click(NOTE_EDITOR);
     await until("the ordinary note receives editor focus", () => render(`document.activeElement?.matches(${JSON.stringify(NOTE_EDITOR)})`));
-    owner.webContents.sendInputEvent({ type: "char", keyCode: "Q" });
+    sendProbeKey(owner.webContents, true);
     await until("the ordinary note receives the typed key", () => render(`document.querySelector(${JSON.stringify(NOTE_EDITOR)}).value.includes('Q')`));
     assert.equal((await pageState()).keys, originalPage.keys, "the hidden tab received the editor key");
 

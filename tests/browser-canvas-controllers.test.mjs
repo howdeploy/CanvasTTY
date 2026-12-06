@@ -785,3 +785,92 @@ test("a wheel sink forwards unrelated clicks to the canvas when the page is not 
     { type: "mouseDown", x: 240, y: 200 }
   ]);
 });
+
+test("continuous zoom publishes successive completed source frames without exceeding the FPS cap", async t => {
+  const { controller, contents, trace, region, advance, setViewport } = snapshotHarness(t);
+  controller.setSnapshotFps(30);
+  await advance(1);
+  const original = trace.at(-1)[1].dataUrl;
+  const capture = contents.capturePage;
+  const requests = [];
+  contents.capturePage = () => new Promise(resolve => requests.push(() => resolve(capture())));
+  const zoom = (width, generation) => {
+    const viewport = { ...region.viewport, width, canvasScale: width / 1600, frameViewportGeneration: generation };
+    setViewport(viewport);
+    controller.setSnapshotRegion({ ...region, viewport, visible: viewport });
+  };
+  const payload = () => trace.filter(entry => entry[0] === "freeze").at(-1)[1];
+  zoom(820, 1);
+  await advance(34);
+  assert.equal(requests.length, 1);
+  zoom(840, 2);
+  await advance(16);
+  assert.equal(requests.length, 1, "no concurrent captures");
+  requests.shift()();
+  await advance(1);
+  assert.ok(payload().dataUrl);
+  assert.equal(payload().width, 820);
+  assert.equal(payload().frameViewportGeneration, 1);
+  assert.equal(payload().pinnedSource, true);
+  zoom(860, 3);
+  await advance(16);
+  assert.equal(requests.length, 0, "still inside the 30 FPS budget");
+  await advance(2);
+  assert.equal(requests.length, 1);
+  zoom(880, 4);
+  requests.shift()();
+  await advance(1);
+  assert.equal(payload().dataUrl, original);
+  assert.equal(payload().width, 860);
+  assert.equal(payload().frameViewportGeneration, 3);
+  assert.equal(payload().pinnedSource, true);
+  await advance(34);
+  requests.shift()();
+  await advance(1);
+  assert.equal(payload().width, 880);
+  assert.equal(payload().frameViewportGeneration, 4);
+  assert.equal(payload().pinnedSource, undefined);
+});
+
+for (const sameDocument of [true, false]) {
+  test(`the fallback sink ${sameDocument ? "finishes the in-flight source frame" : "rejects an in-flight frame from another document"}`, async t => {
+    const { controller, contents, tab, trace, setViewport } = gestureHarness();
+    t.after(() => controller.endSequence(false));
+    let finish;
+    let captures = 0;
+    contents.capturePage = () => {
+      captures++;
+      return new Promise(resolve => { finish = resolve; });
+    };
+    setViewport({ frameViewportGeneration: 1 });
+    controller.ensureFrame();
+    controller.decidePageWheel(contents, wheelInput({ ctrlKey: true }));
+    assert.equal(controller.surfaceDecision("tab-1", { x: 100, y: 100, width: 800, height: 600 },
+      { width: 1200, height: 900 }).kind, "sink");
+    setViewport({ width: 600, canvasScale: .75, frameViewportGeneration: 2 });
+    controller.ensureFrame();
+    if (!sameDocument) tab.documentRevision++;
+    finish({ isEmpty: () => false, getSize: () => ({ width: 800, height: 600 }), toJPEG: () => Buffer.of(1) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(captures, 1, "the wheel receiver must never start another capture");
+    const frame = trace.filter(entry => entry[0] === "freeze").at(-1)[1];
+    assert.equal(frame.dataUrl, sameDocument ? "data:image/jpeg;base64,AQ==" : null);
+    if (sameDocument) {
+      assert.equal(frame.width, 800);
+      assert.equal(frame.frameViewportGeneration, 1);
+      assert.equal(frame.pinnedSource, true);
+    }
+  });
+}
+
+test("a discrete wheel tick follows normal dispatch without stealing trackpad momentum", t => {
+  const h = gestureHarness(true);
+  const c = h.controller;
+  t.after(() => c.endSequence(false));
+  c.decidePageWheel(h.contents, wheelInput());
+  const wheel = { x: 140, y: 160, deltaX: 0, deltaY: 12, ctrlKey: false, metaKey: false, phase: 0, momentumPhase: 0 };
+  assert.equal(c.relayNativeWheel(wheel), false);
+  assert.equal(c.relayNativeWheel({ ...wheel, momentumPhase: 4 }), true);
+  assert.equal(c.relayNativeWheel({ ...wheel, phase: 4 }), true);
+  assert.equal(h.trace.filter(entry => entry[0] === "wheel").length, 2);
+});

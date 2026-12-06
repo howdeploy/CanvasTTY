@@ -203,7 +203,7 @@ export class BrowserCanvasGestureController {
   // AppKit keeps momentum addressed to the original page after it is hidden.
   // Consume only the continuation of a sequence already assigned to the canvas.
   relayNativeWheel(event: NativeWheelEvent): boolean {
-    if (!this.relay) return false;
+    if (!this.relay || (!event.magnify && event.phase === 0 && event.momentumPhase === 0)) return false;
     // A new physical scroll must go through ownership arbitration again. Momentum
     // has its own phase and continues the existing gesture.
     if (!event.magnify && (event.phase & (1 | 16))) {
@@ -484,7 +484,7 @@ export class BrowserCanvasGestureController {
       }
       // Keep the last image visible while the next capture waits for its FPS budget.
       // Only send it once during a continuous resize.
-      this.frameStore.cancelCapture();
+      if (!this.snapshotCadence) this.frameStore.cancelCapture();
       this.resetSnapshotCadence(this.lastSnapshotStart);
       const source = priorSource ?? previous;
       this.resizeSource = sameBrowserCanvasFrameViewport(source, next) ? undefined : source;
@@ -551,7 +551,8 @@ export class BrowserCanvasGestureController {
       return;
     }
     const bounds = tab.view.getBounds();
-    const identity = frameIdentity(tab, this.relay?.source ?? viewport);
+    const source = this.relay?.source ?? viewport;
+    const identity = frameIdentity(tab, source);
     if (bounds.width !== identity.width || bounds.height !== identity.height
       || Math.abs(contents.getZoomFactor() - identity.canvasScale) > 0.001) return;
     const watch = this.snapshotWatch;
@@ -566,10 +567,16 @@ export class BrowserCanvasGestureController {
         });
         const next = this.host.getViewport();
         if (this.host.isDisposed() || !this.host.isVisible() || this.host.getActiveTab() !== tab
-          || (next.surface !== "native" && next.surface !== "snapshot") || tab.loading || (cadence && cadence !== this.snapshotCadence)) return;
-        const current = frameIdentity(tab, this.relay?.source ?? next);
-        if (!this.frameStore.isCapturing(current) || contents.isDestroyed() || image.isEmpty()) return;
-        if (cadence && this.snapshotRegion) {
+          || (next.surface !== "native" && next.surface !== "snapshot") || next.cardOcclusion === "full"
+          || tab.loading || tab.documentRevision !== identity.documentRevision
+          || contents.isDestroyed() || image.isEmpty()) return;
+        const currentSource = this.relay?.source ?? this.nativeSink?.source ?? next;
+        const sameGeometry = sameBrowserCanvasFrameViewport(source, currentSource);
+        // A periodic capture can finish between viewport reports. Publish it
+        // with its source geometry while the next capture targets the new size.
+        if (!sameGeometry && (!cadence || !this.snapshotCadence || !this.snapshotRegion)) return;
+        if (!this.frameStore.isCapturing(identity)) return;
+        if (sameGeometry && cadence && cadence === this.snapshotCadence && this.snapshotRegion) {
           const sample = sampleSnapshot(image, this.snapshotRegion);
           if (sample) cadence.observe(sample, performance.now());
         }
@@ -577,14 +584,15 @@ export class BrowserCanvasGestureController {
         // canvas zoom, and BrowserViewport converts the owner zoom to screen DIPs.
         const scale = this.snapshotRegion?.displayScale;
         const dataUrl = encodeBrowserCanvasFreezeFrame(image, scale ? {
-          width: Math.ceil(next.width * scale),
-          height: Math.ceil(next.height * scale)
+          width: Math.ceil((sameGeometry ? next.width : source.width) * scale),
+          height: Math.ceil((sameGeometry ? next.height : source.height) * scale)
         } : undefined);
-        const previous = this.frameStore.frameFor(current);
-        if (!dataUrl || !this.frameStore.commitCapture(token, current, dataUrl)) return;
+        const previous = this.frameStore.frameFor(identity);
+        if (!dataUrl || !this.frameStore.commitCapture(token, identity, dataUrl)) return;
         committed = true;
-        this.resizeSource = undefined;
-        if (previous !== dataUrl) {
+        const wasPinned = this.resizeSource !== undefined;
+        this.resizeSource = sameGeometry ? undefined : source;
+        if (previous !== dataUrl || wasPinned !== (this.resizeSource !== undefined)) {
           this.watchRetryMs = SNAPSHOT_IDLE_MS;
           this.watchAfter = performance.now() + SNAPSHOT_IDLE_MS;
           this.sendFreezeFrame(tab.id);
@@ -652,7 +660,7 @@ export class BrowserCanvasGestureController {
     if (this.captureOnFreeze) {
       this.captureOnFreeze = false;
       this.refreshFrame();
-    } else {
+    } else if (!this.nativeSink) {
       this.frameStore.cancelCapture();
     }
     this.freezeActive = true;

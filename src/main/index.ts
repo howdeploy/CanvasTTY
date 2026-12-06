@@ -106,7 +106,7 @@ import { startupPageUrl } from "./startupPage";
 import { mainWindowChromeOptions } from "./windowChrome";
 import { markMainBoot, mainBootMarks } from "./bootMarks";
 import { attachEditContextMenu } from "./editContextMenu";
-import { macApplicationMenuTemplate, startupMenuTemplate } from "./macApplicationMenu";
+import { createQuitConfirmation, macApplicationMenuTemplate, startupMenuTemplate } from "./macApplicationMenu";
 import { configureCanvasLinkStartup, installCanvasLink } from "./services/canvasLink";
 import { connectedLaunchEnvironment } from "../agent-runtime/launch-environment.mjs";
 
@@ -1110,11 +1110,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       Menu.setApplicationMenu(Menu.buildFromTemplate(
         macApplicationMenuTemplate(
           "CanvasTTY", locale, () => checkUpdatesFromMenu?.(),
-          options => {
-            const parent = BrowserWindow.getFocusedWindow();
-            return parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
-          },
-          () => app.quit()
+          requestMacQuit
         )
       ));
       installedLocale = locale;
@@ -1376,13 +1372,18 @@ function attentionStatusLabel(status: "needs_approval" | "failed", locale: Local
   return locale === "ru" ? "Сессия завершилась с ошибкой" : "Session failed";
 }
 
+const requestMacQuit = createQuitConfirmation("CanvasTTY", options => {
+  const parent = BrowserWindow.getFocusedWindow();
+  return parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options);
+}, () => app.quit());
+
 if (hasSingleInstanceLock) {
   installCanvasLink(() => mainWindow);
   void app.whenReady()
     .then(() => {
       markMainBoot("appReady");
       const menu = Menu.getApplicationMenu();
-      if (menu) Menu.setApplicationMenu(Menu.buildFromTemplate(startupMenuTemplate(menu)));
+      if (menu) Menu.setApplicationMenu(Menu.buildFromTemplate(startupMenuTemplate(menu, process.platform === "darwin" ? () => requestMacQuit("en") : undefined)));
       // Register before creating/loading any renderer: its URLLoaderFactory snapshots
       // custom handlers. Registering after service startup yields UNKNOWN_URL_SCHEME.
       protocol.handle("canvastty-preview", request => proxyDuoAsset(request,()=>filePreviewService?.protocolResponse(request)

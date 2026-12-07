@@ -758,6 +758,7 @@ interface WgGpuQueue {
 interface WgGpuDevice {
   readonly queue: WgGpuQueue;
   readonly lost: Promise<unknown>;
+  destroy?(): void;
   pushErrorScope?(filter: "validation" | "out-of-memory" | "internal"): void;
   popErrorScope?(): Promise<{ message?: string } | null>;
   createShaderModule(descriptor: { code: string }): unknown;
@@ -785,6 +786,7 @@ interface WebGpuSharedRenderer {
   readonly kind: "webgpu";
   renderToCanvas(canvas: HTMLCanvasElement, atlas: GhosttyGlyphAtlas, params: GhosttyRenderParams): void;
   releaseCanvas(canvas: HTMLCanvasElement): void;
+  dispose?(): void;
 }
 
 async function createWebGpuRenderer(onLost?: () => void): Promise<WebGpuSharedRenderer | null> {
@@ -820,9 +822,10 @@ async function createWebGpuRenderer(onLost?: () => void): Promise<WebGpuSharedRe
   }
 
   let deviceLost = false;
+  let ready = false;
   void device.lost.then(() => {
     deviceLost = true;
-    onLost?.();
+    if (ready) onLost?.();
   });
 
   const builder = new InstanceBufferBuilder();
@@ -905,8 +908,13 @@ async function createWebGpuRenderer(onLost?: () => void): Promise<WebGpuSharedRe
     const validationError = await device.popErrorScope();
     if (validationError) {
       console.warn("Ghostty WebGPU pipeline validation failed, falling back to WebGL2:", validationError.message);
+      device.destroy?.();
       return null;
     }
+  }
+  if (deviceLost) {
+    device.destroy?.();
+    return null;
   }
 
   const sampler: WgGpuSampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
@@ -978,8 +986,13 @@ async function createWebGpuRenderer(onLost?: () => void): Promise<WebGpuSharedRe
     });
   };
 
+  ready = true;
   return {
     kind: "webgpu",
+    dispose() {
+      deviceLost = true;
+      device.destroy?.();
+    },
     renderToCanvas(canvas, atlas, params) {
       if (deviceLost || canvas.width <= 0 || canvas.height <= 0) return;
       let context = contexts.get(canvas);
@@ -1289,81 +1302,157 @@ if (import.meta.hot) {
   });
 }
 
+export interface GhosttyGpuBackend {
+  readonly kind: GhosttyGpuBackendKind;
+  renderToCanvas(canvas: HTMLCanvasElement, atlas: GhosttyGlyphAtlas, params: GhosttyRenderParams): void;
+  releaseCanvas(canvas: HTMLCanvasElement): void;
+  dispose?(): void;
+}
+
+export interface GhosttyGpuHubDeps {
+  isLinux?: boolean;
+  createWebGpu?: (onLost: () => void) => Promise<GhosttyGpuBackend | null>;
+  createWebGl2?: (onRestored: () => void) => GhosttyGpuBackend;
+  scheduleRetry?: (fn: () => void, delayMs: number) => void;
+  baseRetryDelayMs?: number;
+}
+
+const GPU_RECOVERY_MAX_RETRY_DELAY_MS = 5000;
+
+export async function createGhosttyGpuHub(deps: GhosttyGpuHubDeps = {}): Promise<GhosttyGpuHub> {
+  // Chromium/Electron 43 Dawn WebGPU on Linux Wayland conflicts with Vulkan
+  // (lvp_icd.json / wayland_surface_factory) and can SIGSEGV the renderer (exitCode=139).
+  // Use the single shared offscreen WebGL2 renderer directly on Linux; keep WebGPU primary on macOS/Windows.
+  const isLinux = deps.isLinux ?? (
+    (typeof window !== "undefined" && window.canvasTTY?.window?.platform === "linux")
+    || (typeof navigator !== "undefined" && /\bLinux\b/i.test(navigator.userAgent))
+  );
+  const createWebGpu = deps.createWebGpu ?? ((onLost: () => void) => createWebGpuRenderer(onLost));
+  const createWebGl2 = deps.createWebGl2 ?? ((onRestored: () => void) => createWebGl2Renderer(onRestored));
+  const scheduleRetry = deps.scheduleRetry ?? ((fn: () => void, delayMs: number) => {
+    setTimeout(fn, delayMs);
+  });
+  const baseRetryDelayMs = deps.baseRetryDelayMs ?? 150;
+
+  const restoreListeners = new Set<() => void>();
+  let backend: GhosttyGpuBackend | null = null;
+  let initialized = false;
+  let recovering = false;
+  let pendingTryWebGpu: boolean | null = null;
+  let retryScheduled = false;
+  let retryAttempt = 0;
+
+  function notifyRestored(): void {
+    for (const listener of restoreListeners) {
+      listener();
+    }
+  }
+
+  function onGlRestored(): void {
+    requestRecover(false);
+  }
+
+  function requestRecover(tryWebGpu: boolean): void {
+    pendingTryWebGpu = pendingTryWebGpu === null ? tryWebGpu : (pendingTryWebGpu && tryWebGpu);
+    if (!initialized || recovering || retryScheduled) return;
+    void runRecoveryLoop();
+  }
+
+  async function runRecoveryLoop(): Promise<void> {
+    if (recovering) return;
+    recovering = true;
+    try {
+      while (pendingTryWebGpu !== null) {
+        const tryWebGpu = pendingTryWebGpu;
+        pendingTryWebGpu = null;
+        let next: GhosttyGpuBackend;
+        try {
+          if (tryWebGpu && !isLinux) {
+            const webgpu = await createWebGpu(() => {
+              requestRecover(false);
+            });
+            next = webgpu ?? createWebGl2(onGlRestored);
+          } else {
+            next = createWebGl2(onGlRestored);
+          }
+        } catch (err) {
+          console.warn("Ghostty GPU recovery failed, scheduling retry:", err);
+          pendingTryWebGpu = false;
+          retryAttempt += 1;
+          const delayMs = Math.min(
+            GPU_RECOVERY_MAX_RETRY_DELAY_MS,
+            baseRetryDelayMs * (2 ** Math.min(retryAttempt - 1, 5))
+          );
+          if (!retryScheduled) {
+            retryScheduled = true;
+            scheduleRetry(() => {
+              retryScheduled = false;
+              if (pendingTryWebGpu !== null) {
+                void runRecoveryLoop();
+              }
+            }, delayMs);
+          }
+          return;
+        }
+        retryAttempt = 0;
+        // If another loss arrived while creating `next`, release it and retry instead of installing a lost backend.
+        if (pendingTryWebGpu !== null) {
+          next.dispose?.();
+          continue;
+        }
+        backend = next;
+        notifyRestored();
+      }
+    } finally {
+      recovering = false;
+      if (initialized && pendingTryWebGpu !== null && !retryScheduled) {
+        void runRecoveryLoop();
+      }
+    }
+  }
+
+  const gpuRenderer = isLinux ? null : await createWebGpu(() => {
+    requestRecover(true);
+  });
+  backend = gpuRenderer ?? createWebGl2(onGlRestored);
+  initialized = true;
+  if (pendingTryWebGpu !== null) {
+    await runRecoveryLoop();
+  }
+  const atlases: GhosttyGlyphAtlas[] = [];
+
+  return {
+    get backendKind(): GhosttyGpuBackendKind {
+      return backend!.kind;
+    },
+    acquireAtlas(metrics: GhosttyCellMetrics): GhosttyGlyphAtlas {
+      const existing = atlases.find((a) => a.matches(metrics));
+      if (existing) return existing;
+      if (atlases.length >= 6) {
+        atlases.shift();
+      }
+      const created = new GhosttyGlyphAtlas(metrics);
+      atlases.push(created);
+      return created;
+    },
+    render(canvas: HTMLCanvasElement, atlas: GhosttyGlyphAtlas, params: GhosttyRenderParams): void {
+      backend!.renderToCanvas(canvas, atlas, params);
+    },
+    releaseCanvas(canvas: HTMLCanvasElement): void {
+      backend!.releaseCanvas(canvas);
+    },
+    onBackendRestored(listener: () => void): () => void {
+      restoreListeners.add(listener);
+      return () => {
+        restoreListeners.delete(listener);
+      };
+    },
+  };
+}
+
 export function getGhosttyGpuHub(): Promise<GhosttyGpuHub> {
   if (!sharedHubPromise) {
-    sharedHubPromise = (async () => {
-      // Chromium/Electron 43 Dawn WebGPU on Linux Wayland conflicts with Vulkan
-      // (lvp_icd.json / wayland_surface_factory) and can SIGSEGV the renderer (exitCode=139).
-      // Use the single shared offscreen WebGL2 renderer directly on Linux; keep WebGPU primary on macOS/Windows.
-      const isLinux = (typeof window !== "undefined" && window.canvasTTY?.window?.platform === "linux")
-        || (typeof navigator !== "undefined" && /\bLinux\b/i.test(navigator.userAgent));
-      const restoreListeners = new Set<() => void>();
-      let recovering = false;
-
-      function notifyRestored(): void {
-        for (const listener of restoreListeners) {
-          listener();
-        }
-      }
-
-      function onGlRestored(): void {
-        void recover(false);
-      }
-
-      async function recover(tryWebGpu: boolean): Promise<void> {
-        if (recovering) return;
-        recovering = true;
-        try {
-          let next: WebGpuSharedRenderer | WebGl2SharedRenderer;
-          if (tryWebGpu && !isLinux) {
-            const webgpu = await createWebGpuRenderer(() => {
-              void recover(false);
-            });
-            next = webgpu ?? createWebGl2Renderer(onGlRestored);
-          } else {
-            next = createWebGl2Renderer(onGlRestored);
-          }
-          backend = next;
-          notifyRestored();
-        } finally {
-          recovering = false;
-        }
-      }
-
-      const gpuRenderer = isLinux ? null : await createWebGpuRenderer(() => {
-        void recover(true);
-      });
-      let backend: WebGpuSharedRenderer | WebGl2SharedRenderer = gpuRenderer ?? createWebGl2Renderer(onGlRestored);
-      const atlases: GhosttyGlyphAtlas[] = [];
-
-      return {
-        get backendKind(): GhosttyGpuBackendKind {
-          return backend.kind;
-        },
-        acquireAtlas(metrics: GhosttyCellMetrics): GhosttyGlyphAtlas {
-          const existing = atlases.find((a) => a.matches(metrics));
-          if (existing) return existing;
-          if (atlases.length >= 6) {
-            atlases.shift();
-          }
-          const created = new GhosttyGlyphAtlas(metrics);
-          atlases.push(created);
-          return created;
-        },
-        render(canvas: HTMLCanvasElement, atlas: GhosttyGlyphAtlas, params: GhosttyRenderParams): void {
-          backend.renderToCanvas(canvas, atlas, params);
-        },
-        releaseCanvas(canvas: HTMLCanvasElement): void {
-          backend.releaseCanvas(canvas);
-        },
-        onBackendRestored(listener: () => void): () => void {
-          restoreListeners.add(listener);
-          return () => {
-            restoreListeners.delete(listener);
-          };
-        },
-      };
-    })().catch((error) => {
+    sharedHubPromise = createGhosttyGpuHub().catch((error) => {
       sharedHubPromise = null;
       throw error;
     });

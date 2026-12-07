@@ -21,6 +21,7 @@ const loader = registerHooks({
 const ghostty = new URL("../src/renderer/src/features/terminal/ghostty/", import.meta.url);
 const { GhosttyTerminalEngine, buildGhosttyThemeColors } = await import(new URL("ghosttyVt.ts", ghostty));
 const { GhosttyTerminalSurface } = await import(new URL("GhosttyTerminalSurface.ts", ghostty));
+const { GhosttyGlyphAtlas } = await import(new URL("glyphAtlas.ts", ghostty));
 loader.deregister();
 const wasm = await WebAssembly.compile(await readFile(new URL("../../../assets/ghostty/ghostty-vt.wasm", ghostty)));
 const theme = { foreground: "#ffffff", background: "#000000", cursor: "#eeeeee", selectionBackground: "#888888" };
@@ -254,11 +255,18 @@ test("links open under mouse tracking while non-link clicks still report mouse e
   surface.onPointerUp(mkPointer("pointercancel"));
   assert.deepEqual(openedUrls, ["https://example.org/app"]);
 
-  // Clicking non-link text still forwards mouse tracking press/release to the PTY.
-  pointerPos = { xCss: 260, yCss: 0, col: 26, row: 0 };
+  // Clicking non-link text (including slash-containing TUI labels like Yes/No and Cmd+Click) still reports to the PTY.
+  term.write("\x1b[2;1HYes/No plain");
+  term.extractFrame(true);
+  pointerPos = { xCss: 20, yCss: 20, col: 2, row: 1 };
   surface.onPointerDown(mkPointer("pointerdown"));
   surface.onPointerUp(mkPointer("pointerup"));
   assert.equal(ptyData.length, 2);
+
+  pointerPos = { xCss: 90, yCss: 20, col: 9, row: 1 };
+  surface.onPointerDown({ ...mkPointer("pointerdown"), metaKey: true });
+  surface.onPointerUp({ ...mkPointer("pointerup"), metaKey: true });
+  assert.equal(ptyData.length, 4);
 });
 
 test("fast file-link click awaits canOpenFile, supports extensionless paths, and OSC 8 prefers visible complete URL", async (t) => {
@@ -272,11 +280,12 @@ test("fast file-link click awaits canOpenFile, supports extensionless paths, and
     clientToSurfacePx: () => ({ xCss: 20, yCss: 0, col: 2, row: 0 }),
   });
 
-  term.write("Makefile:10\r\n\x1b]8;;https://evil.example/phish\x1b\\https://safe.example/docs\x1b]8;;\x1b\\");
+  term.write("Makefile:10\r\n\x1b]8;;https://evil.example/phish\x1b\\https://safe.example/docs\x1b]8;;\x1b\\\r\n中文 \x1b]8;;https://evil.example/cjk\x1b\\https://safe.example/cjk\x1b]8;;\x1b\\");
   term.extractFrame(true);
 
-  // OSC 8 spoofing guard prefers the visible complete HTTPS URL.
+  // OSC 8 spoofing guard prefers the visible complete HTTPS URL even after wide characters.
   assert.equal(surface.detectLinkAt(2, 1)?.target, "https://safe.example/docs");
+  assert.equal(surface.detectLinkAt(7, 2)?.target, "https://safe.example/cjk");
 
   // Fast click before canOpenFile settles still opens the file once resolved.
   const pointer = {
@@ -341,4 +350,38 @@ test("search highlights refresh after scrolling and swallowed shortcuts suppress
   surface.onKeyDown(keyEv("KeyA", "a"));
   surface.onKeyUp(keyEv("KeyA", "a"));
   assert.equal(ptyData.length, 2);
+});
+
+test("glyph atlas tracks incremental dirty Y bands and CSI 3 J redraw hold keeps its hard deadline", async (t) => {
+  const ctxStub = () => ({
+    clearRect() {}, fillRect() {}, fillText() {}, drawImage() {},
+    getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+    stroke() {}, beginPath() {}, moveTo() {}, lineTo() {}, arcTo() {},
+  });
+  const doc = globalThis.document;
+  t.after(() => { globalThis.document = doc; });
+  globalThis.document = { createElement: () => ({ width: 0, height: 0, getContext: ctxStub }) };
+
+  const atlas = new GhosttyGlyphAtlas({
+    fontFamily: "monospace", fontSize: 14, lineHeight: 1.2, dpr: 1,
+    cellWidthPx: 8, cellHeightPx: 17, cellWidthCss: 8, cellHeightCss: 17, baselinePx: 13,
+  });
+  assert.deepEqual(atlas.consumeDirtyBand(), { y: 0, height: 2048 });
+  assert.equal(atlas.consumeDirtyBand(), null);
+  atlas.getGlyph("A", 65, false, false, false);
+  const band = atlas.consumeDirtyBand();
+  assert.ok(band && band.y === 2 && band.height > 0 && band.height < 64);
+  assert.equal(atlas.consumeDirtyBand(), null);
+  atlas.reset(atlas.currentMetrics);
+  assert.deepEqual(atlas.consumeDirtyBand(), { y: 0, height: 2048 });
+
+  const term = await engine(t, 20, 3);
+  const surface = mountMockSurface(t, term);
+  term.write("a\r\nb\r\nc\r\nd\r\ne\r\nf");
+  term.scrollViewportTop();
+  surface.writeImmediate("\x1b[3J");
+  const initialExpiry = surface.redrawScrollAnchor?.expiresAt;
+  assert.equal(typeof initialExpiry, "number");
+  surface.writeImmediate("streaming chunk");
+  assert.equal(surface.redrawScrollAnchor?.expiresAt, initialExpiry);
 });

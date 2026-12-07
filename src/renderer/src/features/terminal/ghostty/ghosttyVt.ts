@@ -209,6 +209,7 @@ export class GhosttyTerminalEngine {
   private cachedRows: GhosttyRowRenderData[] = [];
   private activeSelectionPresent = false;
   private searchNeedle = "";
+  private searchDirty = false;
   private themeColors: GhosttyThemeColors;
   private cachedMemoryBuffer: ArrayBuffer | null = null;
   private cachedDv: DataView | null = null;
@@ -451,6 +452,7 @@ export class GhosttyTerminalEngine {
       this.u8().set(part, this.ioPtr);
       this.ex.ghostty_terminal_vt_write(this.term, this.ioPtr, part.length);
     }
+    if (this.searchNeedle) this.searchDirty = true;
   }
 
   resize(cols: number, rows: number, cellWidthPx: number, cellHeightPx: number): void {
@@ -468,6 +470,7 @@ export class GhosttyTerminalEngine {
       Math.max(1, Math.round(cellHeightPx))
     );
     this.cachedRows = [];
+    if (this.searchNeedle) this.searchDirty = true;
     this.markFullDirty();
   }
 
@@ -477,6 +480,7 @@ export class GhosttyTerminalEngine {
     this.queryTail = "";
     this.cachedRows = [];
     this.activeSelectionPresent = false;
+    if (this.searchNeedle) this.searchDirty = true;
     this.markFullDirty();
   }
 
@@ -1345,6 +1349,7 @@ export class GhosttyTerminalEngine {
     } else {
       this.ex.ghostty_search_run(this.searchHandle);
     }
+    this.searchDirty = false;
 
     if (direction === "next") {
       this.ex.ghostty_search_select_next(this.searchHandle);
@@ -1358,6 +1363,7 @@ export class GhosttyTerminalEngine {
   clearSearch(): void {
     if (this.disposed) return;
     this.searchNeedle = "";
+    this.searchDirty = false;
     this.dv().setUint32(this.scratchPtr, 0, true);
     this.dv().setUint32(this.scratchPtr + 4, 0, true);
     this.ex.ghostty_search_set(this.searchHandle, GhosttySearchOption.NEEDLE, this.scratchPtr);
@@ -1365,6 +1371,10 @@ export class GhosttyTerminalEngine {
 
   readSearchResults(): { current: number; total: number; matches: GhosttySearchViewportMatch[] } {
     if (this.disposed || !this.searchNeedle) return { current: 0, total: 0, matches: [] };
+    if (this.searchDirty) {
+      this.searchDirty = false;
+      this.ex.ghostty_search_run(this.searchHandle);
+    }
 
     this.ex.ghostty_search_get(this.searchHandle, GhosttySearchData.TOTAL_MATCHES, this.scratchPtr);
     const total = this.dv().getUint32(this.scratchPtr, true);

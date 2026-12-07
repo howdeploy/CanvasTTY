@@ -71,7 +71,7 @@ interface LinkHit {
 export class GhosttyTerminalSurface {
   private readonly opts: GhosttySurfaceOptions;
   private readonly root: HTMLDivElement;
-  private readonly canvas: HTMLCanvasElement;
+  private canvas: HTMLCanvasElement;
   private readonly textarea: HTMLTextAreaElement;
   private readonly scrollbar: HTMLDivElement;
   private readonly scrollbarThumb: HTMLDivElement;
@@ -202,10 +202,19 @@ export class GhosttyTerminalSurface {
 
       this.hub = hub;
       this.unsubBackendRestored = hub.onBackendRestored(() => {
-        if (!this.disposed) {
-          this.visualDirty = true;
-          this.scheduleRender(true);
+        if (this.disposed) return;
+        const nextRenderer = `ghostty-${hub.backendKind}`;
+        if (this.root.dataset.renderer !== nextRenderer) {
+          // A <canvas> previously bound to "webgpu" permanently returns null for getContext("2d").
+          const nextCanvas = document.createElement("canvas");
+          nextCanvas.className = "ghostty-terminal__canvas";
+          this.canvas.replaceWith(nextCanvas);
+          this.canvas = nextCanvas;
+          this.root.dataset.renderer = nextRenderer;
+          this.syncCanvasSize(this.cols, this.rows);
         }
+        this.visualDirty = true;
+        this.scheduleRender(true);
       });
       this.root.dataset.renderer = `ghostty-${hub.backendKind}`;
       this.atlas = hub.acquireAtlas(this.metrics);
@@ -908,7 +917,18 @@ export class GhosttyTerminalSurface {
       const isFile = Boolean(parseTerminalFileLink(oscUri));
       let target = oscUri;
       if (!isFile) {
-        target = terminalLinkTarget(oscUri, { start: { x: startCol + 1, y: 1 }, end: { x: endCol + 1, y: 1 } }, { getLine: (i) => i === 0 ? { isWrapped: Boolean(this.lastFrame?.rowList[row]?.wrapped), translateToString: (_t, s = 0, e = this.cols) => this.engine!.getViewportLineText(row).slice(s, e) } : undefined }, this.cols);
+        const rowInfo = this.engine.getViewportRowSlice(row, 0, 0);
+        target = terminalLinkTarget(
+          oscUri,
+          { start: { x: startCol + 1, y: 1 }, end: { x: endCol + 1, y: 1 } },
+          {
+            getLine: (i) => i === 0 && rowInfo ? {
+              isWrapped: rowInfo.isWrapped,
+              translateToString: (_t, s = 0, e = this.cols) => this.engine!.getViewportRowSlice(row, s, e)?.text ?? "",
+            } : undefined,
+          },
+          this.cols
+        );
       }
       return {
         row,
@@ -1216,7 +1236,7 @@ export class GhosttyTerminalSurface {
     const bypassMouseReporting = event.shiftKey || (this.opts.isMacOS && event.altKey && this.opts.getCopyOnSelect());
     if (this.engine.isMouseTracking() && !bypassMouseReporting) {
       const linkModifier = this.opts.isMacOS ? event.metaKey : event.ctrlKey;
-      if (event.button === 0 && (this.detectLinkAt(pos.col, pos.row, true) !== null || linkModifier)) {
+      if (event.button === 0 && this.detectLinkAt(pos.col, pos.row, linkModifier) !== null) {
         this.linkClickStart = { col: pos.col, row: pos.row };
         event.preventDefault();
         return;

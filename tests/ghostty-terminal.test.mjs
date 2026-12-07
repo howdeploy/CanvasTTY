@@ -313,6 +313,7 @@ test("macOS Option+letter encodes ESC+letter and Ctrl+_ / Ctrl+^ encode control 
   assert.equal(term.encodeKeyEvent(ev({ key: "∂", code: "KeyD", altKey: true }), "press"), "\x1bd");
   assert.equal(term.encodeKeyEvent(ev({ key: "_", code: "Minus", ctrlKey: true, shiftKey: true }), "press"), "\x1f");
   assert.equal(term.encodeKeyEvent(ev({ key: "^", code: "Digit6", ctrlKey: true, shiftKey: true }), "press"), "\x1e");
+  assert.ok(term.encodeKeyEvent(ev({ key: "§", code: "IntlBackslash", altKey: true }), "press"));
 });
 
 test("search highlights refresh after scrolling and swallowed shortcuts suppress Kitty keyup", async (t) => {

@@ -888,7 +888,13 @@ export class GhosttyTerminalEngine {
     }
 
     const strPtr = this.scratchPtr + 16; // GhosttyString { ptr: u32, len: u32 }
-    if (isPrintable && !event.ctrlKey && !event.metaKey && !(this.macosOptionAsAlt && event.altKey)) {
+    const physicalAsciiCp =
+      event.code.startsWith("Key") && event.code.length === 4
+        ? event.code.charCodeAt(3) + 32
+        : event.code.startsWith("Digit") && event.code.length === 6
+          ? event.code.charCodeAt(5)
+          : (CODE_TO_ASCII[event.code] ?? 0);
+    if (isPrintable && !event.ctrlKey && !event.metaKey && !(this.macosOptionAsAlt && event.altKey && physicalAsciiCp !== 0)) {
       const utf8 = textEncoder.encode(event.key);
       if (utf8.length <= UTF8_BUF_SIZE) {
         this.u8().set(utf8, this.utf8Ptr);
@@ -932,16 +938,7 @@ export class GhosttyTerminalEngine {
       }
       this.ex.ghostty_key_event_set_utf8(this.keyEvent, strPtr);
       this.ex.ghostty_key_event_set_consumed_mods(this.keyEvent, consumedMods);
-
-      let unshiftedCp = 0;
-      if (event.code.startsWith("Key") && event.code.length === 4) {
-        unshiftedCp = event.code.charCodeAt(3) + 32;
-      } else if (event.code.startsWith("Digit") && event.code.length === 6) {
-        unshiftedCp = event.code.charCodeAt(5);
-      } else {
-        unshiftedCp = CODE_TO_ASCII[event.code] ?? 0;
-      }
-      this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, unshiftedCp);
+      this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, physicalAsciiCp);
     }
 
     const outLenPtr = this.scratchPtr;

@@ -124,6 +124,20 @@ const SELECTION_LIST_CAP = 256;
 // Bound offscreen reads when hovering over an unbroken stream of terminal output.
 const MAX_LINK_CONTEXT = 4096;
 const linkSeparator = /[\s<>"'`)\]]/;
+const CODE_TO_ASCII: Record<string, number> = {
+  Backquote: 96,
+  Minus: 45,
+  Equal: 61,
+  BracketLeft: 91,
+  BracketRight: 93,
+  Backslash: 92,
+  Semicolon: 59,
+  Quote: 39,
+  Comma: 44,
+  Period: 46,
+  Slash: 47,
+  Space: 32,
+};
 
 function parseHexColor(hex: string, fallback: RgbColor): { rgb: RgbColor; alpha: number } {
   const clean = hex.trim().replace(/^#/, "");
@@ -920,30 +934,8 @@ export class GhosttyTerminalEngine {
         unshiftedCp = event.code.charCodeAt(3) + 32;
       } else if (event.code.startsWith("Digit") && event.code.length === 6) {
         unshiftedCp = event.code.charCodeAt(5);
-      } else if (event.code === "Backquote") {
-        unshiftedCp = 96;
-      } else if (event.code === "Minus") {
-        unshiftedCp = 45;
-      } else if (event.code === "Equal") {
-        unshiftedCp = 61;
-      } else if (event.code === "BracketLeft") {
-        unshiftedCp = 91;
-      } else if (event.code === "BracketRight") {
-        unshiftedCp = 93;
-      } else if (event.code === "Backslash") {
-        unshiftedCp = 92;
-      } else if (event.code === "Semicolon") {
-        unshiftedCp = 59;
-      } else if (event.code === "Quote") {
-        unshiftedCp = 39;
-      } else if (event.code === "Comma") {
-        unshiftedCp = 44;
-      } else if (event.code === "Period") {
-        unshiftedCp = 46;
-      } else if (event.code === "Slash") {
-        unshiftedCp = 47;
-      } else if (event.code === "Space") {
-        unshiftedCp = 32;
+      } else {
+        unshiftedCp = CODE_TO_ASCII[event.code] ?? 0;
       }
       this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, unshiftedCp);
     }
@@ -1259,6 +1251,21 @@ export class GhosttyTerminalEngine {
 
   getViewportLineText(y: number): string {
     return this.cachedRows[y]?.plainText ?? "";
+  }
+
+  getViewportRowSlice(y: number, startCol: number, endCol: number): { isWrapped: boolean; text: string } | null {
+    const row = this.cachedRows[y];
+    if (!row) return null;
+    let text = "";
+    const from = Math.max(0, startCol);
+    const to = Math.min(row.cells.length, endCol);
+    for (let c = from; c < to; c += 1) {
+      const cell = row.cells[c];
+      if (cell.wide !== GhosttyCellWide.SPACER_TAIL && cell.wide !== GhosttyCellWide.SPACER_HEAD) {
+        text += cell.text || " ";
+      }
+    }
+    return { isWrapped: row.wrapped, text };
   }
 
   /** Map the hovered row's columns to UTF-16 offsets in its wrapped text. */

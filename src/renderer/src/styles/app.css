@@ -2771,3 +2771,43 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 [data-system-window-position="left"] .toast--visible { transform: none; }
 [data-system-window-position="right"] .toast { left: auto; right: 24px; transform: translateY(18px); }
 [data-system-window-position="right"] .toast--visible { transform: none; }
+
+/* Named native account homes use the existing settings and launch surfaces. */
+.account-profiles { min-width: 0; display: grid; gap: .75em; }
+.account-profiles__help, .account-profiles__empty { margin: 0; color: var(--text-muted-on-dark); font-size: .82em; line-height: 1.5; }
+.account-profiles__card { min-width: 0; padding: .8em; display: grid; gap: .55em; border-radius: .75em; background: var(--surface-soft); }
+.account-profiles__identity { min-width: 0; display: flex; align-items: center; gap: .65em; }
+.account-profiles__identity > div { min-width: 0; display: grid; gap: .2em; }
+.account-profiles__identity strong { overflow-wrap: anywhere; }
+.account-profiles__identity small, .account-profiles__summary { color: var(--text-muted-on-dark); font-size: .78em; }
+.account-profiles__path { min-width: 0; overflow-wrap: anywhere; color: var(--text-muted-on-dark); font-size: .78em; }
+.account-profiles__summary, .account-profiles__actions { display: flex; flex-wrap: wrap; align-items: center; gap: .7em; }
+.account-profiles__editor { min-width: 0; padding: .8em; border: 1px solid color-mix(in srgb, var(--text) 20%, transparent); border-radius: .75em; }
+.account-profiles__editor fieldset { min-width: 0; padding: 0; margin: 0; border: 0; display: grid; gap: .6em; }
+.account-profiles__editor legend { padding: 0 0 .7em; font-weight: 700; }
+.account-profiles__editor label { font-size: .82em; }
+.account-profiles__editor small { color: var(--text-muted-on-dark); font-size: .76em; line-height: 1.5; }
+.account-profiles__editor :is(.setting-input, .setting-select) { width: 100%; min-width: 0; }
+.account-profiles__path-field { display: flex; align-items: center; gap: .5em; }
+.account-profiles__path-field .setting-input { flex: 1; }
+.account-profiles__check { display: flex; align-items: center; gap: .6em; min-height: 2em; }
+.account-profiles__check input { accent-color: var(--primary); }
+.account-profiles__error { margin: 0; color: var(--danger, #f28383); font-size: .82em; }
+.launch-account-profile { margin: .75em 0; min-width: 0; display: grid; gap: .4em; }
+.launch-account-profile > span, .launch-account-profile > small { font-size: .8em; color: var(--text-muted-on-dark); }
+.launch-account-profile select { width: 100%; min-width: 0; }
+.terminal-card__account-profile { max-width: 12em; min-width: 0; padding: .2em .5em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; border-radius: .4em; background: var(--surface-soft); color: var(--text-muted-on-dark); font-size: .72em; }
+.limit-row__account-label { display: block; min-width: 0; max-width: 100%; overflow: hidden; color: var(--text-muted-on-dark); font: 600 11px/1.3 var(--font-sans); text-overflow: ellipsis; white-space: nowrap; }
+.limit-row--account .limit-row__metric { grid-template-rows: auto minmax(0, 1fr) 6px; gap: 5px; }
+.limit-row--account .limit-row__empty .limit-row__account-label { margin-bottom: .3em; }
+.limits-list--accounts { grid-template-rows: repeat(var(--limit-rows, 1), minmax(58px, 1fr)); overflow-y: auto; overscroll-behavior: contain; }
+@container limit-row (max-height: 48px) {
+  .limit-row--account .limit-row__metric { grid-template-rows: auto minmax(0, 1fr) 4px; gap: 2px; }
+  .limit-row--account .limit-row__summary strong { font-size: 18px; }
+  .limit-row__account-label { font-size: 10px; }
+}
+
+.account-profiles__secondary { min-height: 2.55em; padding: .48em .75em; border: 1px solid color-mix(in srgb, var(--text) 16%, transparent); border-radius: .65em; color: var(--text); background: var(--surface); font: inherit; font-size: .85em; font-weight: 600; cursor: pointer; transition: background-color .15s ease, border-color .15s ease; }
+.account-profiles__secondary:hover:not(:disabled) { background: color-mix(in srgb, var(--surface) 85%, var(--text)); border-color: color-mix(in srgb, var(--text) 30%, transparent); }
+.account-profiles button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.account-profiles button:disabled { opacity: .55; cursor: default; }

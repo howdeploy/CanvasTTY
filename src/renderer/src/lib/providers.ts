@@ -1,5 +1,5 @@
 import { AGENT_PROVIDERS, LIMIT_PROVIDERS, PROVIDER_LABELS } from "../../../shared/contracts.ts";
-import type { AgentProviderId, AppSettings, LimitProviderId, ProviderId } from "../../../shared/contracts";
+import type { AgentAccountProfile, AgentProviderId, AppSettings, LimitProviderId, ProviderId } from "../../../shared/contracts";
 import type { TranslationKey } from "./i18n";
 
 export interface ProviderDefinition {
@@ -69,4 +69,14 @@ export function setHomeLimitProviderEnabled(
 
 export function homeLauncherColumnCount(providers: readonly AgentProviderId[]): number {
   return providers.length + 3;
+}
+
+/** A configured custom executable supplies only the account routes explicitly enabled by the person. */
+export function hasConfiguredAccountCli(
+  profiles: readonly AgentAccountProfile[] | undefined,
+  provider: AgentProviderId,
+  route: "launcher" | "limits"
+): boolean {
+  return (profiles ?? []).some(profile => profile.provider === provider && Boolean(profile.binaryPath)
+    && (route === "launcher" ? profile.launcherEnabled : profile.limitsEnabled));
 }

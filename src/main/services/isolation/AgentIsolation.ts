@@ -22,6 +22,8 @@ const BUBBLEWRAP_PROBE_RETRY_MS = 60_000;
 export const ISOLATION_NOTE = "CanvasTTY agent isolation: files can be written only inside the project folder, $TMPDIR and this CLI's own folders; SSH/cloud keys, other agents' credentials and CanvasTTY's tokens cannot be read; other processes, apps and daemons are out of reach. \"Operation not permitted\" outside that is this rule: do the work inside the project, or tell the person what you need.";
 
 export interface AgentIsolationOptions {
+  /** User-configured CLI account homes, including accounts of the same provider. */
+  accountHomes?: () => readonly string[];
   /** CanvasTTY's userData folder (its private data is never readable inside the layer). */
   userDataPath: string;
   /** The person's setting (Settings → Agents → Agent isolation). */
@@ -67,6 +69,8 @@ export interface IsolationDecision {
 }
 
 export interface IsolationLaunch {
+  /** Hide the same provider's default account as well as configured account homes. */
+  namedAccount?: boolean;
   sessionId: string;
   provider: ProviderId;
   cwd: string;
@@ -190,6 +194,8 @@ export class AgentIsolation {
         sessionTemp: temp,
         env: launch.env,
         hostEnvironment: this.hostEnvironment,
+        accountHomes: this.options.accountHomes?.() ?? [],
+        namedAccount: launch.namedAccount,
         userDataPath: this.options.userDataPath,
         sessionId: launch.sessionId,
         ...(launch.grantedPrivate ? { grantedPrivate: launch.grantedPrivate } : {}),

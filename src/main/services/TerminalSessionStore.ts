@@ -1,3 +1,5 @@
+import { normalizeAgentAccountProfiles } from "../../shared/agentAccountProfiles.ts";
+import type { AgentAccountProfile } from "../../shared/contracts.ts";
 import { dirname, join, posix, win32 } from "node:path";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import type {
@@ -25,6 +27,7 @@ export const MAX_PLUGIN_SLOT_BYTES = 4_096;
 const MAX_OPTION_PLUGINS = 16;
 
 export interface PersistedTerminalSession {
+  accountProfile?: AgentAccountProfile;
   id: string;
   provider: ProviderId;
   profile: LaunchProfileId;
@@ -253,6 +256,7 @@ export function persistedTerminalSession(
   return {
     id: metadata.id,
     provider: metadata.provider,
+    ...(metadata.accountProfile ? { accountProfile: structuredClone(metadata.accountProfile) } : {}),
     profile: metadata.profile,
     role: metadata.role,
     title: metadata.title,
@@ -329,9 +333,13 @@ export function normalizePersistedTerminalSessions(candidate: unknown): Persiste
     const environmentChoice = environment ? undefined : normalizeEnvironmentChoice(session.environmentChoice);
     const nestedCodex = session.provider === "terminal" && !environment && !environmentChoice ? normalizeNestedCodex(session.nestedCodex) : undefined;
     if (!environment && session.environmentChoice !== undefined && !environmentChoice) continue;
+    const accountProfile = session.accountProfile === undefined ? undefined : normalizeAgentAccountProfiles([session.accountProfile])[0];
+    // Never restore a damaged account binding onto the default account.
+    if (session.accountProfile !== undefined && (!accountProfile || accountProfile.provider !== session.provider || environment || environmentChoice)) continue;
     sessions.push({
       id: session.id,
       provider: session.provider as ProviderId,
+      ...(accountProfile ? { accountProfile } : {}),
       profile: session.profile,
       role: session.provider === "terminal" ? "agent" : role,
       title: session.title.trim().slice(0, 80),

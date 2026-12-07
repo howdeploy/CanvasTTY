@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import type {
+  AgentAccountProfile,
   LimitProviderId,
   LimitSource,
   LimitUnavailableReason,
@@ -17,6 +18,7 @@ import {
   type AvailableProviderCli,
   type ProviderCliRegistry
 } from "./providerCliRegistry.ts";
+import { accountProfileBaseEnvironment, accountProfileCli } from "./agentAccountProfiles.ts";
 import { NdjsonLineReader } from "../../agent-runtime/ndjson.mjs";
 import { codexRateLimitsNetworkUrl, codexSystemProxyEnvironment, type ResolveSystemProxy } from "./codexSystemProxy.ts";
 
@@ -44,6 +46,8 @@ interface CacheEntry<T = LimitsSnapshot> {
 }
 
 export interface LimitsServiceOptions {
+  /** Named native accounts; each has its own CLI environment and quota cache. */
+  accountProfiles?: () => readonly AgentAccountProfile[];
   codexIdleMs?: number;
   /** Optional Chromium proxy resolver for Windows' limits-only Codex subprocess. */
   resolveCodexProxy?: ResolveSystemProxy;
@@ -92,6 +96,15 @@ export class LimitsService {
   private readonly cacheTtlMs: number;
   private readonly codexHome: string;
   private readonly claudeOptions: Omit<ClaudeUsageReadOptions, "onScope">;
+  private readonly options: LimitsServiceOptions;
+  private readonly environment: Readonly<Record<string, string | undefined>>;
+  private accountProfiles: readonly AgentAccountProfile[] = [];
+  private accountProfilesFingerprint = "";
+  private accountProfilesRevision = 0;
+  private readonly accountServices = new Map<string, { fingerprint: string; service: LimitsService }>();
+  // Limit account probes to two at a time; children stop their Codex process immediately after a read.
+  private readonly accountReadLanes: Promise<unknown>[] = [Promise.resolve(), Promise.resolve()];
+  private nextAccountReadLane = 0;
   private cache: CacheEntry | null = null;
   private inFlight: Promise<LimitsSnapshot> | null = null;
   private readonly providerCache = new Map<LimitProviderId, CacheEntry<ProviderLimitsSnapshot>>();
@@ -120,23 +133,30 @@ export class LimitsService {
     const environment = options.environment ?? process.env;
     this.codexHome = environment.CODEX_HOME || join(options.homeDirectory ?? homedir(), ".codex");
     this.claudeOptions = options.claude ?? {};
-    this.codex = new CodexAppServerClient(availableCli(providerClis, "codex"), clientVersion, this.codexIdleMs, this.resolveCodexProxy);
+    this.options = options;
+    this.environment = environment;
+    this.codex = new CodexAppServerClient(availableCli(providerClis, "codex"), clientVersion, this.codexIdleMs, this.resolveCodexProxy, environment);
     this.kimi = new KimiWebUsageClient(availableCli(providerClis, "kimi"));
   }
 
   async get(): Promise<LimitsSnapshot> {
+    this.syncAccountProfiles();
+    const revision = this.accountProfilesRevision;
     const now = Date.now();
     if (this.cache && now - this.cache.cachedAt < this.cacheTtlMs) {
       return structuredClone(this.cache.value);
     }
 
     if (!this.inFlight) {
-      this.inFlight = this.refresh().finally(() => {
-        this.inFlight = null;
+      const request = this.refresh().finally(() => {
+        if (this.inFlight === request) this.inFlight = null;
       });
+      this.inFlight = request;
     }
 
-    return structuredClone(await this.inFlight);
+    const snapshot = await this.inFlight;
+    this.syncAccountProfiles();
+    return revision === this.accountProfilesRevision ? structuredClone(snapshot) : this.get();
   }
 
   /**
@@ -144,25 +164,55 @@ export class LimitsService {
    * Null before the first read finished (or after the provider CLIs changed).
    */
   peek(): LimitsSnapshot | null {
+    this.syncAccountProfiles();
     return this.cache ? structuredClone(this.cache.value) : null;
   }
 
   /**
-   * Reads only the requested providers (usage history needs Codex and Claude) without
-   * starting the others. Fresh results are shared with get(), so both callers together
-   * make at most one provider request per cache interval.
+   * Reads the requested providers' selected named accounts, or their default account
+   * when no named profiles exist. Other providers are never started.
    */
   async getProviders(providers: readonly LimitProviderId[]): Promise<LimitsSnapshot> {
+    this.syncAccountProfiles();
+    const revision = this.accountProfilesRevision;
     if (providers.length === 0) {
       return { fetchedAt: Date.now(), providers: [] };
     }
-    const full = this.cache && Date.now() - this.cache.cachedAt < this.cacheTtlMs ? this.cache.value : null;
+    if (this.options.accountProfiles) {
+      const values = await this.readConfiguredProviders(providers, Date.now());
+      this.syncAccountProfiles();
+      return revision === this.accountProfilesRevision
+        ? structuredClone({ fetchedAt: Date.now(), providers: values }) : this.getProviders(providers);
+    }
+    return this.getDefaultProviders(providers);
+  }
+
+  /** Cached quotas for the account a session would delegate with; never starts a read. */
+  peekForAccount(profile?: AgentAccountProfile): LimitsSnapshot | null {
+    this.syncAccountProfiles();
+    const providers = [...this.providerCache.values()].map(entry => structuredClone(entry.value));
+    if (profile) {
+      const entry = this.accountServices.get(profile.id);
+      const cached = entry?.fingerprint === JSON.stringify(profile) ? entry.service.providerCache.get(profile.provider as LimitProviderId) : undefined;
+      const index = providers.findIndex(value => value.provider === profile.provider);
+      if (index >= 0) providers.splice(index, 1);
+      if (cached) providers.push({ ...structuredClone(cached.value), accountProfileId: profile.id, accountProfileName: profile.name });
+    }
+    return providers.length ? { fetchedAt: Date.now(), providers } : null;
+  }
+
+  /**
+   * Legacy consumers without an account-selection contract keep their original native
+   * defaults. A named profile must never silently become their first account.
+   */
+  async getDefaultProviders(providers: readonly LimitProviderId[]): Promise<LimitsSnapshot> {
     const checkedAt = Date.now();
-    const values = await Promise.all(providers.map((provider) => {
-      const cached = full?.providers.find((candidate) => candidate.provider === provider);
-      return cached ? Promise.resolve(cached) : this.loadShared(provider, checkedAt);
-    }));
+    const values = await Promise.all(providers.map(provider => this.loadShared(provider, checkedAt)));
     return structuredClone({ fetchedAt: Date.now(), providers: values });
+  }
+
+  getDefault(): Promise<LimitsSnapshot> {
+    return this.getDefaultProviders(LIMIT_PROVIDERS);
   }
 
   dispose(): void {
@@ -170,15 +220,18 @@ export class LimitsService {
     this.disposed = true;
     this.codex.dispose();
     this.kimi.dispose();
+    this.clearAccountServices();
   }
 
   async providerClisRefreshed(): Promise<void> {
     await this.inFlight?.catch(() => undefined);
     await Promise.allSettled([...this.providerLoads.values()]);
     if (this.disposed) return;
+    this.clearAccountServices();
+    this.accountProfilesRevision += 1;
     this.codex.dispose();
     this.kimi.dispose();
-    this.codex = new CodexAppServerClient(availableCli(this.providerClis, "codex"), this.clientVersion, this.codexIdleMs, this.resolveCodexProxy);
+    this.codex = new CodexAppServerClient(availableCli(this.providerClis, "codex"), this.clientVersion, this.codexIdleMs, this.resolveCodexProxy, this.environment);
     this.kimi = new KimiWebUsageClient(availableCli(this.providerClis, "kimi"));
     this.cache = null;
     this.providerCache.clear();
@@ -193,15 +246,85 @@ export class LimitsService {
   }
 
   private async refresh(): Promise<LimitsSnapshot> {
+    const revision = this.accountProfilesRevision;
     const checkedAt = Date.now();
-    const providers = await Promise.all(LIMIT_PROVIDERS.map((provider) => this.loadShared(provider, checkedAt)));
+    const providers = await this.readConfiguredProviders(LIMIT_PROVIDERS, checkedAt);
     const value: LimitsSnapshot = {
       fetchedAt: Date.now(),
       providers
     };
 
-    this.cache = { cachedAt: Date.now(), value };
+    if (!this.disposed && revision === this.accountProfilesRevision) this.cache = { cachedAt: Date.now(), value };
     return value;
+  }
+
+  private clearAccountServices(): void {
+    for (const { service } of this.accountServices.values()) service.dispose();
+    this.accountServices.clear();
+  }
+
+  /** A settings-only operation: peek never touches credentials or starts a process. */
+  private syncAccountProfiles(): void {
+    if (!this.options.accountProfiles) return;
+    const profiles = this.options.accountProfiles();
+    const fingerprint = JSON.stringify(profiles);
+    if (fingerprint === this.accountProfilesFingerprint) return;
+    this.accountProfilesFingerprint = fingerprint;
+    this.accountProfiles = structuredClone(profiles);
+    this.accountProfilesRevision += 1;
+    this.cache = null;
+    this.inFlight = null;
+    for (const [id, entry] of this.accountServices) {
+      const profile = profiles.find(candidate => candidate.id === id && candidate.limitsEnabled);
+      if (!profile || JSON.stringify(profile) !== entry.fingerprint) {
+        entry.service.dispose();
+        this.accountServices.delete(id);
+      }
+    }
+  }
+
+  private async readConfiguredProviders(providers: readonly LimitProviderId[], checkedAt: number): Promise<ProviderLimitsSnapshot[]> {
+    const groups = await Promise.all(providers.map(async provider => {
+      const profiles = this.accountProfiles.filter(profile => profile.provider === provider);
+      if (profiles.length === 0) return [await this.loadShared(provider, checkedAt)];
+      return Promise.all(profiles.filter(profile => profile.limitsEnabled).map(profile => this.readAccountProfile(profile, provider, checkedAt)));
+    }));
+    return groups.flat();
+  }
+
+  private readAccountProfile(profile: AgentAccountProfile, provider: LimitProviderId, checkedAt: number): Promise<ProviderLimitsSnapshot> {
+    const lane = this.nextAccountReadLane++ % this.accountReadLanes.length;
+    const reading = this.accountReadLanes[lane].then(async (): Promise<ProviderLimitsSnapshot> => {
+      const identity = { accountProfileId: profile.id, accountProfileName: profile.name };
+      const source: LimitSource = provider === "codex" ? "codex-app-server" : "claude-usage-api";
+      if (this.disposed) return { ...unavailable(provider, source, "protocol-error", checkedAt), ...identity };
+      // A queued request may have been removed while another account was being read.
+      this.syncAccountProfiles();
+      if (!this.accountProfiles.some(candidate => candidate.id === profile.id && JSON.stringify(candidate) === JSON.stringify(profile))) {
+        return { ...unavailable(provider, source, "protocol-error", checkedAt), ...identity };
+      }
+      try {
+        let entry = this.accountServices.get(profile.id);
+        if (!entry) {
+          const cli = accountProfileCli(this.providerClis, profile);
+          const registry = { ...this.providerClis, get: (id: Parameters<ProviderCliRegistry["get"]>[0]) => id === profile.provider ? cli : this.providerClis.get(id) };
+          const environment = accountProfileBaseEnvironment(profile, this.environment);
+          const service = new LimitsService(registry, this.clientVersion, {
+            ...this.options, accountProfiles: undefined, environment, codexIdleMs: 0,
+            claude: { ...this.options.claude, environment,
+              ...(profile.provider === "claude" ? { configRoot: environment.CLAUDE_CONFIG_DIR } : {}) }
+          });
+          entry = { fingerprint: JSON.stringify(profile), service };
+          this.accountServices.set(profile.id, entry);
+        }
+        const snapshot = (await entry.service.getProviders([provider])).providers[0];
+        return { ...snapshot, ...identity };
+      } catch {
+        return { ...unavailable(provider, source, "protocol-error", checkedAt), ...identity };
+      }
+    });
+    this.accountReadLanes[lane] = reading.catch(() => undefined);
+    return reading;
   }
 
   /** One request per provider at a time, reused while younger than the cache interval. */
@@ -310,11 +433,16 @@ export class LimitsService {
         ...this.claudeOptions,
         onScope: (scope) => {
           accountScope = scope;
+          if (this.lastGoodClaude?.accountScope !== scope) this.lastGoodClaude = null;
+          if (this.claudeBackoff?.scope !== scope) this.claudeBackoff = null;
           if (this.claudeBackoff?.scope === scope && this.claudeBackoff.retryAt > Date.now()) {
             throw new LimitsAdapterError("rate-limited", this.claudeBackoff.retryAt);
           }
         }
       });
+      if (!await this.claudeScopeMatches(accountScope)) {
+        return unavailable("claude", "claude-usage-api", "protocol-error", checkedAt);
+      }
       const windows = normalizeClaudeLimits(raw);
       if (windows.length === 0) throw new LimitsAdapterError("protocol-error");
 
@@ -330,7 +458,14 @@ export class LimitsService {
       this.lastGoodClaude = available;
       return available;
     } catch (error) {
+      if (accountScope !== null && !await this.claudeScopeMatches(accountScope)) {
+        return unavailable("claude", "claude-usage-api", "protocol-error", checkedAt);
+      }
       const reason = adapterReason(error);
+      // Stale data is valid only for a still-known credential and a transient failure.
+      // Missing/changed credentials or an auth rejection invalidate its prior quota.
+      if (accountScope === null || this.lastGoodClaude?.accountScope !== accountScope
+        || reason === "not-authenticated" || reason === "session-expired") this.lastGoodClaude = null;
       if (reason === "rate-limited" && accountScope) {
         this.claudeBackoff = { scope: accountScope,
           retryAt: error instanceof LimitsAdapterError && error.retryAt !== undefined
@@ -346,6 +481,16 @@ export class LimitsService {
       }
       return unavailable("claude", "claude-usage-api", reason, checkedAt);
     }
+  }
+
+  /** Bind a completed request to the same local credential that authorized it. */
+  private async claudeScopeMatches(scope: string | null): Promise<boolean> {
+    const currentScope = await readClaudeAccessToken(this.claudeOptions)
+      .then(token => accountScopeFingerprint("claude", token), () => null);
+    if (scope !== null && scope === currentScope) return true;
+    this.lastGoodClaude = null;
+    this.claudeBackoff = null;
+    return false;
   }
 
   private async loadKimi(checkedAt: number): Promise<ProviderLimitsSnapshot> {
@@ -519,6 +664,16 @@ export async function readClaudeUsage(
   clientVersion: string,
   options: ClaudeUsageReadOptions = {}
 ): Promise<unknown> {
+  const accessToken = await readClaudeAccessToken(options);
+  options.onScope?.(accountScopeFingerprint("claude", accessToken));
+
+  return (options.request ?? fetchUsageJson)(CLAUDE_USAGE_URL, accessToken, {
+    "anthropic-beta": "oauth-2025-04-20",
+    "user-agent": `canvastty/${clientVersion}`
+  });
+}
+
+async function readClaudeAccessToken(options: ClaudeUsageReadOptions): Promise<string> {
   const environment = options.environment ?? process.env;
   const defaultConfigRoot = join(options.homeDirectory ?? homedir(), ".claude");
   const configRoot = (options.configRoot ?? environment.CLAUDE_CONFIG_DIR) || defaultConfigRoot;
@@ -527,12 +682,7 @@ export async function readClaudeUsage(
   const accessToken = cleanSecret(oauth?.accessToken);
   // Missing credentials describe only this runtime user; they do not prove anything about the user's plan.
   if (!accessToken) throw new LimitsAdapterError("not-authenticated");
-  options.onScope?.(accountScopeFingerprint("claude", accessToken));
-
-  return (options.request ?? fetchUsageJson)(CLAUDE_USAGE_URL, accessToken, {
-    "anthropic-beta": "oauth-2025-04-20",
-    "user-agent": `canvastty/${clientVersion}`
-  });
+  return accessToken;
 }
 
 async function readClaudeCredentials(
@@ -959,13 +1109,16 @@ class CodexAppServerClient {
   private readonly clientVersion: string;
   private readonly idleMs: number;
   private readonly resolveProxy?: ResolveSystemProxy;
+  private readonly baseEnvironment: Readonly<Record<string, string | undefined>>;
   private proxyEnvironment: Record<string, string> = {};
 
-  constructor(cli: AvailableProviderCli | null, clientVersion: string, idleMs: number, resolveProxy?: ResolveSystemProxy) {
+  constructor(cli: AvailableProviderCli | null, clientVersion: string, idleMs: number, resolveProxy?: ResolveSystemProxy,
+    baseEnvironment: Readonly<Record<string, string | undefined>> = process.env) {
     this.cli = cli;
     this.clientVersion = clientVersion;
     this.idleMs = idleMs;
     this.resolveProxy = resolveProxy;
+    this.baseEnvironment = baseEnvironment;
   }
 
   async readRateLimits(): Promise<unknown> {
@@ -978,7 +1131,7 @@ class CodexAppServerClient {
         // Resolve the URL the CLI actually failed to reach, including custom backends.
         // A working direct connection and explicitly configured CLI proxies stay intact.
         const environment = await codexSystemProxyEnvironment(
-          error.url, this.resolveProxy, { ...process.env, ...this.cli?.environment }
+          error.url, this.resolveProxy, { ...this.baseEnvironment, ...this.cli?.environment }
         ).catch(() => ({}));
         if (Object.keys(environment).length === 0 || this.disposed) throw error;
         this.resetConnection();
@@ -1062,7 +1215,7 @@ class CodexAppServerClient {
     try {
       child = spawn(launch.command, launch.args, {
         shell: false,
-        env: { ...process.env, ...launch.environment, ...this.proxyEnvironment },
+        env: { ...this.baseEnvironment, ...launch.environment, ...this.proxyEnvironment },
         stdio: ["pipe", "pipe", "pipe"],
         ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {})
       });

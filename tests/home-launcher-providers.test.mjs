@@ -4,6 +4,7 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 import {
   AGENT_PROVIDERS,
+  hasConfiguredAccountCli,
   LIMIT_PROVIDERS,
   homeLauncherColumnCount,
   resolveHomeLimitProviders,
@@ -79,4 +80,18 @@ test("toggling a HOME limit provider preserves the other limit choices", () => {
     setHomeLimitProviderEnabled(["codex", "kimi", "opencode", "grok"], "opencode", false),
     ["codex", "kimi", "grok"]
   );
+});
+
+
+test("custom account executables supply launcher and usage routes independently", () => {
+  const profile = { id: "custom", name: "Custom", provider: "codex", homePath: "/accounts/custom", binaryPath: "/opt/codex", launcherEnabled: false, limitsEnabled: true };
+  assert.equal(hasConfiguredAccountCli([profile], "codex", "launcher"), false, "usage-only profile cannot make Codex launchable");
+  assert.equal(hasConfiguredAccountCli([profile], "codex", "limits"), true);
+  assert.equal(hasConfiguredAccountCli([{ ...profile, launcherEnabled: true, limitsEnabled: false }], "codex", "launcher"), true);
+  assert.equal(hasConfiguredAccountCli([{ ...profile, launcherEnabled: true, limitsEnabled: false }], "codex", "limits"), false);
+  assert.equal(hasConfiguredAccountCli([{ ...profile, launcherEnabled: false, limitsEnabled: false }], "codex", "launcher"), false);
+  assert.equal(hasConfiguredAccountCli([{ ...profile, launcherEnabled: false, limitsEnabled: false }], "codex", "limits"), false);
+  assert.equal(hasConfiguredAccountCli([{ ...profile, binaryPath: undefined }], "codex", "limits"), false, "an account home alone is not proof of an installed default CLI");
+  assert.equal(hasConfiguredAccountCli([profile], "claude", "limits"), false);
+  assert.equal(hasConfiguredAccountCli(undefined, "codex", "launcher"), false);
 });

@@ -11,6 +11,10 @@ import { openCodeConfigPaths } from "../inspectedConfig.ts";
  * decides every path.
  */
 export interface IsolationPathInput {
+  /** All configured native account homes; only this launch's effective home is readable. */
+  accountHomes?: readonly string[];
+  /** A named account must also hide this provider's default and ambient account homes. */
+  namedAccount?: boolean;
   provider: ProviderId;
   /** The folder the agent works in (the project). */
   cwd: string;
@@ -201,7 +205,20 @@ export function isolationPaths(input: IsolationPathInput): IsolationPaths {
   const movedHomes = input.provider === "opencode" && input.env.OPENCODE_CONFIG_DIR
     ? [resolve(input.cwd, input.env.OPENCODE_CONFIG_DIR)]
     : movedProviderHomes(input.provider, input.env);
-  const ownFolders = [...own.folders, ...movedHomes];
+  const effectiveHome = own.folders[0];
+  const effectiveSpellings = effectiveHome ? pathSpellings(effectiveHome) : [];
+  const defaultAccountHomes = !input.namedAccount ? []
+    : input.provider === "codex" ? [join(home, ".codex"), join(hostHome, ".codex"), hostEnv.CODEX_HOME]
+    : input.provider === "claude" ? [join(home, ".claude"), join(hostHome, ".claude"), hostEnv.CLAUDE_CONFIG_DIR, hostEnv.CLAUDE_SECURESTORAGE_CONFIG_DIR]
+    : [];
+  const otherAccountHomes = all([...(input.accountHomes ?? []), ...defaultAccountHomes].filter((folder): folder is string => typeof folder === "string" && isAbsolute(folder)
+    && !pathSpellings(folder).some(path => effectiveSpellings.includes(path))));
+  if (effectiveSpellings.some(path => otherAccountHomes.some(other => isWithin(path, other) || isWithin(other, path)))) {
+    throw new Error("Configured account homes overlap; isolated accounts need separate directories.");
+  }
+  // Default provider folders must not re-grant a different configured account or its parent.
+  const ownFolders = [...own.folders, ...movedHomes].filter(folder => !pathSpellings(folder).some(path =>
+    otherAccountHomes.some(hidden => isWithin(hidden, path) || isWithin(path, hidden))));
   // Other CLIs' credentials where they are by default and where the launch environment moved them (their own home
   // variables, XDG_*): an exported GROK_HOME is where Grok's sign-in really is.
   const hides = (folder: string): boolean => [home, input.cwd].some((kept) => isWithin(kept, folder));
@@ -226,7 +243,7 @@ export function isolationPaths(input: IsolationPathInput): IsolationPaths {
       ...movedProviderHomes(provider, hostEnv), ...movedProviderHomes(provider, hostEnv, CONFIG_FILE_VARIABLES)];
   }).filter((path) => ![...trustedOwn.folders, ...trustedOwn.files].includes(path)
     && ![hostHome, input.cwd].some((kept) => isWithin(kept, path)));
-  const sensitive = all([...sensitiveHomeFolders(home, xdg.config), ...sensitiveHomeFolders(hostHome, hostXdg.config), ...trustedOthers]);
+  const sensitive = all([...sensitiveHomeFolders(home, xdg.config), ...sensitiveHomeFolders(hostHome, hostXdg.config), ...trustedOthers, ...otherAccountHomes]);
   if (pathSpellings(home).some((candidate) => sensitive.some((path) => isWithin(candidate, path)))) {
     throw new Error(`Launch HOME ${home} overlaps protected host credentials.`);
   }
@@ -280,7 +297,7 @@ export function isolationPaths(input: IsolationPathInput): IsolationPaths {
     gitHooks: all([join(project, ".git", "hooks")]),
     projectRoots: input.readOnlyProject ? [] : all([project]),
     unreadable: all([...sensitive, ...others, ...privateData]),
-    readableAgain: all([...grants, ...movedHomes]),
+    readableAgain: all([...grants, ...movedHomes.filter(folder => !pathSpellings(folder).some(path => otherAccountHomes.some(hidden => isWithin(hidden, path) || isWithin(path, hidden))))]),
     socketFolders: all(socketFolders),
     // The temporary folder a launch's own folder lives in (sessionTemp is <temp root>/ctty-iso-…/tmp), and /tmp: where
     // CanvasTTY's gateways put their sockets when the userData path is too long for one.

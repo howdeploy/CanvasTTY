@@ -89,7 +89,7 @@ import type { LimitsLoadState } from "./features/home/homeModel";
 import { markBootOnce } from "./lib/bootMarks";
 import { afterNextPaint, loadCriticalSnapshot } from "./lib/bootSequence";
 import { t } from "./lib/i18n";
-import { AGENT_PROVIDERS, LIMIT_PROVIDERS } from "./lib/providers";
+import { AGENT_PROVIDERS, LIMIT_PROVIDERS, hasConfiguredAccountCli } from "./lib/providers";
 import { updateNoticeForStatus, updateNoticeKey, type UpdateNoticeAction } from "./lib/updateNotice";
 import {
   mergeSessionSnapshots,
@@ -252,6 +252,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   orchestrationMaxSubagents: 8,
   defaultLaunchProfile: "auto",
   defaultLaunchProfiles: {},
+  agentAccountProfiles: [],
   providerCliOverrides: {}
 };
 
@@ -472,6 +473,21 @@ export function App(): React.JSX.Element {
    */
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const applySettingsSnapshot = useCallback((updated: AppSettings): void => {
+    const profilesKey = JSON.stringify(updated.agentAccountProfiles ?? []);
+    const accountsChanged = profilesKey !== JSON.stringify(settingsRef.current.agentAccountProfiles ?? []);
+    if (accountsChanged) {
+      // A stable profile id may now name another account home: never show its old quota under the new label.
+      setLimits(null);
+      setLimitsLoadState("loading");
+      setLimitsRevision(current => current + 1);
+    }
+    settingsRef.current = updated;
+    setSettings(updated);
+    if (accountsChanged) void window.canvasTTY.agents.availability().then(availability => {
+      if (profilesKey === JSON.stringify(settingsRef.current.agentAccountProfiles ?? [])) setAgentAvailability(availability);
+    }).catch(() => undefined);
+  }, []);
   const pluginBrowserOpenQueueRef = useRef(new PluginBrowserOpenQueue());
   /** Non-persisted Files-card runtime (root handle + loaded listings), keyed by card id. */
   const [fileCardRuntime, setFileCardRuntime] = useState<Record<string, FileCardRuntimeState>>({});
@@ -694,12 +710,12 @@ export function App(): React.JSX.Element {
     });
 
     const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
-      if (active) setSettings(next);
+      if (active) applySettingsSnapshot(next);
     });
     void loadCriticalSnapshot(window.canvasTTY)
       .then((snapshot) => {
         if (!active) return;
-        setSettings(snapshot.settings);
+        applySettingsSnapshot(snapshot.settings);
         setAgentAvailability(snapshot.availability);
         setSessions((current) => mergeSessionSnapshots(current, snapshot.sessions, removedBeforeList));
         setPlugins(snapshot.plugins);
@@ -715,7 +731,7 @@ export function App(): React.JSX.Element {
       unsubscribeGitRisk();
       unsubscribeSettings();
     };
-  }, [showToast]);
+  }, [showToast, applySettingsSnapshot]);
 
   useEffect(() => {
     // Deferred until the first stable frame is on screen: the browser card's runtime (its WebContents and page
@@ -768,7 +784,7 @@ export function App(): React.JSX.Element {
     () => settings.homeLayout.some((placement) => placement.widgetId === "core.limits"),
     [settings.homeLayout]
   );
-  const homeLimitProvidersKey = settings.homeLimitProviders.join(",");
+  const homeLimitProvidersKey = `${settings.homeLimitProviders.join(",")}:${JSON.stringify(settings.agentAccountProfiles ?? [])}`;
   const homeLimitsActive = homeLimitsWidgetEnabled && settings.homeLimitProviders.length > 0;
 
   useEffect(() => {
@@ -787,13 +803,14 @@ export function App(): React.JSX.Element {
     const refreshLimits = async (): Promise<void> => {
       if (requestRunning) return;
       requestRunning = true;
+      const profilesKey = JSON.stringify(settingsRef.current.agentAccountProfiles ?? []);
       try {
         const snapshot = await window.canvasTTY.limits.get();
-        if (!active) return;
+        if (!active || profilesKey !== JSON.stringify(settingsRef.current.agentAccountProfiles ?? [])) return;
         setLimits(snapshot);
         setLimitsLoadState("ready");
       } catch {
-        if (active) setLimitsLoadState("error");
+        if (active && profilesKey === JSON.stringify(settingsRef.current.agentAccountProfiles ?? [])) setLimitsLoadState("error");
       } finally {
         requestRunning = false;
       }
@@ -851,10 +868,10 @@ export function App(): React.JSX.Element {
   const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     await persistSettingsUpdate(
       (nextPatch) => window.canvasTTY.settings.update(nextPatch),
-      (updated) => setSettings(updated),
+      applySettingsSnapshot,
       patch
     );
-  }, []);
+  }, [applySettingsSnapshot]);
 
   const saveSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     try {
@@ -881,7 +898,8 @@ export function App(): React.JSX.Element {
     role: LaunchRole = "agent",
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
-    initial?: { initialPrompt: string; initialImagePath: string }
+    initial?: { initialPrompt: string; initialImagePath: string },
+    accountProfileId?: string
   ): Promise<SessionSnapshot> => {
     const currentSettings = settingsRef.current;
     if ((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && (duoWorkspace.get().reply?.state.role === "guest" || duoWorkspace.get().reply?.state.demo))) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
@@ -934,7 +952,8 @@ export function App(): React.JSX.Element {
       const session = await terminalApi.create({
         provider, profile, cwd, position, role, ...(launchOptions ? { launchOptions } : {}),
         ...(environment ? { environment } : {}),
-        ...(initial ?? {})
+        ...(initial ?? {}),
+        ...(accountProfileId ? { accountProfileId } : {})
       });
       const sizedSession = pixelSkin ? { ...session, size: { ...cardSize } } : session;
       if (pixelSkin) terminalApi.setBounds(session.id, { position, size: sizedSession.size });
@@ -1000,13 +1019,13 @@ export function App(): React.JSX.Element {
       setLaunchProvider(provider);
       return;
     }
-    if (!agentAvailability?.[provider]) {
+    if (!agentAvailability?.[provider] && !hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "launcher")) {
       showToast(t(settings.locale, "agentCliNotFound"));
       return;
     }
     setLaunchPosition(position ?? null);
     setLaunchProvider(provider);
-  }, [agentAvailability, settings.locale, showToast]);
+  }, [agentAvailability, settings.locale, settings.agentAccountProfiles, showToast]);
 
   useEffect(() => window.canvasTTY.plugins.onOpenLauncher(({ provider }) => {
     if (provider === "terminal") void openTerminal();
@@ -1020,9 +1039,10 @@ export function App(): React.JSX.Element {
     cwd: string,
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
-    environment?: SessionEnvironmentChoice
+    environment?: SessionEnvironmentChoice,
+    accountProfileId?: string
   ): Promise<void> => {
-    await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment);
+    await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment, undefined, accountProfileId);
     setLaunchPosition(null);
     showToast(provider === "terminal" ? t(settings.locale, "terminalStarted") : `${t(settings.locale, "sessionStarted")}: ${provider}`);
   }, [createSession, launchPosition, settings.locale, showToast]);
@@ -2462,12 +2482,15 @@ export function App(): React.JSX.Element {
     const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
     const available = hostProviders
       ? new Set(hostProviders)
-      : new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
+      : new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider] || hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "launcher")));
+    const limitsAvailable = hostProviders
+      ? new Set(hostProviders)
+      : new Set(AGENT_PROVIDERS.filter(provider => agentAvailability?.[provider] || hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "limits")));
     return {
       ...displaySettings,
       ...(homeEditDraft ? { homeGridSize: homeEditDraft.homeGridSize, homeLayout: homeEditDraft.homeLayout } : {}),
       homeLauncherProviders: hostProviders ?? settings.homeLauncherProviders.filter((provider) => available.has(provider)),
-      homeLimitProviders: settings.homeLimitProviders.filter((provider) => available.has(provider)),
+      homeLimitProviders: settings.homeLimitProviders.filter((provider) => limitsAvailable.has(provider)),
       canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || available.has(provider)),
       radialLauncherItems: settings.radialLauncherItems.filter((provider) => (
         provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || available.has(provider)
@@ -2683,6 +2706,7 @@ export function App(): React.JSX.Element {
           materialStorage={materials.snapshot.storage}
           onClose={() => setSettingsOpen(false)}
           onChange={saveSettings}
+          onPersist={persistSettings}
           onPreviewPlugin={previewPlugin}
           onInstallPlugin={installPlugin}
           onSearchPlugins={searchPlugins}

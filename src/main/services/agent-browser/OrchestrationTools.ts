@@ -1,3 +1,4 @@
+import type { AgentAccountProfile } from "../../../shared/contracts.ts";
 import type { OrchestrationCommandHandler, OrchestrationRequest } from "./orchestration-protocol.ts";
 import { orchestrationBridgeError } from "./orchestration-protocol.ts";
 import type { AgentProviderId, ProviderId, SessionRole } from "../../../shared/contracts.ts";
@@ -107,9 +108,9 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
     }
   }
 
-  private listProviders(session: { role: SessionRole; provider: ProviderId }): Record<string, unknown> {
+  private listProviders(session: { role: SessionRole; provider: ProviderId; accountProfile?: AgentAccountProfile }): Record<string, unknown> {
     const pluginTools = this.plugins?.list(session.role, session.provider).map((tool) => tool.name) ?? [];
-    return listProviderDirectory(this.providers, pluginTools) as unknown as Record<string, unknown>;
+    return listProviderDirectory(this.providers, pluginTools, session.accountProfile) as unknown as Record<string, unknown>;
   }
 
   private async wait(orchestratorId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {

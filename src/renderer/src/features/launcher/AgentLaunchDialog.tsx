@@ -10,6 +10,7 @@ import type {
   SessionEnvironmentChoice
 } from "../../../../shared/contracts";
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
+import { AGENT_ACCOUNT_HOME_VARIABLES } from "../../../../shared/agentAccountProfiles";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { UiIcon } from "../../components/UiIcon";
 import starIcon from "../../assets/icons/lucide/star.svg";
@@ -95,7 +96,8 @@ interface AgentLaunchDialogProps {
     cwd: string,
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
-    environment?: SessionEnvironmentChoice
+    environment?: SessionEnvironmentChoice,
+    accountProfileId?: string
   ): Promise<void>;
 }
 
@@ -115,6 +117,7 @@ export function AgentLaunchDialog({
   const defaultCwd = isDuoScoped ? (hostFolders[0]?.path ?? "") : settings.lastDirectory;
   const [profile, setProfile] = useState<LaunchProfileId>(provider ? initialProfile(provider, settings, platform) : "normal");
   const [role, setRole] = useState<LaunchRole>("agent");
+  const [accountProfileId, setAccountProfileId] = useState("");
   const [cwd, setCwd] = useState(defaultCwd);
   const [browsePath, setBrowsePath] = useState(defaultCwd);
   const [selectedRootPath, setSelectedRootPath] = useState(hostFolders?.[0]?.path ?? "");
@@ -161,6 +164,7 @@ export function AgentLaunchDialog({
     const initialRoot = isDuoScoped ? (hostFolders[0]?.path ?? "") : "";
     const initialPath = isDuoScoped ? initialRoot : settings.lastDirectory;
     setProfile(initialProfile(provider, settings, platform));
+    setAccountProfileId("");
     setRole("agent");
     setSelectedRootPath(initialRoot);
     setBrowsePath(initialPath);
@@ -181,6 +185,12 @@ export function AgentLaunchDialog({
     }).catch(() => undefined);
     return () => { active = false; };
   }, [environment]);
+
+  const accountProfiles = (settings.agentAccountProfiles ?? []).filter(account => account.provider === provider && account.launcherEnabled);
+  const localAccountAllowed = !isDuoScoped && environment === null;
+  useEffect(() => {
+    if (!localAccountAllowed || !accountProfiles.some(account => account.id === accountProfileId)) setAccountProfileId("");
+  }, [localAccountAllowed, accountProfileId, settings.agentAccountProfiles, provider]);
 
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
@@ -416,7 +426,7 @@ export function AgentLaunchDialog({
     try {
       if (profile === "yolo" && !acknowledged && !isTerminal) await onAcknowledge(provider);
       await onLaunch(provider, profile, cwd, role, Object.keys(launchOptions).length > 0 ? launchOptions : undefined,
-        environment ?? undefined);
+        environment ?? undefined, localAccountAllowed ? accountProfileId || undefined : undefined);
       onClose();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "";
@@ -694,6 +704,17 @@ export function AgentLaunchDialog({
               </div>
             )}
           </section>
+        )}
+
+        {!isTerminal && AGENT_ACCOUNT_HOME_VARIABLES[provider] && accountProfiles.length > 0 && (
+          <label className="launch-account-profile">
+            <span>{t(locale, "accountProfileChoose")}</span>
+            <select className="setting-select" value={accountProfileId} disabled={busy || !localAccountAllowed} onChange={event => setAccountProfileId(event.target.value)}>
+              <option value="">{t(locale, "accountProfileDefault")}</option>
+              {accountProfiles.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
+            </select>
+            {!localAccountAllowed && <small>{t(locale, "accountProfileLocalOnly")}</small>}
+          </label>
         )}
 
         {!isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>

@@ -1,3 +1,4 @@
+import { normalizeAgentAccountProfiles } from "../../shared/agentAccountProfiles.ts";
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
 import { normalizeProjectHistory } from "./projectHistory.ts";
 import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shared/canvasDuo.ts";
@@ -231,6 +232,7 @@ export class SettingsStore {
         || !("agentChatHistorySearchSessions" in source)
         || !("agentControlEnabled" in source)
         || !("defaultLaunchProfiles" in source)
+        || !("agentAccountProfiles" in source)
         || !("providerCliOverrides" in source)
         || !("sessionRestoreMode" in source)
         || !("terminalEngine" in source)
@@ -561,6 +563,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     orchestrationMaxSubagents: DEFAULT_ORCHESTRATION_MAX_SUBAGENTS,
     defaultLaunchProfile: "auto",
     defaultLaunchProfiles: {},
+    agentAccountProfiles: [],
     providerCliOverrides: {}
   };
 }
@@ -968,6 +971,7 @@ export function normalizeSettings(
       ? source.defaultLaunchProfile
       : isDefaultLaunchProfile(fallback.defaultLaunchProfile) ? fallback.defaultLaunchProfile : "auto",
     defaultLaunchProfiles,
+    agentAccountProfiles: normalizeAgentAccountProfiles(source.agentAccountProfiles ?? fallback.agentAccountProfiles),
     providerCliOverrides
   };
 }
@@ -1076,6 +1080,8 @@ function normalizeAgentProviderSelection(
 }
 
 function filterUnavailableProviders(settings: AppSettings, available: ReadonlySet<AgentProviderId>): AppSettings {
+  // Saved profiles may supply an executable outside the default CLI search paths.
+  available = new Set([...available, ...settings.agentAccountProfiles.filter(p => p.binaryPath).map(p => p.provider)]);
   return {
     ...settings,
     homeLauncherProviders: settings.homeLauncherProviders.filter((provider) => available.has(provider)),

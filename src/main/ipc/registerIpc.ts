@@ -95,7 +95,7 @@ interface Dependencies {
   materials:MaterialService;
   mascots: MascotManager;
   settings: SettingsStore;
-  recheckProviderClis(): Promise<{ availability: AgentCliAvailability; settings: AppSettings }>;
+  recheckProviderClis(options?: { profilesOnly?: boolean }): Promise<{ availability: AgentCliAvailability; settings: AppSettings }>;
   terminals: TerminalManager;
   agentChatHistory: AgentChatHistoryService;
   limits: LimitsService;
@@ -535,8 +535,8 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     const { projectHistory: _projectHistory, ...safePatch } = patch;
     let next = await settings.update(safePatch);
-    if (safePatch && "providerCliOverrides" in safePatch) {
-      const refreshed = await recheckProviderClis();
+    if (safePatch && ("providerCliOverrides" in safePatch || "agentAccountProfiles" in safePatch)) {
+      const refreshed = await recheckProviderClis({ profilesOnly: !("providerCliOverrides" in safePatch) });
       next = refreshed.settings;
     }
     agentChatHistory.settingsChanged();

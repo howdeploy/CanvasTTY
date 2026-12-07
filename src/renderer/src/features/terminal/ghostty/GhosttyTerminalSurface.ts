@@ -102,6 +102,7 @@ export class GhosttyTerminalSurface {
   private lastFrame: GhosttyFrameSnapshot | null = null;
   private searchMatches: GhosttySearchViewportMatch[] = [];
   private activeSearchQuery = "";
+  private lastSearchCounts: { current: number; total: number } = { current: 0, total: 0 };
   private hoverLink: LinkHit | null = null;
   private wheelRemainder = 0;
   private wheelLastTimestamp = 0;
@@ -115,9 +116,12 @@ export class GhosttyTerminalSurface {
   private selMoved = false;
   private selRectangle = false;
   private mouseButtonDown: number | null = null;
+  private ptyInputSeq = 0;
   private linkClickStart: {
     col: number;
     row: number;
+    kind: LinkHit["kind"];
+    target: string;
     fallbackMouse?: { pressSeq: string; button: number };
   } | null = null;
   private scrollbarDragging = false;
@@ -528,12 +532,17 @@ export class GhosttyTerminalSurface {
     return this.wheelIdleTimer !== null;
   }
 
+  private emitPtyInput(data: string): void {
+    this.ptyInputSeq += 1;
+    this.opts.onData(data, false);
+  }
+
   paste(text: string): void {
     if (!this.engine || !text || this.disposed) return;
     this.redrawScrollAnchor = null;
     const encoded = this.engine.encodePasteText(text);
     if (encoded) {
-      this.opts.onData(encoded, false);
+      this.emitPtyInput(encoded);
     }
   }
 
@@ -579,6 +588,14 @@ export class GhosttyTerminalSurface {
     }
   }
 
+  private publishSearchResults(current: number, total: number, force = false): void {
+    if (!force && this.lastSearchCounts.current === current && this.lastSearchCounts.total === total) {
+      return;
+    }
+    this.lastSearchCounts = { current, total };
+    this.opts.onSearchResults({ current, total });
+  }
+
   search(query: string, direction: "next" | "previous"): void {
     if (!this.engine) return;
     if (!query) {
@@ -588,7 +605,7 @@ export class GhosttyTerminalSurface {
     this.activeSearchQuery = query;
     const result = this.engine.search(query, direction === "next" ? "next" : "prev");
     this.searchMatches = result.matches;
-    this.opts.onSearchResults({ current: result.current, total: result.total });
+    this.publishSearchResults(result.current, result.total, true);
     this.ignoreSyncHoldOnce = true;
     this.scheduleRender(true);
     this.opts.onViewportOrCursorChange();
@@ -599,7 +616,7 @@ export class GhosttyTerminalSurface {
     this.activeSearchQuery = "";
     this.engine.clearSearch();
     this.searchMatches = [];
-    this.opts.onSearchResults({ current: 0, total: 0 });
+    this.publishSearchResults(0, 0, true);
     this.scheduleRender(true);
   }
 
@@ -766,7 +783,9 @@ export class GhosttyTerminalSurface {
     }
 
     if (this.activeSearchQuery) {
-      this.searchMatches = this.engine.readSearchResults().matches;
+      const searchRes = this.engine.readSearchResults();
+      this.searchMatches = searchRes.matches;
+      this.publishSearchResults(searchRes.current, searchRes.total);
     }
 
     this.hub.render(this.canvas, this.atlas, {
@@ -991,10 +1010,19 @@ export class GhosttyTerminalSurface {
     return null;
   }
 
-  private activateLinkAt(event: MouseEvent, col: number, row: number, onRejected?: () => void): void {
+  private activateLinkAt(
+    event: MouseEvent,
+    col: number,
+    row: number,
+    onRejected?: () => void,
+    expected?: { kind: LinkHit["kind"]; target: string }
+  ): void {
     const hit = this.detectLinkAt(col, row, true);
     if (!hit) {
       onRejected?.();
+      return;
+    }
+    if (expected && (hit.kind !== expected.kind || hit.target !== expected.target)) {
       return;
     }
     if (hit.kind === "url") {
@@ -1152,7 +1180,7 @@ export class GhosttyTerminalSurface {
     if (text) {
       this.redrawScrollAnchor = null;
       this.engine?.clearSelection();
-      this.opts.onData(text, false);
+      this.emitPtyInput(text);
       this.resetCursorBlink();
     }
   };
@@ -1164,7 +1192,7 @@ export class GhosttyTerminalSurface {
     if (text) {
       this.redrawScrollAnchor = null;
       this.engine?.clearSelection();
-      this.opts.onData(text, false);
+      this.emitPtyInput(text);
       this.resetCursorBlink();
     }
   };
@@ -1180,7 +1208,9 @@ export class GhosttyTerminalSurface {
     // Run CanvasTTY's custom shortcut handler first (copy, paste, search, page scroll, Codex keys, etc.)
     const allowDefault = this.opts.customKeyEventHandler(event);
     if (!allowDefault) {
-      this.suppressedKeyCodes.add(event.code);
+      if (!event.repeat) {
+        this.suppressedKeyCodes.add(event.code);
+      }
       this.textarea.value = "";
       return;
     }
@@ -1198,12 +1228,13 @@ export class GhosttyTerminalSurface {
     if (encoded) {
       event.preventDefault();
       event.stopPropagation();
+      if (!event.repeat) this.suppressedKeyCodes.delete(event.code);
       this.textarea.value = "";
       if (!isModifierOrLayoutKey) {
         this.redrawScrollAnchor = null;
         this.engine.clearSelection();
       }
-      this.opts.onData(encoded, false);
+      this.emitPtyInput(encoded);
       this.resetCursorBlink();
       return;
     }
@@ -1212,10 +1243,11 @@ export class GhosttyTerminalSurface {
     if (!event.ctrlKey && !event.metaKey && !event.altKey && Array.from(event.key).length === 1) {
       event.preventDefault();
       event.stopPropagation();
+      if (!event.repeat) this.suppressedKeyCodes.delete(event.code);
       this.textarea.value = "";
       this.redrawScrollAnchor = null;
       this.engine.clearSelection();
-      this.opts.onData(event.key, false);
+      this.emitPtyInput(event.key);
       this.resetCursorBlink();
     }
   };
@@ -1225,7 +1257,7 @@ export class GhosttyTerminalSurface {
     if (!this.engine || event.isComposing || this.composing) return;
     const encoded = this.engine.encodeKeyEvent(event, "release");
     if (encoded) {
-      this.opts.onData(encoded, false);
+      this.emitPtyInput(encoded);
     }
   };
 
@@ -1271,7 +1303,7 @@ export class GhosttyTerminalSurface {
           });
           if (pressSeq) fallbackMouse = { pressSeq, button: btn };
         }
-        this.linkClickStart = { col: pos.col, row: pos.row, fallbackMouse };
+        this.linkClickStart = { col: pos.col, row: pos.row, kind: hit.kind, target: hit.target, fallbackMouse };
         event.preventDefault();
         return;
       }
@@ -1294,7 +1326,7 @@ export class GhosttyTerminalSurface {
       });
       if (seq) {
         event.preventDefault();
-        this.opts.onData(seq, false);
+        this.emitPtyInput(seq);
         return;
       }
     }
@@ -1369,9 +1401,11 @@ export class GhosttyTerminalSurface {
       this.linkClickStart = null;
       if (event.type !== "pointercancel" && start.col === pos.col && start.row === pos.row) {
         const fallback = start.fallbackMouse;
+        const releaseInputSeq = this.ptyInputSeq;
         const forwardFallback = fallback ? (): void => {
-          if (this.disposed || !this.engine?.isMouseTracking()) return;
-          this.opts.onData(fallback.pressSeq, false);
+          // Drop stale fallback if the user already sent newer PTY input while canOpenFile was pending.
+          if (this.disposed || !this.engine?.isMouseTracking() || this.ptyInputSeq !== releaseInputSeq) return;
+          this.emitPtyInput(fallback.pressSeq);
           const releaseSeq = this.engine.encodeMouseEvent({
             action: "release",
             button: fallback.button,
@@ -1387,9 +1421,9 @@ export class GhosttyTerminalSurface {
             meta: event.metaKey,
             anyButtonPressed: false,
           });
-          if (releaseSeq) this.opts.onData(releaseSeq, false);
+          if (releaseSeq) this.emitPtyInput(releaseSeq);
         } : undefined;
-        this.activateLinkAt(event, pos.col, pos.row, forwardFallback);
+        this.activateLinkAt(event, pos.col, pos.row, forwardFallback, { kind: start.kind, target: start.target });
       }
       return;
     }
@@ -1413,7 +1447,7 @@ export class GhosttyTerminalSurface {
           meta: event.metaKey,
           anyButtonPressed: false,
         });
-        if (seq) this.opts.onData(seq, false);
+        if (seq) this.emitPtyInput(seq);
       }
       return;
     }
@@ -1625,7 +1659,7 @@ export class GhosttyTerminalSurface {
           this.engine.clearSelection();
           this.scheduleRender(true);
         }
-        this.opts.onData(appSeq, false);
+        this.emitPtyInput(appSeq);
         return;
       }
     }

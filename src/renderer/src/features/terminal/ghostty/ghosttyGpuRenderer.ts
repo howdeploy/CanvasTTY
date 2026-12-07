@@ -942,7 +942,7 @@ async function createWebGpuRenderer(onLost?: () => void): Promise<WebGpuSharedRe
           { binding: 2, resource: atlasTexture.createView() },
         ],
       });
-      uploadedVersion = -1;
+      uploadedAtlas = null;
     }
     if (uploadedAtlas !== atlas || uploadedGen !== atlas.generation) {
       device.queue.copyExternalImageToTexture(

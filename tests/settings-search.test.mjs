@@ -10,12 +10,8 @@ test("settings search finds limit controls in either language and ignores whites
   }
 });
 
-test("settings search finds visible groups that were missing from the index, by actual UI label", () => {
+test("settings search finds the CanvasLink groups by actual UI label and destination", () => {
   const cases = [
-    { section: "appearance", subtab: "terminals", ru: "Читаемость текста", en: "Text readability" },
-    { section: "appearance", subtab: "terminals", ru: "Пауза при выводе текста", en: "Pause during terminal output" },
-    { section: "appearance", subtab: "terminals", ru: "Приглушение в фокусе (Focus Dimming)", en: "Focus dimming" },
-    { section: "appearance", subtab: "terminals", ru: "Синхронизация анимаций фонов", en: "Synchronize background animations" },
     { section: "devices", subtab: "canvasLink", ru: "Установить на Android", en: "Install on Android" },
     { section: "devices", subtab: "canvasLink", ru: "Управление с планшета", en: "Tablet controls" },
   ];

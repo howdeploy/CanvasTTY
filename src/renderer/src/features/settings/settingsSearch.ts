@@ -39,10 +39,6 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "appearance", subtab: "terminals", label: "terminalSkinDetail" },
   { section: "appearance", subtab: "terminals", rawLabel: { ru: "Каталог фонов", en: "Background catalog" } },
   { section: "appearance", subtab: "terminals", rawLabel: { ru: "Настроить фон для", en: "Configure background for" } },
-  { section: "appearance", subtab: "terminals", rawLabel: { ru: "Читаемость текста", en: "Text readability" } },
-  { section: "appearance", subtab: "terminals", rawLabel: { ru: "Пауза при выводе текста", en: "Pause during terminal output" } },
-  { section: "appearance", subtab: "terminals", rawLabel: { ru: "Приглушение в фокусе (Focus Dimming)", en: "Focus dimming" } },
-  { section: "appearance", subtab: "terminals", rawLabel: { ru: "Синхронизация анимаций фонов", en: "Synchronize background animations" } },
 
   { section: "appearance", subtab: "interface", label: "uiScale", description: "uiScaleDescription" },
   { section: "appearance", subtab: "interface", label: "uiFont", description: "uiFontDescription" },

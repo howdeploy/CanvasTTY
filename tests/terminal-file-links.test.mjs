@@ -117,6 +117,9 @@ test("quoted filename punctuation is preserved and prose punctuation is excluded
   assert.deepEqual(findTerminalFileLinks('"/tmp/question?" "/tmp/period." /tmp/main.go:2.').map((link) => link.text), [
     "/tmp/question?", "/tmp/period.", "/tmp/main.go:2"
   ]);
+  assert.deepEqual(findTerminalFileLinks("src/main.ts:10:12: error TS2345").map((link) => link.text), [
+    "src/main.ts:10:12"
+  ]);
 });
 
 test("a wide character wrapped at the right edge does not insert a space into a file path", async (t) => {

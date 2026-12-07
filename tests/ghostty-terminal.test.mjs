@@ -546,3 +546,145 @@ test("abandoned link press clears state and Cmd/Ctrl-clicking rejected Yes/No fo
   assert.match(ptyData[0], /M$/);
   assert.match(ptyData[1], /m$/);
 });
+
+test("GPU hub falls back when initial WebGPU rejects and retries WebGPU after repeated WebGL2 failures", async () => {
+  const makeBackend = (kind, id) => ({
+    kind, id, renders: 0,
+    renderToCanvas() { this.renders += 1; },
+    releaseCanvas() {},
+  });
+
+  // 1. Initial createWebGpu rejection falls back to WebGL2 instead of rejecting the hub.
+  {
+    const gl = makeBackend("webgl2", "init-fallback");
+    const hub = await createGhosttyGpuHub({
+      isLinux: false,
+      createWebGpu: async () => { throw new Error("WebGPU unavailable"); },
+      createWebGl2: () => gl,
+    });
+    hub.render({}, {}, {});
+    assert.equal(hub.backendKind, "webgl2");
+    assert.equal(gl.renders, 1);
+  }
+
+  // 2. Repeated WebGL2 failures during recovery reconsider WebGPU on non-Linux without resetting backoff.
+  {
+    let triggerLoss = null;
+    let gpuCalls = 0;
+    const recoveredGpu = makeBackend("webgpu", "recovered-webgpu");
+    const scheduled = [];
+    let restoredCount = 0;
+    const hub = await createGhosttyGpuHub({
+      isLinux: false,
+      createWebGpu: async (onLost) => {
+        gpuCalls += 1;
+        if (gpuCalls === 1) {
+          triggerLoss = onLost;
+          return makeBackend("webgpu", "initial");
+        }
+        if (gpuCalls === 2) throw new Error("WebGPU still restarting");
+        return recoveredGpu;
+      },
+      createWebGl2: () => { throw new Error("WebGL2 unavailable"); },
+      scheduleRetry: (fn, delayMs) => scheduled.push({ fn, delayMs }),
+      baseRetryDelayMs: 10,
+    });
+    hub.onBackendRestored(() => { restoredCount += 1; });
+    triggerLoss();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delayMs, 10);
+
+    // Retry 1: tries WebGL2 only -> fails -> retryAttempt=2 -> next retry reconsiders WebGPU.
+    scheduled.shift().fn();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delayMs, 20);
+    assert.equal(gpuCalls, 2);
+
+    // Retry 2: probes WebGPU again -> succeeds and restores listeners.
+    scheduled.shift().fn();
+    await new Promise((r) => setImmediate(r));
+    hub.render({}, {}, {});
+    assert.equal(gpuCalls, 3);
+    assert.equal(hub.backendKind, "webgpu");
+    assert.equal(recoveredGpu.renders, 1);
+    assert.equal(restoredCount, 1);
+  }
+});
+
+test("live output updates search counts, repeat shortcuts preserve Kitty keyup, redrawn links cancel, and newer input drops stale fallback", async (t) => {
+  const term = await engine(t, 40, 4);
+  const ptyData = [];
+  const openedUrls = [];
+  const searchCounts = [];
+  let resolveFileCheck;
+  let cursorPos = { xCss: 12, yCss: 4, col: 1, row: 0 };
+  const surface = mountMockSurface(t, term, {
+    isMacOS: true,
+    onData: (data) => ptyData.push(data),
+    onOpenUrl: (url) => openedUrls.push(url),
+    onSearchResults: (r) => searchCounts.push(r),
+    canOpenFile: () => new Promise((resolve) => { resolveFileCheck = resolve; }),
+    customKeyEventHandler: (e) => !(e.code === "KeyA" && e.ctrlKey),
+  }, {
+    hub: { render() {} },
+    atlas: { generation: 1 },
+    clientToSurfacePx: () => cursorPos,
+  });
+
+  // 1. Search counts update when live output adds a match, while pure scrolling does not re-mark searchDirty.
+  term.write("alpha\r\n");
+  surface.search("needle", "next");
+  surface.renderNow();
+  assert.deepEqual(searchCounts.at(-1), { current: 0, total: 0 });
+  term.write("found needle here\r\n");
+  assert.equal(term.searchDirty, true);
+  surface.renderNow();
+  assert.equal(term.searchDirty, false);
+  assert.equal(searchCounts.at(-1)?.total, 1);
+  term.scrollViewportTop();
+  assert.equal(term.searchDirty, false);
+
+  // 2. Consumed repeat shortcut must not suppress Kitty release for a press that reached PTY.
+  term.write("\x1b[>3u");
+  ptyData.length = 0;
+  const keyEv = (patch) => ({
+    code: "KeyA", key: "a", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    repeat: false, isComposing: false, getModifierState: () => false,
+    preventDefault() {}, stopPropagation() {}, ...patch,
+  });
+  surface.onKeyDown(keyEv({ repeat: false, ctrlKey: false }));
+  surface.onKeyDown(keyEv({ repeat: true, ctrlKey: true }));
+  surface.onKeyUp(keyEv({ repeat: false, ctrlKey: false }));
+  assert.equal(ptyData.length, 2);
+
+  // 3. Link replaced between pointerdown and pointerup must not open the new URL.
+  term.write("\x1b[2J\x1b[H\x1b[?1000h\x1b[?1006hhttps://first.example/a");
+  term.extractFrame(true);
+  const mkPointer = (type, extra = {}) => ({
+    type, target: surface.root, pointerType: "mouse", button: 0, pointerId: 1,
+    clientX: cursorPos.xCss, clientY: cursorPos.yCss,
+    shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    preventDefault() {}, stopPropagation() {}, ...extra,
+  });
+  cursorPos = { xCss: 12, yCss: 4, col: 2, row: 0 };
+  surface.onPointerDown(mkPointer("pointerdown"));
+  term.write("\x1b[2J\x1b[Hhttps://second.example/b");
+  term.extractFrame(true);
+  surface.onPointerUp(mkPointer("pointerup"));
+  assert.deepEqual(openedUrls, []);
+
+  // 4. Newer PTY input (paste) while canOpenFile is pending drops stale Yes/No fallback click.
+  term.write("\x1b[2J\x1b[HYes/No");
+  term.extractFrame(true);
+  ptyData.length = 0;
+  cursorPos = { xCss: 12, yCss: 4, col: 1, row: 0 };
+  surface.onPointerDown(mkPointer("pointerdown", { metaKey: true }));
+  surface.onPointerUp(mkPointer("pointerup", { metaKey: true }));
+  surface.paste("newer");
+  assert.equal(ptyData.length, 1);
+  resolveFileCheck(false);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(ptyData.length, 1);
+});

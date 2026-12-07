@@ -587,8 +587,9 @@ const GROK_HOOKS: readonly HookMapping[] = [
   { event: "Notification", matcher: "idle_prompt", state: "idle" }
 ];
 
+// Antigravity fires SessionStart only after the first prompt (never at CLI startup), where an idle hook races with
+// OSC 7501 working; startup idle and blocked come from OSC 7501, while PreInvocation/Stop report turns and threadId.
 const ANTIGRAVITY_HOOKS: readonly HookMapping[] = [
-  { event: "SessionStart", state: "idle" },
   { event: "PreInvocation", state: "working" },
   { event: "Stop", state: "idle" }
 ];

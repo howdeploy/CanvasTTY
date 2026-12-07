@@ -1554,7 +1554,9 @@ export class TerminalManager {
     if (nextStatus === "working") {
       if (session.metadata.status !== "working" || submittedTurn) session.workingInputRevision = session.manualInputRevision ?? 0;
       if (session.promptDelivery?.stage === "submitted" && (source === "hook"
-        ? signal.event === "UserPromptSubmit" || (signal.event === "AcpPromptAccepted" && Boolean(session.agentRuntime?.grokAcp ?? session.agentRuntime?.kimiAcp))
+        ? signal.event === "UserPromptSubmit"
+          || (signal.event === "PreInvocation" && session.metadata.status !== "working")
+          || (signal.event === "AcpPromptAccepted" && Boolean(session.agentRuntime?.grokAcp ?? session.agentRuntime?.kimiAcp))
         : session.metadata.status !== "working")) {
         session.promptDelivery.acceptance = "confirmed";
         session.promptDelivery.evidence = source;

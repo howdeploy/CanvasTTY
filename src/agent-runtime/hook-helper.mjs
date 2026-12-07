@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {
+  AGENT_RUNTIME_ENV,
   CAPTURE_ANSWER_ENV,
   CAPTURE_ANSWER_EXPIRES_AT_ENV,
   CAPTURE_RESULT_ENV,
@@ -49,7 +50,7 @@ const threadId = firstString(
   input?.threadId,
   input?.conversation_id,
   input?.conversationId,
-  process.env.ANTIGRAVITY_CONVERSATION_ID
+  process.env[AGENT_RUNTIME_ENV.provider] === "antigravity" ? process.env.ANTIGRAVITY_CONVERSATION_ID : null
 );
 const finalAnswer = state === "idle" && event === "Stop" && typeof input?.last_assistant_message === "string"
   ? input.last_assistant_message

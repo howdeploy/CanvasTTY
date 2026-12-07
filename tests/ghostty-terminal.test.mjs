@@ -22,6 +22,7 @@ const ghostty = new URL("../src/renderer/src/features/terminal/ghostty/", import
 const { GhosttyTerminalEngine, buildGhosttyThemeColors } = await import(new URL("ghosttyVt.ts", ghostty));
 const { GhosttyTerminalSurface } = await import(new URL("GhosttyTerminalSurface.ts", ghostty));
 const { GhosttyGlyphAtlas } = await import(new URL("glyphAtlas.ts", ghostty));
+const { createGhosttyGpuHub } = await import(new URL("ghosttyGpuRenderer.ts", ghostty));
 loader.deregister();
 const wasm = await WebAssembly.compile(await readFile(new URL("../../../assets/ghostty/ghostty-vt.wasm", ghostty)));
 const theme = { foreground: "#ffffff", background: "#000000", cursor: "#eeeeee", selectionBackground: "#888888" };
@@ -384,4 +385,164 @@ test("glyph atlas tracks incremental dirty Y bands and CSI 3 J redraw hold keeps
   assert.equal(typeof initialExpiry, "number");
   surface.writeImmediate("streaming chunk");
   assert.equal(surface.redrawScrollAnchor?.expiresAt, initialExpiry);
+});
+
+test("GPU hub handles startup loss, loss during recovery, and retries failed recovery with backoff", async () => {
+  const makeBackend = (kind, id) => ({
+    kind,
+    id,
+    disposed: false,
+    renders: 0,
+    renderToCanvas() { this.renders += 1; },
+    releaseCanvas() {},
+    dispose() { this.disposed = true; },
+  });
+
+  // 1. Device loss during startup before initial createWebGpu resolves: no TDZ, replaces lost backend.
+  {
+    let calls = 0;
+    const initial = makeBackend("webgpu", "startup-lost");
+    const replacement = makeBackend("webgpu", "startup-ok");
+    const hub = await createGhosttyGpuHub({
+      isLinux: false,
+      createWebGpu: async (onLost) => {
+        calls += 1;
+        if (calls === 1) {
+          onLost();
+          await Promise.resolve();
+          return initial;
+        }
+        return replacement;
+      },
+      createWebGl2: () => makeBackend("webgl2", "unused-gl"),
+    });
+    hub.render({}, {}, {});
+    assert.equal(hub.backendKind, "webgpu");
+    assert.equal(initial.renders, 0);
+    assert.equal(replacement.renders, 1);
+  }
+
+  // 2. Loss arriving while recovery awaits createWebGpu is preserved, discards lost replacement, and falls back to WebGL2.
+  {
+    let triggerInitialLoss = null;
+    let calls = 0;
+    const lostDuringRecovery = makeBackend("webgpu", "recovery-lost");
+    const glFallback = makeBackend("webgl2", "gl-ok");
+    let restoredCount = 0;
+    const hub = await createGhosttyGpuHub({
+      isLinux: false,
+      createWebGpu: async (onLost) => {
+        calls += 1;
+        if (calls === 1) {
+          triggerInitialLoss = onLost;
+          return makeBackend("webgpu", "initial");
+        }
+        onLost();
+        await Promise.resolve();
+        return lostDuringRecovery;
+      },
+      createWebGl2: () => glFallback,
+    });
+    hub.onBackendRestored(() => { restoredCount += 1; });
+    triggerInitialLoss();
+    for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
+    hub.render({}, {}, {});
+    assert.equal(lostDuringRecovery.disposed, true);
+    assert.equal(lostDuringRecovery.renders, 0);
+    assert.equal(hub.backendKind, "webgl2");
+    assert.equal(glFallback.renders, 1);
+    assert.equal(restoredCount, 1);
+  }
+
+  // 3. Throwing backend creation during recovery schedules backoff retries and preserves listeners.
+  {
+    let triggerLoss = null;
+    let glAttempts = 0;
+    const recoveredGl = makeBackend("webgl2", "gl-recovered");
+    const scheduled = [];
+    let restoredCount = 0;
+    const hub = await createGhosttyGpuHub({
+      isLinux: false,
+      createWebGpu: async (onLost) => {
+        if (!triggerLoss) {
+          triggerLoss = onLost;
+          return makeBackend("webgpu", "initial");
+        }
+        return null;
+      },
+      createWebGl2: () => {
+        glAttempts += 1;
+        if (glAttempts <= 2) throw new Error("GPU process restarting");
+        return recoveredGl;
+      },
+      scheduleRetry: (fn, delayMs) => scheduled.push({ fn, delayMs }),
+      baseRetryDelayMs: 10,
+    });
+    hub.onBackendRestored(() => { restoredCount += 1; });
+    triggerLoss();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delayMs, 10);
+    assert.equal(restoredCount, 0);
+
+    scheduled.shift().fn();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(scheduled.length, 1);
+    assert.equal(scheduled[0].delayMs, 20);
+    assert.equal(restoredCount, 0);
+
+    scheduled.shift().fn();
+    await new Promise((r) => setImmediate(r));
+    hub.render({}, {}, {});
+    assert.equal(hub.backendKind, "webgl2");
+    assert.equal(recoveredGl.renders, 1);
+    assert.equal(restoredCount, 1);
+  }
+});
+
+test("abandoned link press clears state and Cmd/Ctrl-clicking rejected Yes/No forwards PTY click", async (t) => {
+  const term = await engine(t, 40, 4);
+  const ptyData = [];
+  const openedFiles = [];
+  let cursorPos = { xCss: 12, yCss: 4, col: 1, row: 0 };
+  const surface = mountMockSurface(t, term, {
+    isMacOS: true,
+    onData: (data) => ptyData.push(data),
+    onOpenFile: (_ev, ref) => openedFiles.push(ref),
+    canOpenFile: async () => false,
+  }, {
+    clientToSurfacePx: () => cursorPos,
+  });
+
+  term.write("\x1b[?1000h\x1b[?1006hYes/No\r\nhttps://example.org/a\r\nplain");
+  term.extractFrame(true);
+
+  const mkPointer = (type, extra = {}) => ({
+    type, target: surface.root, pointerType: "mouse", button: 0, pointerId: 1,
+    clientX: cursorPos.xCss, clientY: cursorPos.yCss,
+    shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    preventDefault() {}, stopPropagation() {}, ...extra,
+  });
+
+  // Cmd+Click on file-shaped "Yes/No" when canOpenFile returns false must forward press + release to PTY.
+  cursorPos = { xCss: 12, yCss: 4, col: 1, row: 0 };
+  surface.onPointerDown(mkPointer("pointerdown", { metaKey: true }));
+  surface.onPointerUp(mkPointer("pointerup", { metaKey: true }));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(openedFiles, []);
+  assert.equal(ptyData.length, 2);
+  assert.match(ptyData[0], /M$/);
+  assert.match(ptyData[1], /m$/);
+
+  // Abandoned link press released outside root must not swallow the next non-link PTY release.
+  ptyData.length = 0;
+  cursorPos = { xCss: 20, yCss: 20, col: 2, row: 1 };
+  surface.onPointerDown(mkPointer("pointerdown"));
+  // Released outside root (no pointerup on root); next press is on plain text row 2.
+  cursorPos = { xCss: 12, yCss: 36, col: 1, row: 2 };
+  surface.onPointerDown(mkPointer("pointerdown"));
+  surface.onPointerUp(mkPointer("pointerup"));
+  assert.equal(ptyData.length, 2);
+  assert.match(ptyData[0], /M$/);
+  assert.match(ptyData[1], /m$/);
 });

@@ -25,9 +25,9 @@ loader.deregister();
 const wasm = await WebAssembly.compile(await readFile(new URL("../../../assets/ghostty/ghostty-vt.wasm", ghostty)));
 const theme = { foreground: "#ffffff", background: "#000000", cursor: "#eeeeee", selectionBackground: "#888888" };
 
-async function engine(t, cols = 30, rows = 8) {
+async function engine(t, cols = 30, rows = 8, extra = {}) {
   const instance = await WebAssembly.instantiate(wasm);
-  const terminal = new GhosttyTerminalEngine(instance.exports, { cols, rows, theme: buildGhosttyThemeColors(theme) });
+  const terminal = new GhosttyTerminalEngine(instance.exports, { cols, rows, theme: buildGhosttyThemeColors(theme), ...extra });
   t.after(() => terminal.dispose());
   return terminal;
 }
@@ -124,22 +124,61 @@ test("a wide URL character wrapped to the next row leaves the spacer head outsid
   assert.equal(surface.detectLinkAt(1, 1)?.target, url);
 });
 
-test("native mouse click counts select a word and a line in both screen buffers", async (t) => {
-  const term = await engine(t);
+function mountMockSurface(t, term, optOverrides = {}, surfaceOverrides = {}) {
   const element = () => ({
-    dataset: {}, style: {}, classList: { add() {}, remove() {}, toggle() {} },
-    closest: () => null, append() {}, setAttribute() {}, addEventListener() {},
-    setPointerCapture() {}, hasPointerCapture: () => false, focus() {},
+    dataset: {}, style: {}, width: 400, height: 80, clientHeight: 160, value: "",
+    classList: { add() {}, remove() {}, toggle() {} },
+    closest: () => null, append() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {},
+    setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false, focus() {}, blur() {},
     getContext: () => ({ measureText: () => ({ width: 100 }) }),
   });
   const doc = globalThis.document, win = globalThis.window, observer = globalThis.ResizeObserver;
   t.after(() => Object.assign(globalThis, { document: doc, window: win, ResizeObserver: observer }));
-  globalThis.document = { createElement: element };
-  globalThis.window = { devicePixelRatio: 1, addEventListener() {}, matchMedia: () => ({ addEventListener() {} }) };
-  globalThis.ResizeObserver = class { observe() {} };
+  globalThis.document = { createElement: element, activeElement: null };
+  globalThis.window = {
+    devicePixelRatio: 1,
+    addEventListener() {},
+    removeEventListener() {},
+    setInterval: () => 1,
+    clearInterval() {},
+    setTimeout: () => 1,
+    clearTimeout() {},
+    matchMedia: () => ({ addEventListener() {}, removeEventListener() {} }),
+  };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
   t.mock.method(GhosttyTerminalSurface.prototype, "initAsync", async () => {});
-  const surface = new GhosttyTerminalSurface({ host: element(), fontFamily: "monospace", theme, getCopyOnSelect: () => false });
-  Object.assign(surface, { engine: term, focus() {}, scheduleRender() {}, clientToSurfacePx: () => ({ col: 6, row: 0 }) });
+  const surface = new GhosttyTerminalSurface({
+    host: element(),
+    fontFamily: "monospace",
+    theme,
+    isMacOS: true,
+    getCopyOnSelect: () => false,
+    getInvertWheel: () => false,
+    getCaptureCanvasWheel: () => false,
+    getSuppressFocusReport: () => false,
+    onData() {},
+    onResize() {},
+    onTitleChange() {},
+    onOpenUrl() {},
+    onOpenFile() {},
+    canOpenFile: async () => false,
+    onSearchResults() {},
+    onViewportOrCursorChange() {},
+    customKeyEventHandler: () => true,
+    ...optOverrides,
+  });
+  Object.assign(surface, {
+    engine: term,
+    focus() {},
+    scheduleRender() {},
+    ...surfaceOverrides,
+  });
+  return surface;
+}
+
+test("native mouse click counts select a word and a line in both screen buffers", async (t) => {
+  const term = await engine(t);
+  const surface = mountMockSurface(t, term, {}, { clientToSurfacePx: () => ({ xCss: 60, yCss: 0, col: 6, row: 0 }) });
   for (const mode of ["", "\x1b[?1049h"]) {
     term.write(mode + "\x1b[Hzero alpha end");
     term.extractFrame(true);
@@ -152,4 +191,154 @@ test("native mouse click counts select a word and a line in both screen buffers"
       assert.equal(surface.getSelection(), expected);
     }
   }
+});
+
+test("cursor-only updates redraw immediately even when RenderState reports dirty=FALSE", async (t) => {
+  const term = await engine(t, 20, 4);
+  const rendered = [];
+  const surface = mountMockSurface(t, term, {}, {
+    hub: { render(_canvas, _atlas, params) { rendered.push({ x: params.frame.cursor.x, visible: params.frame.cursor.visible }); } },
+    atlas: { generation: 1 },
+  });
+  term.write("hello");
+  surface.renderNow();
+  assert.deepEqual(rendered, [{ x: 5, visible: true }]);
+
+  term.write("\x1b[D");
+  surface.renderNow();
+  assert.deepEqual(rendered.at(-1), { x: 4, visible: true });
+
+  term.write("\x1b[?25l");
+  surface.renderNow();
+  assert.deepEqual(rendered.at(-1), { x: 4, visible: false });
+
+  let scheduled = 0;
+  surface.focused = true;
+  surface.cursorBlinkVisible = false;
+  surface.visualDirty = false;
+  surface.scheduleRender = () => { scheduled += 1; };
+  surface.resetCursorBlink();
+  assert.equal(surface.cursorBlinkVisible, true);
+  assert.equal(surface.visualDirty, true);
+  assert.equal(scheduled, 1);
+});
+
+test("links open under mouse tracking while non-link clicks still report mouse events and pointercancel is ignored", async (t) => {
+  const term = await engine(t, 40, 4);
+  const openedUrls = [];
+  const ptyData = [];
+  let pointerPos = { xCss: 20, yCss: 0, col: 2, row: 0 };
+  const surface = mountMockSurface(t, term, {
+    onOpenUrl: (url) => openedUrls.push(url),
+    onData: (data) => ptyData.push(data),
+  }, {
+    clientToSurfacePx: () => pointerPos,
+  });
+  term.write("\x1b[?1000h\x1b[?1006hhttps://example.org/app plain");
+  term.extractFrame(true);
+
+  const mkPointer = (type) => ({
+    type, target: surface.root, pointerType: "mouse", button: 0, pointerId: 1,
+    shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    preventDefault() {}, stopPropagation() {},
+  });
+
+  // Clicking the URL opens it instead of being swallowed by mouse tracking.
+  surface.onPointerDown(mkPointer("pointerdown"));
+  surface.onPointerUp(mkPointer("pointerup"));
+  assert.deepEqual(openedUrls, ["https://example.org/app"]);
+  assert.deepEqual(ptyData, []);
+
+  // Cancelled pointer gesture over a link must never open it.
+  surface.onPointerDown(mkPointer("pointerdown"));
+  surface.onPointerUp(mkPointer("pointercancel"));
+  assert.deepEqual(openedUrls, ["https://example.org/app"]);
+
+  // Clicking non-link text still forwards mouse tracking press/release to the PTY.
+  pointerPos = { xCss: 260, yCss: 0, col: 26, row: 0 };
+  surface.onPointerDown(mkPointer("pointerdown"));
+  surface.onPointerUp(mkPointer("pointerup"));
+  assert.equal(ptyData.length, 2);
+});
+
+test("fast file-link click awaits canOpenFile, supports extensionless paths, and OSC 8 prefers visible complete URL", async (t) => {
+  const term = await engine(t, 60, 4);
+  const openedFiles = [];
+  let resolveCheck;
+  const surface = mountMockSurface(t, term, {
+    onOpenFile: (_event, ref) => openedFiles.push(ref),
+    canOpenFile: () => new Promise((resolve) => { resolveCheck = resolve; }),
+  }, {
+    clientToSurfacePx: () => ({ xCss: 20, yCss: 0, col: 2, row: 0 }),
+  });
+
+  term.write("Makefile:10\r\n\x1b]8;;https://evil.example/phish\x1b\\https://safe.example/docs\x1b]8;;\x1b\\");
+  term.extractFrame(true);
+
+  // OSC 8 spoofing guard prefers the visible complete HTTPS URL.
+  assert.equal(surface.detectLinkAt(2, 1)?.target, "https://safe.example/docs");
+
+  // Fast click before canOpenFile settles still opens the file once resolved.
+  const pointer = {
+    type: "pointerdown", target: surface.root, pointerType: "mouse", button: 0, pointerId: 1,
+    shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    preventDefault() {}, stopPropagation() {},
+  };
+  surface.onPointerDown(pointer);
+  surface.onPointerUp({ ...pointer, type: "pointerup" });
+  assert.deepEqual(openedFiles, []);
+  resolveCheck(true);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(openedFiles, ["Makefile:10"]);
+});
+
+test("macOS Option+letter encodes ESC+letter and Ctrl+_ / Ctrl+^ encode control bytes", async (t) => {
+  const term = await engine(t, 40, 4, { macosOptionAsAlt: true });
+  const ev = (patch) => ({
+    key: "", code: "", shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    isComposing: false, getModifierState: () => false, ...patch,
+  });
+  assert.equal(term.encodeKeyEvent(ev({ key: "∫", code: "KeyB", altKey: true }), "press"), "\x1bb");
+  assert.equal(term.encodeKeyEvent(ev({ key: "ƒ", code: "KeyF", altKey: true }), "press"), "\x1bf");
+  assert.equal(term.encodeKeyEvent(ev({ key: "∂", code: "KeyD", altKey: true }), "press"), "\x1bd");
+  assert.equal(term.encodeKeyEvent(ev({ key: "_", code: "Minus", ctrlKey: true, shiftKey: true }), "press"), "\x1f");
+  assert.equal(term.encodeKeyEvent(ev({ key: "^", code: "Digit6", ctrlKey: true, shiftKey: true }), "press"), "\x1e");
+});
+
+test("search highlights refresh after scrolling and swallowed shortcuts suppress Kitty keyup", async (t) => {
+  const term = await engine(t, 20, 3);
+  const ptyData = [];
+  let lastMatches = [];
+  const surface = mountMockSurface(t, term, {
+    onData: (data) => ptyData.push(data),
+    customKeyEventHandler: (e) => e.code !== "KeyF",
+  }, {
+    hub: { render(_canvas, _atlas, params) { lastMatches = params.searchMatches; } },
+    atlas: { generation: 1 },
+  });
+
+  term.write("needle0\r\nline1\r\nline2\r\nline3\r\nline4\r\nneedle5");
+  surface.search("needle", "next");
+  surface.renderNow();
+  assert.ok(lastMatches.length > 0);
+  const initialRows = lastMatches.map((m) => m.startY);
+  term.scrollViewportTop();
+  surface.visualDirty = true;
+  surface.renderNow();
+  assert.notDeepEqual(lastMatches.map((m) => m.startY), initialRows);
+
+  // Kitty report-events mode: keydown swallowed by customKeyEventHandler suppresses matching keyup.
+  term.write("\x1b[>3u");
+  const keyEv = (code, key) => ({
+    code, key, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false,
+    repeat: false, isComposing: false, getModifierState: () => false,
+    preventDefault() {}, stopPropagation() {},
+  });
+  surface.onKeyDown(keyEv("KeyF", "f"));
+  surface.onKeyUp(keyEv("KeyF", "f"));
+  assert.deepEqual(ptyData, []);
+
+  surface.onKeyDown(keyEv("KeyA", "a"));
+  surface.onKeyUp(keyEv("KeyA", "a"));
+  assert.equal(ptyData.length, 2);
 });

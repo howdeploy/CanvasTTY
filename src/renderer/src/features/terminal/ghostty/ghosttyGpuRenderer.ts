@@ -990,6 +990,7 @@ async function createWebGpuRenderer(onLost?: () => void): Promise<WebGpuSharedRe
   return {
     kind: "webgpu",
     dispose() {
+      ready = false;
       deviceLost = true;
       device.destroy?.();
     },
@@ -1368,17 +1369,23 @@ export async function createGhosttyGpuHub(deps: GhosttyGpuHubDeps = {}): Promise
         let next: GhosttyGpuBackend;
         try {
           if (tryWebGpu && !isLinux) {
-            const webgpu = await createWebGpu(() => {
-              requestRecover(false);
-            });
+            let webgpu: GhosttyGpuBackend | null = null;
+            try {
+              webgpu = await createWebGpu(() => {
+                requestRecover(false);
+              });
+            } catch (gpuErr) {
+              console.warn("Ghostty WebGPU recovery failed, falling back to WebGL2:", gpuErr);
+            }
             next = webgpu ?? createWebGl2(onGlRestored);
           } else {
             next = createWebGl2(onGlRestored);
           }
         } catch (err) {
           console.warn("Ghostty GPU recovery failed, scheduling retry:", err);
-          pendingTryWebGpu = false;
           retryAttempt += 1;
+          // Retry WebGL2 first; if WebGL2 keeps failing on macOS/Windows, reconsider WebGPU on later backoff attempts.
+          pendingTryWebGpu = !isLinux && retryAttempt >= 2;
           const delayMs = Math.min(
             GPU_RECOVERY_MAX_RETRY_DELAY_MS,
             baseRetryDelayMs * (2 ** Math.min(retryAttempt - 1, 5))
@@ -1394,12 +1401,12 @@ export async function createGhosttyGpuHub(deps: GhosttyGpuHubDeps = {}): Promise
           }
           return;
         }
-        retryAttempt = 0;
         // If another loss arrived while creating `next`, release it and retry instead of installing a lost backend.
         if (pendingTryWebGpu !== null) {
           next.dispose?.();
           continue;
         }
+        retryAttempt = 0;
         backend = next;
         notifyRestored();
       }
@@ -1411,9 +1418,16 @@ export async function createGhosttyGpuHub(deps: GhosttyGpuHubDeps = {}): Promise
     }
   }
 
-  const gpuRenderer = isLinux ? null : await createWebGpu(() => {
-    requestRecover(true);
-  });
+  let gpuRenderer: GhosttyGpuBackend | null = null;
+  if (!isLinux) {
+    try {
+      gpuRenderer = await createWebGpu(() => {
+        requestRecover(true);
+      });
+    } catch (gpuErr) {
+      console.warn("Ghostty WebGPU init failed, falling back to WebGL2:", gpuErr);
+    }
+  }
   backend = gpuRenderer ?? createWebGl2(onGlRestored);
   initialized = true;
   if (pendingTryWebGpu !== null) {

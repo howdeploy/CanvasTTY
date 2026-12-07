@@ -18,6 +18,7 @@ import { t } from "../../lib/i18n";
 import { PROVIDERS } from "../../lib/providers";
 import { directoryPathFromClipboard } from "../../lib/directoryPathFromClipboard";
 import { LaunchOptionsSection } from "./LaunchOptionsSection";
+import { AccountProfilePicker } from "./AccountProfilePicker";
 import {
   availableProfiles,
   BYPASS_CHANGES_NOTHING,
@@ -439,7 +440,7 @@ export function AgentLaunchDialog({
 
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
+      if (event.target === event.currentTarget && !event.currentTarget.querySelector(".launch-account-profile__menu:popover-open")) onClose();
     }}>
       <section ref={dialogRef} className="launch-dialog" role="dialog" aria-modal="true" aria-label={isTerminal ? t(locale, "launchTerminal") : `${t(locale, "launchAgent")}: ${PROVIDERS[provider].label}`}>
         <div className="launch-dialog__toolbar">
@@ -707,14 +708,9 @@ export function AgentLaunchDialog({
         )}
 
         {!isTerminal && AGENT_ACCOUNT_HOME_VARIABLES[provider] && accountProfiles.length > 0 && (
-          <label className="launch-account-profile">
-            <span>{t(locale, "accountProfileChoose")}</span>
-            <select className="setting-select" value={accountProfileId} disabled={busy || !localAccountAllowed} onChange={event => setAccountProfileId(event.target.value)}>
-              <option value="">{t(locale, "accountProfileDefault")}</option>
-              {accountProfiles.map(account => <option key={account.id} value={account.id}>{account.name}</option>)}
-            </select>
-            {!localAccountAllowed && <small>{t(locale, "accountProfileLocalOnly")}</small>}
-          </label>
+          <AccountProfilePicker key={provider} profiles={accountProfiles} value={accountProfileId}
+            disabled={busy || !localAccountAllowed} unavailableReason={!localAccountAllowed ? t(locale, "accountProfileLocalOnly") : undefined}
+            locale={locale} onChange={setAccountProfileId} />
         )}
 
         {!isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>

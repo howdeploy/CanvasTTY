@@ -172,8 +172,8 @@ function mountAccountDialog(t) {
   return {
     props, launches, render,
     get tree() { return tree; },
-    select() { return findAll(tree, node => node.type === "select" && node.props.className === "setting-select")[0]; },
-    choose(id) { this.select().props.onChange({ target: { value: id } }); render(); },
+    select() { return findAll(tree, node => node.type?.name === "AccountProfilePicker")[0]; },
+    choose(id) { this.select().props.onChange(id); render(); },
     submit() { findAll(tree, node => node.type === "button" && node.props.className === "launch-submit")[0].props.onClick(); },
     environment(choice) { findAll(tree, node => typeof node.props?.onEnvironmentChange === "function")[0].props.onEnvironmentChange(choice); render(); render(); }
   };
@@ -181,13 +181,25 @@ function mountAccountDialog(t) {
 
 test("account picker offers matching enabled accounts and forwards the selected profile to launch", async (t) => {
   const dialog = mountAccountDialog(t);
-  assert.deepEqual(findAll(dialog.select(), node => node.type === "option").map(node => node.props.value), ["", "codex-one", "codex-two"]);
+  assert.deepEqual(dialog.select().props.profiles.map(profile => profile.id), ["codex-one", "codex-two"]);
   dialog.choose("codex-two");
   dialog.submit();
   await tick();
   assert.equal(dialog.launches.length, 1);
   assert.equal(dialog.launches[0][0], "codex");
   assert.equal(dialog.launches[0][6], "codex-two");
+});
+
+test("the launcher backdrop leaves the first dismissal to an open account menu", (t) => {
+  const dialog = mountAccountDialog(t);
+  let closed = 0, menuOpen = true;
+  dialog.props.onClose = () => { closed++; };
+  const backdrop = { querySelector: () => menuOpen ? {} : null };
+  dialog.render().props.onMouseDown({ target: backdrop, currentTarget: backdrop });
+  assert.equal(closed, 0, "an open popup owns the first backdrop click");
+  menuOpen = false;
+  dialog.render().props.onMouseDown({ target: backdrop, currentTarget: backdrop });
+  assert.equal(closed, 1, "a later backdrop click still closes the launcher");
 });
 
 test("local account choice clears for plugin environments and is not restored implicitly", async (t) => {
@@ -225,5 +237,5 @@ test("switching agent resets the account picker to that CLI's default", (t) => {
   dialog.props.provider = "claude";
   dialog.render(); dialog.render();
   assert.equal(dialog.select().props.value, "");
-  assert.deepEqual(findAll(dialog.select(), node => node.type === "option").map(node => node.props.value), ["", "claude-work"]);
+  assert.deepEqual(dialog.select().props.profiles.map(profile => profile.id), ["claude-work"]);
 });

@@ -199,6 +199,8 @@ export class GhosttyTerminalEngine {
   private cachedMemoryBuffer: ArrayBuffer | null = null;
   private cachedDv: DataView | null = null;
   private cachedU8: Uint8Array | null = null;
+  private readonly palette = new Uint8Array(768);
+  private readonly macosOptionAsAlt: boolean;
 
   constructor(
     exports: GhosttyWasmExports,
@@ -214,6 +216,7 @@ export class GhosttyTerminalEngine {
     this.cols = Math.max(2, options.cols);
     this.rows = Math.max(1, options.rows);
     this.themeColors = options.theme;
+    this.macosOptionAsAlt = Boolean(options.macosOptionAsAlt);
 
     this.opaqueSlot = this.ex.ghostty_wasm_alloc_opaque();
     this.rowIterSlot = this.ex.ghostty_wasm_alloc_opaque();
@@ -260,7 +263,7 @@ export class GhosttyTerminalEngine {
     this.setDefaultCursorStyle(GhosttyCursorStyle.BLOCK, true);
     this.setThemeColors(options.theme);
     if (options.macosOptionAsAlt !== undefined) {
-      this.u8()[this.scratchPtr] = options.macosOptionAsAlt ? 1 : 0;
+      this.dv().setInt32(this.scratchPtr, options.macosOptionAsAlt ? 1 : 0, true);
       this.ex.ghostty_key_encoder_set(this.keyEncoder, GhosttyKeyEncoderOption.MACOS_OPTION_AS_ALT, this.scratchPtr);
     }
   }
@@ -618,11 +621,8 @@ export class GhosttyTerminalEngine {
         }
       : this.themeColors.cursor;
 
-    // Copy 256-color palette locally (offset 14, 768 bytes)
-    const palette = new Uint8Array(768);
-    palette.set(colU8.subarray(this.scratchPtr + 14, this.scratchPtr + 14 + 768));
-
     if (dirty !== GhosttyRenderStateDirty.FALSE || this.cachedRows.length !== rows) {
+      this.palette.set(colU8.subarray(this.scratchPtr + 14, this.scratchPtr + 14 + 768));
       const rebuildAll = dirty === GhosttyRenderStateDirty.FULL || this.cachedRows.length !== rows;
       if (this.cachedRows.length !== rows) {
         this.cachedRows = new Array<GhosttyRowRenderData>(rows);
@@ -649,7 +649,7 @@ export class GhosttyTerminalEngine {
             if (this.ex.ghostty_render_state_row_get(this.rowIter, GhosttyRenderStateRowData.CELLS, this.cellsSlot) === GHOSTTY_SUCCESS) {
               let col = 0;
               while (this.ex.ghostty_render_state_row_cells_next(this.cellsHandle) && col < cols) {
-                const cell = this.readCurrentCell(col, fgDefault, bgDefault, palette);
+                const cell = this.readCurrentCell(col, fgDefault, bgDefault, this.palette);
                 cells.push(cell);
                 if (cell.wide !== GhosttyCellWide.SPACER_TAIL && cell.wide !== GhosttyCellWide.SPACER_HEAD) {
                   plainText += cell.text || " ";
@@ -870,7 +870,7 @@ export class GhosttyTerminalEngine {
     }
 
     const strPtr = this.scratchPtr + 16; // GhosttyString { ptr: u32, len: u32 }
-    if (isPrintable && !event.ctrlKey && !event.metaKey) {
+    if (isPrintable && !event.ctrlKey && !event.metaKey && !(this.macosOptionAsAlt && event.altKey)) {
       const utf8 = textEncoder.encode(event.key);
       if (utf8.length <= UTF8_BUF_SIZE) {
         this.u8().set(utf8, this.utf8Ptr);
@@ -890,27 +890,62 @@ export class GhosttyTerminalEngine {
       if (event.getModifierState?.("CapsLock")) consumedMods |= GhosttyMods.CAPS_LOCK;
       this.ex.ghostty_key_event_set_consumed_mods(this.keyEvent, consumedMods);
     } else {
-      this.dv().setUint32(strPtr, 0, true);
-      this.dv().setUint32(strPtr + 4, 0, true);
-      this.ex.ghostty_key_event_set_utf8(this.keyEvent, strPtr);
-      this.ex.ghostty_key_event_set_consumed_mods(this.keyEvent, 0);
-      if (event.code.startsWith("Key") && event.code.length === 4) {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, event.code.charCodeAt(3) + 32);
-      } else if (event.code.startsWith("Digit") && event.code.length === 6) {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, event.code.charCodeAt(5));
-      } else if (event.code === "BracketLeft") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 91);
-      } else if (event.code === "BracketRight") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 93);
-      } else if (event.code === "Backslash") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 92);
-      } else if (event.code === "Slash") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 47);
-      } else if (event.code === "Minus") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 45);
+      let consumedMods = 0;
+      if (
+        event.ctrlKey &&
+        event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        (event.key === "_" || event.key === "^")
+      ) {
+        const utf8 = textEncoder.encode(event.key);
+        if (utf8.length <= UTF8_BUF_SIZE) {
+          this.u8().set(utf8, this.utf8Ptr);
+          this.dv().setUint32(strPtr, this.utf8Ptr, true);
+          this.dv().setUint32(strPtr + 4, utf8.length, true);
+          consumedMods = GhosttyMods.SHIFT;
+        } else {
+          this.dv().setUint32(strPtr, 0, true);
+          this.dv().setUint32(strPtr + 4, 0, true);
+        }
       } else {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 0);
+        this.dv().setUint32(strPtr, 0, true);
+        this.dv().setUint32(strPtr + 4, 0, true);
       }
+      this.ex.ghostty_key_event_set_utf8(this.keyEvent, strPtr);
+      this.ex.ghostty_key_event_set_consumed_mods(this.keyEvent, consumedMods);
+
+      let unshiftedCp = 0;
+      if (event.code.startsWith("Key") && event.code.length === 4) {
+        unshiftedCp = event.code.charCodeAt(3) + 32;
+      } else if (event.code.startsWith("Digit") && event.code.length === 6) {
+        unshiftedCp = event.code.charCodeAt(5);
+      } else if (event.code === "Backquote") {
+        unshiftedCp = 96;
+      } else if (event.code === "Minus") {
+        unshiftedCp = 45;
+      } else if (event.code === "Equal") {
+        unshiftedCp = 61;
+      } else if (event.code === "BracketLeft") {
+        unshiftedCp = 91;
+      } else if (event.code === "BracketRight") {
+        unshiftedCp = 93;
+      } else if (event.code === "Backslash") {
+        unshiftedCp = 92;
+      } else if (event.code === "Semicolon") {
+        unshiftedCp = 59;
+      } else if (event.code === "Quote") {
+        unshiftedCp = 39;
+      } else if (event.code === "Comma") {
+        unshiftedCp = 44;
+      } else if (event.code === "Period") {
+        unshiftedCp = 46;
+      } else if (event.code === "Slash") {
+        unshiftedCp = 47;
+      } else if (event.code === "Space") {
+        unshiftedCp = 32;
+      }
+      this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, unshiftedCp);
     }
 
     const outLenPtr = this.scratchPtr;

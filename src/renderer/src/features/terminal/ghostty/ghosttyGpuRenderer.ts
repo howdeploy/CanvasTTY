@@ -154,6 +154,7 @@ function buildFrameInstances(
   const cursor = frame.cursor;
   const cursorVisibleNow = cursor.hasValue && cursor.visible && (!focused || !cursor.blinking || cursorBlinkVisible);
   const isBlockCursor = cursorVisibleNow && focused && cursor.style === GhosttyCursorStyle.BLOCK;
+  const cursorCol = cursor.wideTail && cursor.x > 0 ? cursor.x - 1 : cursor.x;
 
   // 2. Per-row backgrounds, ASCII readability pills, selection, underlines, and glyphs
   for (let rowIdx = 0; rowIdx < frame.rowList.length; rowIdx += 1) {
@@ -286,10 +287,10 @@ function buildFrameInstances(
       const cellX = c * cw;
 
       const cellSpan = cell.wide === GhosttyCellWide.WIDE ? 2 : 1;
-      const onBlockCursor = isBlockCursor && cursor.y === rowIdx && (c === cursor.x || (cursor.wideTail && c === cursor.x + 1));
+      const onBlockCursor = isBlockCursor && cursor.y === rowIdx && c === cursorCol;
 
       // Draw block cursor background before glyph so glyph renders in inverted contrast on top
-      if (isBlockCursor && cursor.y === rowIdx && c === cursor.x) {
+      if (isBlockCursor && cursor.y === rowIdx && c === cursorCol) {
         const curW = cellSpan * cw;
         builder.pushRect(
           cellX,
@@ -383,18 +384,20 @@ function buildFrameInstances(
 
   // 4. Non-block or unfocused cursor overlays
   if (cursorVisibleNow && !isBlockCursor) {
-    const cx = cursor.x * cw;
+    const cx = cursorCol * cw;
     const cy = cursor.y * ch;
+    const curCell = frame.rowList[cursor.y]?.cells[cursorCol];
+    const curW = (curCell?.wide === GhosttyCellWide.WIDE ? 2 : 1) * cw;
     const cr = frame.cursorColor.r / 255;
     const cg = frame.cursorColor.g / 255;
     const cb = frame.cursorColor.b / 255;
     if (!focused || cursor.style === GhosttyCursorStyle.BLOCK_HOLLOW) {
-      builder.pushRect(cx, cy, cw, ch, cr, cg, cb, 0.8, RECT_TYPE_HOLLOW_BOX, strokePx);
+      builder.pushRect(cx, cy, curW, ch, cr, cg, cb, 0.8, RECT_TYPE_HOLLOW_BOX, strokePx);
     } else if (cursor.style === GhosttyCursorStyle.BAR) {
       builder.pushRect(cx, cy, Math.max(2, Math.round(2 * dpr)), ch, cr, cg, cb, 0.95);
     } else if (cursor.style === GhosttyCursorStyle.UNDERLINE) {
       const uh = Math.max(2, Math.round(2 * dpr));
-      builder.pushRect(cx, cy + ch - uh, cw, uh, cr, cg, cb, 0.95);
+      builder.pushRect(cx, cy + ch - uh, curW, uh, cr, cg, cb, 0.95);
     }
   }
 }
@@ -749,7 +752,7 @@ interface WgGpuCommandEncoder {
 }
 interface WgGpuQueue {
   writeBuffer(buffer: WgGpuBuffer, bufferOffset: number, data: ArrayBuffer | ArrayBufferView, dataOffset?: number, size?: number): void;
-  copyExternalImageToTexture(source: { source: HTMLCanvasElement }, destination: { texture: WgGpuTexture }, copySize: [number, number]): void;
+  copyExternalImageToTexture(source: { source: HTMLCanvasElement; origin?: [number, number] }, destination: { texture: WgGpuTexture; origin?: [number, number] }, copySize: [number, number]): void;
   submit(commands: unknown[]): void;
 }
 interface WgGpuDevice {
@@ -784,7 +787,7 @@ interface WebGpuSharedRenderer {
   releaseCanvas(canvas: HTMLCanvasElement): void;
 }
 
-async function createWebGpuRenderer(): Promise<WebGpuSharedRenderer | null> {
+async function createWebGpuRenderer(onLost?: () => void): Promise<WebGpuSharedRenderer | null> {
   const gpu = (navigator as unknown as { gpu?: WgGpuNavigator }).gpu;
   if (!gpu) return null;
   let adapter: WgGpuAdapter | null = null;
@@ -819,7 +822,7 @@ async function createWebGpuRenderer(): Promise<WebGpuSharedRenderer | null> {
   let deviceLost = false;
   void device.lost.then(() => {
     deviceLost = true;
-    sharedHubPromise = null;
+    onLost?.();
   });
 
   const builder = new InstanceBufferBuilder();
@@ -941,12 +944,25 @@ async function createWebGpuRenderer(): Promise<WebGpuSharedRenderer | null> {
       });
       uploadedVersion = -1;
     }
-    if (uploadedAtlas !== atlas || uploadedVersion !== atlas.version || uploadedGen !== atlas.generation) {
+    if (uploadedAtlas !== atlas || uploadedGen !== atlas.generation) {
       device.queue.copyExternalImageToTexture(
         { source: atlas.canvas },
         { texture: atlasTexture },
         [atlas.width, atlas.height]
       );
+      atlas.consumeDirtyBand();
+      uploadedAtlas = atlas;
+      uploadedVersion = atlas.version;
+      uploadedGen = atlas.generation;
+    } else if (uploadedVersion !== atlas.version) {
+      const band = atlas.consumeDirtyBand();
+      if (band) {
+        device.queue.copyExternalImageToTexture(
+          { source: atlas.canvas, origin: [0, band.y] },
+          { texture: atlasTexture, origin: [0, band.y] },
+          [atlas.width, band.height]
+        );
+      }
       uploadedAtlas = atlas;
       uploadedVersion = atlas.version;
       uploadedGen = atlas.generation;
@@ -1078,10 +1094,16 @@ function createProgram(gl: WebGL2RenderingContext, vsSource: string, fsSource: s
   return program;
 }
 
-function createWebGl2Renderer(): WebGl2SharedRenderer {
+function createWebGl2Renderer(onRestored?: () => void): WebGl2SharedRenderer {
   const offscreen = document.createElement("canvas");
   offscreen.width = 1;
   offscreen.height = 1;
+  offscreen.addEventListener("webglcontextlost", (e) => {
+    e.preventDefault();
+  });
+  offscreen.addEventListener("webglcontextrestored", () => {
+    onRestored?.();
+  });
   const gl = offscreen.getContext("webgl2", {
     alpha: true,
     antialias: false,
@@ -1202,10 +1224,21 @@ function createWebGl2Renderer(): WebGl2SharedRenderer {
       }
 
       if (builder.glyphCount > 0) {
-        if (uploadedAtlas !== atlas || uploadedVersion !== atlas.version || uploadedGen !== atlas.generation) {
+        if (uploadedAtlas !== atlas || uploadedGen !== atlas.generation) {
           gl.activeTexture(gl.TEXTURE0);
           gl.bindTexture(gl.TEXTURE_2D, atlasTex);
           gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas);
+          atlas.consumeDirtyBand();
+          uploadedAtlas = atlas;
+          uploadedVersion = atlas.version;
+          uploadedGen = atlas.generation;
+        } else if (uploadedVersion !== atlas.version) {
+          const band = atlas.consumeDirtyBand();
+          if (band) {
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, atlasTex);
+            gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, band.y, atlas.width, band.height, gl.RGBA, gl.UNSIGNED_BYTE, atlas.ctx.getImageData(0, band.y, atlas.width, band.height));
+          }
           uploadedAtlas = atlas;
           uploadedVersion = atlas.version;
           uploadedGen = atlas.generation;
@@ -1245,6 +1278,7 @@ export interface GhosttyGpuHub {
   acquireAtlas(metrics: GhosttyCellMetrics): GhosttyGlyphAtlas;
   render(canvas: HTMLCanvasElement, atlas: GhosttyGlyphAtlas, params: GhosttyRenderParams): void;
   releaseCanvas(canvas: HTMLCanvasElement): void;
+  onBackendRestored(listener: () => void): () => void;
 }
 
 let sharedHubPromise: Promise<GhosttyGpuHub> | null = null;
@@ -1263,12 +1297,49 @@ export function getGhosttyGpuHub(): Promise<GhosttyGpuHub> {
       // Use the single shared offscreen WebGL2 renderer directly on Linux; keep WebGPU primary on macOS/Windows.
       const isLinux = (typeof window !== "undefined" && window.canvasTTY?.window?.platform === "linux")
         || (typeof navigator !== "undefined" && /\bLinux\b/i.test(navigator.userAgent));
-      const gpuRenderer = isLinux ? null : await createWebGpuRenderer();
-      const backend: WebGpuSharedRenderer | WebGl2SharedRenderer = gpuRenderer ?? createWebGl2Renderer();
+      const restoreListeners = new Set<() => void>();
+      let recovering = false;
+
+      function notifyRestored(): void {
+        for (const listener of restoreListeners) {
+          listener();
+        }
+      }
+
+      function onGlRestored(): void {
+        void recover(false);
+      }
+
+      async function recover(tryWebGpu: boolean): Promise<void> {
+        if (recovering) return;
+        recovering = true;
+        try {
+          let next: WebGpuSharedRenderer | WebGl2SharedRenderer;
+          if (tryWebGpu && !isLinux) {
+            const webgpu = await createWebGpuRenderer(() => {
+              void recover(false);
+            });
+            next = webgpu ?? createWebGl2Renderer(onGlRestored);
+          } else {
+            next = createWebGl2Renderer(onGlRestored);
+          }
+          backend = next;
+          notifyRestored();
+        } finally {
+          recovering = false;
+        }
+      }
+
+      const gpuRenderer = isLinux ? null : await createWebGpuRenderer(() => {
+        void recover(true);
+      });
+      let backend: WebGpuSharedRenderer | WebGl2SharedRenderer = gpuRenderer ?? createWebGl2Renderer(onGlRestored);
       const atlases: GhosttyGlyphAtlas[] = [];
 
       return {
-        backendKind: backend.kind,
+        get backendKind(): GhosttyGpuBackendKind {
+          return backend.kind;
+        },
         acquireAtlas(metrics: GhosttyCellMetrics): GhosttyGlyphAtlas {
           const existing = atlases.find((a) => a.matches(metrics));
           if (existing) return existing;
@@ -1284,6 +1355,12 @@ export function getGhosttyGpuHub(): Promise<GhosttyGpuHub> {
         },
         releaseCanvas(canvas: HTMLCanvasElement): void {
           backend.releaseCanvas(canvas);
+        },
+        onBackendRestored(listener: () => void): () => void {
+          restoreListeners.add(listener);
+          return () => {
+            restoreListeners.delete(listener);
+          };
         },
       };
     })().catch((error) => {

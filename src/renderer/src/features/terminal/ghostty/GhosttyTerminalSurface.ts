@@ -9,11 +9,12 @@ import {
   type GhosttyThemeColors,
 } from "./ghosttyVt";
 import type { TerminalBufferLike, TerminalBufferLineLike } from "../terminalPinnedInput";
-import { parseTerminalFileLink } from "../../../../../shared/terminalFileLink";
+import { findTerminalFileLinks, parseTerminalFileLink } from "../../../../../shared/terminalFileLink";
+import { terminalLinkTarget } from "../terminalLinkTarget";
 import "./ghosttyTerminal.css";
 
 const URL_REGEX = /\bhttps?:\/\/[^\s<>"'`)\]]+/g;
-const FILE_LINK_REGEX = /(?:^|[\s([{"'`])((?:(?:[A-Za-z]:[\\/]|\/|~\/|\.\.?\/)?(?:[\w.@+-]+[\\/])*[\w.@+-]+\.[A-Za-z0-9]{1,12})(?::\d+(?::\d+)?)?)/g;
+const FILE_CHECK_TTL_MS = 1_000;
 
 const CURSOR_BLINK_MS = 530;
 const SCROLLBAR_MIN_THUMB_PX = 24;
@@ -93,12 +94,14 @@ export class GhosttyTerminalSurface {
   private cursorBlinkTimer: number | null = null;
   private renderRaf: number | null = null;
   private forceFullRender = true;
+  private unsubBackendRestored: (() => void) | null = null;
   private visualDirty = true;
   private syncRenderTimer: number | null = null;
   private syncHoldTimedOut = false;
   private ignoreSyncHoldOnce = false;
   private lastFrame: GhosttyFrameSnapshot | null = null;
   private searchMatches: GhosttySearchViewportMatch[] = [];
+  private activeSearchQuery = "";
   private hoverLink: LinkHit | null = null;
   private wheelRemainder = 0;
   private wheelLastTimestamp = 0;
@@ -112,6 +115,7 @@ export class GhosttyTerminalSurface {
   private selMoved = false;
   private selRectangle = false;
   private mouseButtonDown: number | null = null;
+  private linkClickStart: { col: number; row: number } | null = null;
   private scrollbarDragging = false;
   private scrollbarDragStartY = 0;
   private scrollbarDragStartOffset = 0;
@@ -133,7 +137,9 @@ export class GhosttyTerminalSurface {
   // Pending writes buffered during async WASM/GPU init
   private pendingWrites: Array<{ data: string; parsed?: () => void }> = [];
   private composing = false;
-  private fileCheckCache = new Map<string, boolean>();
+  private readonly suppressedKeyCodes = new Set<string>();
+  private fileCheckCache = new Map<string, { time: number; result: Promise<boolean>; ok?: boolean }>();
+  private hoverCell: { col: number; row: number } | null = null;
   private resizeObserver: ResizeObserver;
   private dprMediaQuery: MediaQueryList | null = null;
   private dprListener: (() => void) | null = null;
@@ -195,6 +201,12 @@ export class GhosttyTerminalSurface {
       if (this.disposed) return;
 
       this.hub = hub;
+      this.unsubBackendRestored = hub.onBackendRestored(() => {
+        if (!this.disposed) {
+          this.visualDirty = true;
+          this.scheduleRender(true);
+        }
+      });
       this.root.dataset.renderer = `ghostty-${hub.backendKind}`;
       this.atlas = hub.acquireAtlas(this.metrics);
 
@@ -292,6 +304,7 @@ export class GhosttyTerminalSurface {
     this.focused = false;
     this.visualDirty = true;
     this.stopCursorBlink();
+    this.suppressedKeyCodes.clear();
     if (document.activeElement === this.textarea) {
       this.textarea.blur();
     }
@@ -411,7 +424,6 @@ export class GhosttyTerminalSurface {
       const anchor = this.redrawScrollAnchor;
       const enteredSync = isSync || (!hasClearScrollback && combined.includes("\x1b[?2026h")) || syncOpenedAfterClear;
       anchor.inSync = anchor.inSync || enteredSync;
-      anchor.expiresAt = now + REDRAW_ANCHOR_TTL_MS;
       const syncEnded = !isSync && (syncClosedAfterClear || anchor.inSync || combined.includes("\x1b[?2026l"));
       if (syncEnded) this.restoreRedrawScrollAnchor();
     } else if (wasScrolledUp && !isAlt && !data.includes("\x1bc")) {
@@ -560,6 +572,7 @@ export class GhosttyTerminalSurface {
       this.clearSearch();
       return;
     }
+    this.activeSearchQuery = query;
     const result = this.engine.search(query, direction === "next" ? "next" : "prev");
     this.searchMatches = result.matches;
     this.opts.onSearchResults({ current: result.current, total: result.total });
@@ -570,6 +583,7 @@ export class GhosttyTerminalSurface {
 
   clearSearch(): void {
     if (!this.engine) return;
+    this.activeSearchQuery = "";
     this.engine.clearSearch();
     this.searchMatches = [];
     this.opts.onSearchResults({ current: 0, total: 0 });
@@ -702,14 +716,33 @@ export class GhosttyTerminalSurface {
     this.forceFullRender = false;
 
     const prevGen = this.atlas.generation;
+    const prev = this.lastFrame;
     const frame = this.engine.extractFrame(force);
+    let cursorChanged =
+      !prev ||
+      prev.cursor.hasValue !== frame.cursor.hasValue ||
+      prev.cursor.x !== frame.cursor.x ||
+      prev.cursor.y !== frame.cursor.y ||
+      prev.cursor.wideTail !== frame.cursor.wideTail ||
+      prev.cursor.visible !== frame.cursor.visible ||
+      prev.cursor.blinking !== frame.cursor.blinking ||
+      prev.cursor.style !== frame.cursor.style ||
+      prev.cursorColor.r !== frame.cursorColor.r ||
+      prev.cursorColor.g !== frame.cursorColor.g ||
+      prev.cursorColor.b !== frame.cursorColor.b;
     this.lastFrame = frame;
 
     const widthPx = frame.cols * this.metrics.cellWidthPx;
     const heightPx = frame.rows * this.metrics.cellHeightPx;
     const needsCanvasResize = this.canvas.width !== widthPx || this.canvas.height !== heightPx;
 
-    if (!force && !this.visualDirty && !needsCanvasResize && frame.dirty === GhosttyRenderStateDirty.FALSE) {
+    if (
+      !force &&
+      !this.visualDirty &&
+      !needsCanvasResize &&
+      frame.dirty === GhosttyRenderStateDirty.FALSE &&
+      !cursorChanged
+    ) {
       this.syncScrollbar();
       return;
     }
@@ -717,6 +750,10 @@ export class GhosttyTerminalSurface {
     this.visualDirty = false;
     if (needsCanvasResize) {
       this.syncCanvasSize(frame.cols, frame.rows);
+    }
+
+    if (this.activeSearchQuery) {
+      this.searchMatches = this.engine.readSearchResults().matches;
     }
 
     this.hub.render(this.canvas, this.atlas, {
@@ -779,8 +816,13 @@ export class GhosttyTerminalSurface {
   }
 
   private resetCursorBlink(): void {
+    const wasHidden = !this.cursorBlinkVisible;
     this.stopCursorBlink();
     this.cursorBlinkVisible = true;
+    if (wasHidden) {
+      this.visualDirty = true;
+      this.scheduleRender(false);
+    }
     if (!this.focused || !this.live) return;
     this.cursorBlinkTimer = window.setInterval(() => {
       if (!this.focused || !this.live || !this.lastFrame?.cursor.blinking) {
@@ -826,7 +868,34 @@ export class GhosttyTerminalSurface {
   // Link detection (OSC 8 hyperlinks + URLs + project file references)
   // ============================================================================
 
-  private detectLinkAt(col: number, row: number): LinkHit | null {
+  private checkFileLink(candidate: string): Promise<boolean> {
+    const now = Date.now();
+    const cached = this.fileCheckCache.get(candidate);
+    if (cached && now - cached.time < FILE_CHECK_TTL_MS) {
+      return cached.result;
+    }
+    let pending: Promise<boolean>;
+    try {
+      pending = Promise.resolve(this.opts.canOpenFile(candidate)).catch(() => false);
+    } catch {
+      pending = Promise.resolve(false);
+    }
+    const entry: { time: number; result: Promise<boolean>; ok?: boolean } = {
+      time: now,
+      result: pending,
+    };
+    void entry.result.then((ok) => {
+      entry.ok = ok;
+    });
+    this.fileCheckCache.set(candidate, entry);
+    if (this.fileCheckCache.size > 128) {
+      const oldest = this.fileCheckCache.keys().next();
+      if (!oldest.done) this.fileCheckCache.delete(oldest.value);
+    }
+    return entry.result;
+  }
+
+  private detectLinkAt(col: number, row: number, includePendingFile = false): LinkHit | null {
     if (!this.engine) return null;
 
     // 1. Native OSC 8 hyperlink from libghostty-vt
@@ -836,12 +905,17 @@ export class GhosttyTerminalSurface {
       let endCol = col;
       while (startCol > 0 && this.engine.getHyperlinkAtViewport(startCol - 1, row) === oscUri) startCol -= 1;
       while (endCol + 1 < this.cols && this.engine.getHyperlinkAtViewport(endCol + 1, row) === oscUri) endCol += 1;
+      const isFile = Boolean(parseTerminalFileLink(oscUri));
+      let target = oscUri;
+      if (!isFile) {
+        target = terminalLinkTarget(oscUri, { start: { x: startCol + 1, y: 1 }, end: { x: endCol + 1, y: 1 } }, { getLine: (i) => i === 0 ? { isWrapped: Boolean(this.lastFrame?.rowList[row]?.wrapped), translateToString: (_t, s = 0, e = this.cols) => this.engine!.getViewportLineText(row).slice(s, e) } : undefined }, this.cols);
+      }
       return {
         row,
         startCol,
         endCol,
-        kind: parseTerminalFileLink(oscUri) ? "file" : "url",
-        target: oscUri,
+        kind: isFile ? "file" : "url",
+        target,
       };
     }
 
@@ -866,37 +940,52 @@ export class GhosttyTerminalSurface {
       }
     }
 
-    // 3. File path link (verified via canOpenFile with small cache)
-    FILE_LINK_REGEX.lastIndex = 0;
-    while ((m = FILE_LINK_REGEX.exec(line.text)) !== null) {
-      const candidate = m[1];
-      const offsetInMatch = m[0].indexOf(candidate);
-      const start = m.index + offsetInMatch;
-      const end = start + candidate.length - 1;
-      if (index >= start && index <= end) {
-        const hit: LinkHit = { row, ...columnsFor(start, end), kind: "file", target: candidate };
-        const cached = this.fileCheckCache.get(candidate);
-        if (cached === true) {
-          return hit;
+    // 3. File path link (verified via canOpenFile with a small TTL cache)
+    const now = Date.now();
+    for (const link of findTerminalFileLinks(line.text)) {
+      if (!(index >= link.start && index < link.end)) continue;
+      const cached = this.fileCheckCache.get(link.text);
+      const cacheFresh = Boolean(cached && now - cached.time < FILE_CHECK_TTL_MS);
+      if (cacheFresh && cached?.ok === false) continue;
+      const hit: LinkHit = {
+        row,
+        ...columnsFor(link.start, link.end - 1),
+        kind: "file",
+        target: link.text,
+      };
+      if (includePendingFile || (cacheFresh && cached?.ok === true)) return hit;
+      void this.checkFileLink(link.text).then((ok) => {
+        if (!this.disposed && ok && this.hoverCell?.col === col && this.hoverCell?.row === row) {
+          this.hoverLink = hit;
+          this.visualDirty = true;
+          this.root.classList.add("ghostty-terminal--link-hover");
+          this.scheduleRender(false);
         }
-        if (cached === undefined) {
-          this.fileCheckCache.set(candidate, false);
-          if (this.fileCheckCache.size > 200) this.fileCheckCache.clear();
-          void this.opts.canOpenFile(candidate).then((ok) => {
-            if (this.disposed) return;
-            this.fileCheckCache.set(candidate, ok);
-            if (ok) {
-              this.hoverLink = hit;
-              this.visualDirty = true;
-              this.root.classList.add("ghostty-terminal--link-hover");
-              this.scheduleRender(false);
-            }
-          });
-        }
-      }
+      });
     }
 
     return null;
+  }
+
+  private activateLinkAt(event: MouseEvent, col: number, row: number): void {
+    const hit = this.detectLinkAt(col, row, true);
+    if (!hit) return;
+    if (hit.kind === "url") {
+      event.preventDefault();
+      event.stopPropagation();
+      this.opts.onOpenUrl(hit.target);
+      return;
+    }
+    const cached = this.fileCheckCache.get(hit.target);
+    if (cached && Date.now() - cached.time < FILE_CHECK_TTL_MS && cached.ok === true) {
+      this.opts.onOpenFile(event, hit.target);
+      return;
+    }
+    void this.checkFileLink(hit.target).then((ok) => {
+      if (!this.disposed && ok) {
+        this.opts.onOpenFile(event, hit.target);
+      }
+    });
   }
 
   // ============================================================================
@@ -1009,6 +1098,7 @@ export class GhosttyTerminalSurface {
     this.visualDirty = true;
     this.composing = false;
     this.stopCursorBlink();
+    this.suppressedKeyCodes.clear();
     if (!this.opts.getSuppressFocusReport()) {
       const seq = this.engine?.encodeFocusEvent(false);
       if (seq) this.opts.onData(seq, true);
@@ -1060,6 +1150,7 @@ export class GhosttyTerminalSurface {
     // Run CanvasTTY's custom shortcut handler first (copy, paste, search, page scroll, Codex keys, etc.)
     const allowDefault = this.opts.customKeyEventHandler(event);
     if (!allowDefault) {
+      this.suppressedKeyCodes.add(event.code);
       this.textarea.value = "";
       return;
     }
@@ -1100,6 +1191,7 @@ export class GhosttyTerminalSurface {
   };
 
   private readonly onKeyUp = (event: KeyboardEvent): void => {
+    if (this.suppressedKeyCodes.delete(event.code)) return;
     if (!this.engine || event.isComposing || this.composing) return;
     const encoded = this.engine.encodeKeyEvent(event, "release");
     if (encoded) {
@@ -1123,6 +1215,12 @@ export class GhosttyTerminalSurface {
 
     const bypassMouseReporting = event.shiftKey || (this.opts.isMacOS && event.altKey && this.opts.getCopyOnSelect());
     if (this.engine.isMouseTracking() && !bypassMouseReporting) {
+      const linkModifier = this.opts.isMacOS ? event.metaKey : event.ctrlKey;
+      if (event.button === 0 && (this.detectLinkAt(pos.col, pos.row, true) !== null || linkModifier)) {
+        this.linkClickStart = { col: pos.col, row: pos.row };
+        event.preventDefault();
+        return;
+      }
       const btn = this.domButtonToGhostty(event.button);
       this.mouseButtonDown = btn;
       const seq = this.engine.encodeMouseEvent({
@@ -1167,6 +1265,7 @@ export class GhosttyTerminalSurface {
   private readonly onPointerMove = (event: PointerEvent): void => {
     if (!this.engine) return;
     const pos = this.clientToSurfacePx(event.clientX, event.clientY);
+    this.hoverCell = { col: pos.col, row: pos.row };
 
     if (this.selecting) {
       this.selPointerClientX = event.clientX;
@@ -1211,6 +1310,15 @@ export class GhosttyTerminalSurface {
     if (!this.engine) return;
     const pos = this.clientToSurfacePx(event.clientX, event.clientY);
 
+    if (this.linkClickStart !== null) {
+      const start = this.linkClickStart;
+      this.linkClickStart = null;
+      if (event.type !== "pointercancel" && start.col === pos.col && start.row === pos.row) {
+        this.activateLinkAt(event, pos.col, pos.row);
+      }
+      return;
+    }
+
     if (this.mouseButtonDown !== null) {
       const btn = this.mouseButtonDown;
       this.mouseButtonDown = null;
@@ -1252,20 +1360,14 @@ export class GhosttyTerminalSurface {
         this.engine.clearSelection();
         this.scheduleRender(true);
       }
-      const hit = this.detectLinkAt(pos.col, pos.row);
-      if (hit) {
-        if (hit.kind === "file") {
-          this.opts.onOpenFile(event, hit.target);
-        } else {
-          event.preventDefault();
-          event.stopPropagation();
-          this.opts.onOpenUrl(hit.target);
-        }
+      if (event.type !== "pointercancel") {
+        this.activateLinkAt(event, pos.col, pos.row);
       }
     }
   };
 
   private readonly onPointerLeave = (): void => {
+    this.hoverCell = null;
     if (this.hoverLink) {
       this.hoverLink = null;
       this.visualDirty = true;
@@ -1554,6 +1656,8 @@ export class GhosttyTerminalSurface {
       this.dprMediaQuery.removeEventListener("change", this.dprListener);
     }
     this.detachDomListeners();
+    this.unsubBackendRestored?.();
+    this.unsubBackendRestored = null;
     this.hub?.releaseCanvas(this.canvas);
     this.engine?.dispose();
     this.engine = null;

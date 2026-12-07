@@ -115,7 +115,11 @@ export class GhosttyTerminalSurface {
   private selMoved = false;
   private selRectangle = false;
   private mouseButtonDown: number | null = null;
-  private linkClickStart: { col: number; row: number } | null = null;
+  private linkClickStart: {
+    col: number;
+    row: number;
+    fallbackMouse?: { pressSeq: string; button: number };
+  } | null = null;
   private scrollbarDragging = false;
   private scrollbarDragStartY = 0;
   private scrollbarDragStartOffset = 0;
@@ -987,9 +991,12 @@ export class GhosttyTerminalSurface {
     return null;
   }
 
-  private activateLinkAt(event: MouseEvent, col: number, row: number): void {
+  private activateLinkAt(event: MouseEvent, col: number, row: number, onRejected?: () => void): void {
     const hit = this.detectLinkAt(col, row, true);
-    if (!hit) return;
+    if (!hit) {
+      onRejected?.();
+      return;
+    }
     if (hit.kind === "url") {
       event.preventDefault();
       event.stopPropagation();
@@ -1002,8 +1009,11 @@ export class GhosttyTerminalSurface {
       return;
     }
     void this.checkFileLink(hit.target).then((ok) => {
-      if (!this.disposed && ok) {
+      if (this.disposed) return;
+      if (ok) {
         this.opts.onOpenFile(event, hit.target);
+      } else {
+        onRejected?.();
       }
     });
   }
@@ -1228,6 +1238,7 @@ export class GhosttyTerminalSurface {
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (!this.engine) return;
+    this.linkClickStart = null;
     if ((event.target as HTMLElement).closest(".ghostty-terminal__scrollbar")) return;
 
     this.focus();
@@ -1236,8 +1247,31 @@ export class GhosttyTerminalSurface {
     const bypassMouseReporting = event.shiftKey || (this.opts.isMacOS && event.altKey && this.opts.getCopyOnSelect());
     if (this.engine.isMouseTracking() && !bypassMouseReporting) {
       const linkModifier = this.opts.isMacOS ? event.metaKey : event.ctrlKey;
-      if (event.button === 0 && this.detectLinkAt(pos.col, pos.row, linkModifier) !== null) {
-        this.linkClickStart = { col: pos.col, row: pos.row };
+      const hit = event.button === 0 ? this.detectLinkAt(pos.col, pos.row, linkModifier) : null;
+      if (hit !== null) {
+        const cached = hit.kind === "file" ? this.fileCheckCache.get(hit.target) : undefined;
+        const confirmedFile = cached !== undefined && Date.now() - cached.time < FILE_CHECK_TTL_MS && cached.ok === true;
+        let fallbackMouse: { pressSeq: string; button: number } | undefined;
+        if (hit.kind === "file" && !confirmedFile) {
+          const btn = this.domButtonToGhostty(event.button);
+          const pressSeq = this.engine.encodeMouseEvent({
+            action: "press",
+            button: btn,
+            xPx: pos.xCss * this.metrics.dpr,
+            yPx: pos.yCss * this.metrics.dpr,
+            screenWidth: this.canvas.width,
+            screenHeight: this.canvas.height,
+            cellWidth: this.metrics.cellWidthPx,
+            cellHeight: this.metrics.cellHeightPx,
+            shift: event.shiftKey,
+            ctrl: event.ctrlKey,
+            alt: event.altKey,
+            meta: event.metaKey,
+            anyButtonPressed: true,
+          });
+          if (pressSeq) fallbackMouse = { pressSeq, button: btn };
+        }
+        this.linkClickStart = { col: pos.col, row: pos.row, fallbackMouse };
         event.preventDefault();
         return;
       }
@@ -1334,7 +1368,28 @@ export class GhosttyTerminalSurface {
       const start = this.linkClickStart;
       this.linkClickStart = null;
       if (event.type !== "pointercancel" && start.col === pos.col && start.row === pos.row) {
-        this.activateLinkAt(event, pos.col, pos.row);
+        const fallback = start.fallbackMouse;
+        const forwardFallback = fallback ? (): void => {
+          if (this.disposed || !this.engine?.isMouseTracking()) return;
+          this.opts.onData(fallback.pressSeq, false);
+          const releaseSeq = this.engine.encodeMouseEvent({
+            action: "release",
+            button: fallback.button,
+            xPx: pos.xCss * this.metrics.dpr,
+            yPx: pos.yCss * this.metrics.dpr,
+            screenWidth: this.canvas.width,
+            screenHeight: this.canvas.height,
+            cellWidth: this.metrics.cellWidthPx,
+            cellHeight: this.metrics.cellHeightPx,
+            shift: event.shiftKey,
+            ctrl: event.ctrlKey,
+            alt: event.altKey,
+            meta: event.metaKey,
+            anyButtonPressed: false,
+          });
+          if (releaseSeq) this.opts.onData(releaseSeq, false);
+        } : undefined;
+        this.activateLinkAt(event, pos.col, pos.row, forwardFallback);
       }
       return;
     }
@@ -1388,6 +1443,7 @@ export class GhosttyTerminalSurface {
 
   private readonly onPointerLeave = (): void => {
     this.hoverCell = null;
+    this.linkClickStart = null;
     if (this.hoverLink) {
       this.hoverLink = null;
       this.visualDirty = true;

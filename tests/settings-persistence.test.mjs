@@ -31,13 +31,18 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function createAppPersistSettings(update) {
+async function createAppSettingsHandlers(update, recheck = async () => ({ availability: null, settings: {} })) {
   const source = await readFile(new URL("../src/renderer/src/App.tsx", import.meta.url), "utf8");
-  const start = source.indexOf("  const persistSettings =");
-  const end = source.indexOf("  const saveSettings =", start);
-  const code = transformSync(source.slice(start, end), { loader: "ts", target: "esnext" }).code;
+  const persistStart = source.indexOf("  const persistSettings =");
+  const persistEnd = source.indexOf("  const saveSettings =", persistStart);
+  const recheckStart = source.indexOf("  const recheckAgentClis =", persistEnd);
+  const recheckEnd = source.indexOf("  const createSession =", recheckStart);
+  const code = transformSync(
+    `${source.slice(persistStart, persistEnd)}\n${source.slice(recheckStart, recheckEnd)}`,
+    { loader: "ts", target: "esnext" }
+  ).code;
   const applied = [];
-  const persistSettings = new Function(
+  const handlers = new Function(
     "useCallback",
     "settingsSaveSequenceRef",
     "minFallbackSettingsSequenceRef",
@@ -47,7 +52,11 @@ async function createAppPersistSettings(update) {
     "persistSettingsUpdate",
     "window",
     "setSettings",
-    `${code}; return persistSettings;`
+    "setAgentAvailability",
+    "setLimits",
+    "setLimitsLoadState",
+    "setLimitsRevision",
+    `${code}; return { persistSettings, recheckAgentClis };`
   )(
     (fn) => fn,
     { current: 0 },
@@ -56,15 +65,23 @@ async function createAppPersistSettings(update) {
     { current: null },
     { current: false },
     persistSettingsUpdate,
-    { canvasTTY: { settings: { update } } },
-    (next) => applied.push(next)
+    { canvasTTY: { settings: { update }, agents: { recheck } } },
+    (next) => applied.push(next),
+    () => {},
+    () => {},
+    () => {},
+    () => {}
   );
-  return { persistSettings, applied };
+  return { ...handlers, applied };
 }
 
 test("persistSettings applies the newest confirmed snapshot when the latest save fails while older saves are still in flight", async () => {
   const queue = [];
-  const { persistSettings, applied } = await createAppPersistSettings(() => queue.shift().promise);
+  const recheckQueue = [];
+  const { persistSettings, recheckAgentClis, applied } = await createAppSettingsHandlers(
+    () => queue.shift().promise,
+    () => recheckQueue.shift().promise
+  );
 
   const a = deferred();
   const b = deferred();
@@ -134,4 +151,21 @@ test("persistSettings applies the newest confirmed snapshot when the latest save
   e1.resolve(snap1);
   await pE1;
   assert.deepEqual(applied, [snap2], "older in-flight reply must not revert the newer applied snapshot");
+
+  // A CLI recheck started before a newer settings save cannot invalidate or overwrite that save.
+  applied.length = 0;
+  const r1 = deferred();
+  const s1 = deferred();
+  recheckQueue.push(r1);
+  queue.push(s1);
+  const snapRecheck = { defaultLaunchProfile: "auto" };
+  const snapProfile = { defaultLaunchProfile: "yolo" };
+  const pRecheck = recheckAgentClis();
+  const pProfile = persistSettings({ defaultLaunchProfile: "yolo" });
+  r1.resolve({ availability: null, settings: snapRecheck });
+  await pRecheck;
+  assert.deepEqual(applied, [], "recheck reply must not apply over a newer pending save");
+  s1.resolve(snapProfile);
+  await pProfile;
+  assert.deepEqual(applied, [snapProfile], "newer settings save still applies after earlier recheck finishes");
 });

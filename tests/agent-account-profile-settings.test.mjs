@@ -65,9 +65,9 @@ test("account form explicitly saves custom name, home, executable and visibility
     id: "generated", name: "Account Three", provider: "codex", homePath: "~/.codex-three", binaryPath: "/opt/codex/bin/codex",
     launcherEnabled: true, limitsEnabled: true
   });
-  assert.deepEqual(ui.writes[0].homeLauncherProviders, ["codex"]);
-  assert.deepEqual(ui.writes[0].homeLimitProviders, ["codex"]);
-  assert.deepEqual(ui.writes[0].canvasLauncherItems, ["terminal", "codex"]);
+  assert.equal(ui.writes[0].homeLauncherProviders, undefined);
+  assert.equal(ui.writes[0].homeLimitProviders, undefined);
+  assert.equal(ui.writes[0].canvasLauncherItems, undefined);
   assert.equal(ui.form(), undefined, "successful save closes the draft");
   assert.equal(findAll(ui.tree, node => node.type === "strong" && node.props.children === "Account Three").length, 1);
 });
@@ -131,9 +131,9 @@ test("editing and removing one profile do not reactivate another provider's visi
   ui.render();
   assert.equal(ui.writes.length, 2);
   for (const patch of ui.writes) {
-    assert.deepEqual(patch.homeLauncherProviders, []);
-    assert.deepEqual(patch.homeLimitProviders, []);
-    assert.deepEqual(patch.canvasLauncherItems, ["terminal"]);
+    assert.equal(patch.homeLauncherProviders, undefined);
+    assert.equal(patch.homeLimitProviders, undefined);
+    assert.equal(patch.canvasLauncherItems, undefined);
   }
   assert.deepEqual(ui.props.settings.agentAccountProfiles.map(profile => profile.id), ["claude-other"]);
 });
@@ -150,8 +150,8 @@ test("launcher and usage flags save independently", async (t) => {
   ui.render();
   assert.equal(ui.writes[0].agentAccountProfiles[0].launcherEnabled, false);
   assert.equal(ui.writes[0].agentAccountProfiles[0].limitsEnabled, true);
-  assert.deepEqual(ui.writes[0].homeLauncherProviders, []);
-  assert.deepEqual(ui.writes[0].homeLimitProviders, ["codex"]);
+  assert.equal(ui.writes[0].homeLauncherProviders, undefined);
+  assert.equal(ui.writes[0].homeLimitProviders, undefined);
 });
 
 test("renaming an enabled profile preserves globally hidden launcher and usage", async (t) => {
@@ -169,9 +169,9 @@ test("renaming an enabled profile preserves globally hidden launcher and usage",
   await tick();
   ui.render();
   assert.equal(ui.writes[0].agentAccountProfiles[0].name, "New label");
-  assert.deepEqual(ui.writes[0].homeLauncherProviders, []);
-  assert.deepEqual(ui.writes[0].homeLimitProviders, []);
-  assert.deepEqual(ui.writes[0].canvasLauncherItems, ["terminal"]);
+  assert.equal(ui.writes[0].homeLauncherProviders, undefined);
+  assert.equal(ui.writes[0].homeLimitProviders, undefined);
+  assert.equal(ui.writes[0].canvasLauncherItems, undefined);
 });
 
 test("relative executable path stays in the unsaved draft with a validation error", async (t) => {
@@ -202,7 +202,38 @@ test("explicitly enabling an existing profile offers its launcher without enabli
   ui.submit();
   await tick();
   ui.render();
-  assert.deepEqual(ui.writes[0].homeLauncherProviders, ["codex"]);
-  assert.deepEqual(ui.writes[0].canvasLauncherItems, ["terminal", "codex"]);
-  assert.deepEqual(ui.writes[0].homeLimitProviders, []);
+  assert.equal(ui.writes[0].homeLauncherProviders, undefined);
+  assert.equal(ui.writes[0].canvasLauncherItems, undefined);
+  assert.equal(ui.writes[0].homeLimitProviders, undefined);
+});
+
+test("queued profile activation preserves latest unrelated choices and explicit same-patch off", async t => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const directory = await mkdtemp(join(tmpdir(), 'account-activation-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const store = new SettingsStore(directory, 'en', 'linux', { codex: true, claude: true });
+  await store.load();
+  await store.update({ homeLauncherProviders: ['claude'], homeLimitProviders: ['claude'], canvasLauncherItems: ['terminal', 'claude'] });
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const persist = store.persist.bind(store); let hold = true;
+  store.persist = async (...args) => { if (hold) { hold = false; entered.resolve(); await release.promise; } return persist(...args); };
+  const toggling = store.update({ homeLauncherProviders: [], homeLimitProviders: [], canvasLauncherItems: ['terminal'] });
+  await entered.promise;
+  const adding = store.update({ agentAccountProfiles: [account('one', 'codex')] });
+  release.resolve(); await Promise.all([toggling, adding]);
+  assert.deepEqual(store.get().homeLauncherProviders, ['codex']);
+  assert.deepEqual(store.get().homeLimitProviders, ['codex']);
+  assert.deepEqual(new Set(store.get().canvasLauncherItems), new Set(['terminal', 'codex']));
+  await store.update({ agentAccountProfiles: [account('two', 'claude')], homeLauncherProviders: [], homeLimitProviders: [], canvasLauncherItems: ['terminal'] });
+  assert.deepEqual(store.get().homeLimitProviders, []);
+  assert.deepEqual(store.get().homeLauncherProviders, []);
+  assert.deepEqual(store.get().canvasLauncherItems, ['terminal']);
+  const loaded = new SettingsStore(directory, 'en', 'linux', { codex: true, claude: true });
+  await loaded.load();
+  assert.deepEqual(loaded.get().homeLimitProviders, [], 'loading does not activate existing accounts');
+  await loaded.update({ agentAccountProfiles: [account('two', 'claude', { name: 'Renamed', homePath: '/moved', binaryPath: '/custom/claude' })] });
+  assert.deepEqual(loaded.get().homeLimitProviders, []);
+  await loaded.update({ agentAccountProfiles: [] });
+  assert.deepEqual(loaded.get().homeLimitProviders, []);
 });

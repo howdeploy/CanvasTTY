@@ -1,5 +1,5 @@
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ProviderId } from "../../../shared/contracts.ts";
 import { AGENT_PROVIDERS } from "../../../shared/contracts.ts";
 import { otherSpellings } from "../onDiskPath.ts";
@@ -308,7 +308,7 @@ export function isolationPaths(input: IsolationPathInput): IsolationPaths {
 /** `path` is `folder` or inside it, by the host's path rules (separators, a drive on Windows). */
 function isWithin(path: string, folder: string): boolean {
   const rest = relative(folder, path);
-  return rest === "" || (!rest.startsWith("..") && !isAbsolute(rest));
+  return rest === "" || (rest.split(sep)[0] !== ".." && !isAbsolute(rest));
 }
 
 /** The folders between `home` (exclusive) and `folder` (exclusive). */

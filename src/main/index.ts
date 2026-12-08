@@ -985,6 +985,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     getMainWindow: () => mainWindow
   });
   registerIpc(ipc, {
+    providerClis,
     pixelSkinPacks,
     wallpapers,
     duoDiagnostic:event=>diagnostics.record(event.code ? "warn":"info","duo",event.stage,event),

@@ -2072,7 +2072,7 @@ function TerminalCardView({
               {visibleTitle}
             </strong>
           )}
-          {session.accountProfile && <span className="terminal-card__account-profile" title={`${t(locale, "accountProfileSession")}: ${session.accountProfile.name}`}>{session.accountProfile.name}</span>}
+          {(session.accountProfile ?? session.accountProfileBadge) && <span className="terminal-card__account-profile" title={`${t(locale, "accountProfileSession")}: ${(session.accountProfile ?? session.accountProfileBadge)!.name}`}>{(session.accountProfile ?? session.accountProfileBadge)!.name}</span>}
           {!summaryMode && <DuoTerminalParticipants sessionId={session.id} locale={locale} />}
           {session.role === "orchestrator" && (
             <span className="terminal-card__role" title={t(locale, "orchestratorRoleNote")}>{t(locale, "roleOrchestrator")}</span>

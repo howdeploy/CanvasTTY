@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, userInfo } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type {
   AgentAccountProfile,
   LimitProviderId,
@@ -193,7 +193,7 @@ export class LimitsService {
     const providers = [...this.providerCache.values()].map(entry => structuredClone(entry.value));
     if (profile) {
       const entry = this.accountServices.get(profile.id);
-      const cached = entry?.fingerprint === JSON.stringify(profile) ? entry.service.providerCache.get(profile.provider as LimitProviderId) : undefined;
+      const cached = entry?.fingerprint === accountConnectionIdentity(profile) ? entry.service.providerCache.get(profile.provider as LimitProviderId) : undefined;
       const index = providers.findIndex(value => value.provider === profile.provider);
       if (index >= 0) providers.splice(index, 1);
       if (cached) providers.push({ ...structuredClone(cached.value), accountProfileId: profile.id, accountProfileName: profile.name });
@@ -276,7 +276,7 @@ export class LimitsService {
     this.inFlight = null;
     for (const [id, entry] of this.accountServices) {
       const profile = profiles.find(candidate => candidate.id === id && candidate.limitsEnabled);
-      if (!profile || JSON.stringify(profile) !== entry.fingerprint) {
+      if (!profile || accountConnectionIdentity(profile) !== entry.fingerprint) {
         entry.service.dispose();
         this.accountServices.delete(id);
       }
@@ -314,7 +314,7 @@ export class LimitsService {
             claude: { ...this.options.claude, environment,
               ...(profile.provider === "claude" ? { configRoot: environment.CLAUDE_CONFIG_DIR } : {}) }
           });
-          entry = { fingerprint: JSON.stringify(profile), service };
+          entry = { fingerprint: accountConnectionIdentity(profile), service };
           this.accountServices.set(profile.id, entry);
         }
         const snapshot = (await entry.service.getProviders([provider])).providers[0];
@@ -1930,4 +1930,10 @@ function formatWindowLabel(windowMinutes: number): string {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
+
+/** Display and visibility edits do not change the credential connection or retry state. */
+function accountConnectionIdentity(profile: AgentAccountProfile): string {
+  const normalized = (path: string): string => resolve(path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
+  return JSON.stringify([profile.provider, normalized(profile.homePath), profile.binaryPath ? normalized(profile.binaryPath) : null]);
 }

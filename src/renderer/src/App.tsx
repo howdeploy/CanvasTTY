@@ -791,6 +791,7 @@ export function App(): React.JSX.Element {
     // Limits are not part of the first frame (HOME shows them as loading) and a read can start provider CLIs in
     // the main process: they wait for the first stable frame and skip polling entirely when limits are disabled.
     if (!surfacesMounted) return;
+    if (duoGuest) return;
     if (!homeLimitsActive) {
       setLimits(null);
       setLimitsLoadState("ready");
@@ -855,7 +856,7 @@ export function App(): React.JSX.Element {
       document.removeEventListener("visibilitychange", resumeWhenVisible);
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [limitsRevision, surfacesMounted, homeLimitsActive, homeLimitProvidersKey]);
+  }, [limitsRevision, surfacesMounted, homeLimitsActive, homeLimitProvidersKey, duoGuest]);
 
   useEffect(() => {
     const recenterHome = (): void => {
@@ -899,7 +900,8 @@ export function App(): React.JSX.Element {
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
     initial?: { initialPrompt: string; initialImagePath: string },
-    accountProfileId?: string
+    accountProfileId?: string,
+    accountProfileRevision?: string
   ): Promise<SessionSnapshot> => {
     const currentSettings = settingsRef.current;
     if ((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && (duoWorkspace.get().reply?.state.role === "guest" || duoWorkspace.get().reply?.state.demo))) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
@@ -921,7 +923,7 @@ export function App(): React.JSX.Element {
               cardSize
             )
           : { x: existing.length ? Math.max(...existing.map(c=>c.position.x+c.size.width))+40 : 80, y: 80 };
-      const shared=await terminalApi.create({provider,profile,cwd,position,role});
+      const shared=await terminalApi.create({provider,profile,cwd,position,role, ...(launchOptions ? { launchOptions } : {}), ...(accountProfileId ? { accountProfileId, accountProfileRevision } : {})});
       setActiveSessionId(shared.id);isHomeCamera.current=false;setCamera(focusCamera(shared.position,shared.size));
       return shared;
     }
@@ -953,7 +955,7 @@ export function App(): React.JSX.Element {
         provider, profile, cwd, position, role, ...(launchOptions ? { launchOptions } : {}),
         ...(environment ? { environment } : {}),
         ...(initial ?? {}),
-        ...(accountProfileId ? { accountProfileId } : {})
+        ...(accountProfileId ? { accountProfileId, accountProfileRevision } : {})
       });
       const sizedSession = pixelSkin ? { ...session, size: { ...cardSize } } : session;
       if (pixelSkin) terminalApi.setBounds(session.id, { position, size: sizedSession.size });
@@ -1040,9 +1042,10 @@ export function App(): React.JSX.Element {
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
-    accountProfileId?: string
+    accountProfileId?: string,
+    accountProfileRevision?: string
   ): Promise<void> => {
-    await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment, undefined, accountProfileId);
+    await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment, undefined, accountProfileId, accountProfileRevision);
     setLaunchPosition(null);
     showToast(provider === "terminal" ? t(settings.locale, "terminalStarted") : `${t(settings.locale, "sessionStarted")}: ${provider}`);
   }, [createSession, launchPosition, settings.locale, showToast]);
@@ -2490,13 +2493,13 @@ export function App(): React.JSX.Element {
       ...displaySettings,
       ...(homeEditDraft ? { homeGridSize: homeEditDraft.homeGridSize, homeLayout: homeEditDraft.homeLayout } : {}),
       homeLauncherProviders: hostProviders ?? settings.homeLauncherProviders.filter((provider) => available.has(provider)),
-      homeLimitProviders: settings.homeLimitProviders.filter((provider) => limitsAvailable.has(provider)),
+      homeLimitProviders: duoGuest ? duoView.reply?.state.accounts?.limitProviders ?? [] : settings.homeLimitProviders.filter((provider) => limitsAvailable.has(provider)),
       canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || available.has(provider)),
       radialLauncherItems: settings.radialLauncherItems.filter((provider) => (
         provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || available.has(provider)
       ))
     };
-  }, [agentAvailability, duoGuest, duoView.reply?.state.availableProviders, homeEditDraft, settings, displaySettings]);
+  }, [agentAvailability, duoGuest, duoView.reply?.state.availableProviders, duoView.reply?.state.accounts, homeEditDraft, settings, displaySettings]);
 
   const duoCursorEnabled = duoActive
     && !duoOpen
@@ -2555,8 +2558,9 @@ export function App(): React.JSX.Element {
           backgroundsSuspended={backgroundsSuspended || designDisabled}
           mediaData={mediaData}
           sessions={sessions}
-          limits={limits}
-          limitsLoadState={limitsLoadState}
+          limits={duoGuest ? duoView.reply?.state.accounts?.limits ?? null : limits}
+          limitsLoadState={duoGuest ? (duoView.reply?.state.accounts?.limits ? "ready" : "loading") : limitsLoadState}
+          limitAccountProfiles={duoGuest ? duoView.reply?.state.accounts?.profiles ?? [] : undefined}
           plugins={plugins}
           browser={browser}
           browserViewVisible={!duoRestricted && !windowDialogOpen}
@@ -2660,6 +2664,10 @@ export function App(): React.JSX.Element {
           settings={settings}
           projectsAvailable={!duoView.reply?.state.role || duoView.reply.state.role === "idle"}
           hostFolders={duoSharedFolders}
+          duoAccounts={duoView.reply?.state.role && duoView.reply.state.role !== "idle" ? {
+            workspaceId: duoView.reply.state.workspaceId ?? "", canManage: !duoGuest || duoView.reply.state.manage === true,
+            catalog: duoView.reply.state.accounts
+          } : undefined}
           onUpdateHostFolders={canManageDuoFolders ? updateDuoSharedFolders : undefined}
           onClose={() => {
             setLaunchProvider(null);

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import type { AgentAccountProfile, LocaleId } from "../../../../shared/contracts";
+import type { LocaleId } from "../../../../shared/contracts";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 
 /** A launcher field with an app-rendered, top-layer account menu. */
-export function AccountProfilePicker({ profiles, value, disabled, unavailableReason, locale, onChange }: {
-  profiles: readonly AgentAccountProfile[];
+export function AccountProfilePicker({ profiles, value, disabled, unavailableReason, selectedName, locale, onChange }: {
+  profiles: readonly { id: string; name: string; description: string }[];
+  selectedName?: string;
   value: string;
   disabled: boolean;
   unavailableReason?: string;
@@ -145,7 +146,7 @@ export function AccountProfilePicker({ profiles, value, disabled, unavailableRea
         onClick={positionMenu}>
         <span className="launch-account-profile__copy">
           <small id={`${id}-label`}>{t(locale, "accountProfileChoose")}</small>
-          <strong id={`${id}-value`} title={selected?.name}>{selected?.name ?? t(locale, "accountProfileDefault")}</strong>
+          <strong id={`${id}-value`} title={selectedName ?? selected?.name}>{selectedName ?? selected?.name ?? t(locale, "accountProfileDefault")}</strong>
         </span>
         <span className="launch-account-profile__chevron" aria-hidden="true"><UiIcon name="chevron" size={20} /></span>
       </button>
@@ -160,7 +161,7 @@ export function AccountProfilePicker({ profiles, value, disabled, unavailableRea
           } else lookup.current = { prefix: "", at: 0 };
         }}>
         {option("", t(locale, "accountProfileDefault"), t(locale, "accountProfileBinaryDefault"))}
-        {profiles.map(profile => option(profile.id, profile.name, profile.homePath))}
+        {profiles.map(profile => option(profile.id, profile.name, profile.description))}
       </div>
       {unavailableReason && <small id={`${id}-hint`} className="launch-account-profile__hint">{unavailableReason}</small>}
     </div>

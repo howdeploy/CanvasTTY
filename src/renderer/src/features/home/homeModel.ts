@@ -55,7 +55,7 @@ export function selectHomeModel(
   limitsLoadState: LimitsLoadState,
   currentTime = Date.now(),
   limitProviders: readonly LimitProviderId[] = DEFAULT_LIMIT_PROVIDERS,
-  accountProfiles: readonly AgentAccountProfile[] = []
+  accountProfiles: readonly Pick<AgentAccountProfile, "id" | "provider" | "name" | "limitsEnabled">[] = []
 ): HomeModel {
   const newestFirst = [...sessions].sort((left, right) => right.startedAt - left.startedAt);
   const selectedLimitProviders = new Set(limitProviders);

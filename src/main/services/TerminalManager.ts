@@ -533,34 +533,40 @@ export class TerminalManager {
   }
 
   private async restoreSessionRecords(persisted: PersistedTerminalSession[], mode: SessionRestoreMode, opened?: Map<string, ManagedSession>): Promise<void> {
-    this.restoredAccountProfiles.push(...persisted.flatMap(record => record.accountProfile ? [structuredClone(record.accountProfile)] : []));
-    // Environments resume first, only for cards that come back at all; a card whose environment stopped comes
-    // back stopped with the plugin's reason and never runs locally instead. A card that does not come back (not
-    // restored, or a subagent whose parent is gone) leaves the saved state now: its environment is released.
-    const resumed = new Map<string, { ok: true } | { ok: false; reason: string }>();
-    const environments = this.environments;
-    if (environments) {
-      const restorable = new Set(restorableRecords(persisted, mode, (id) => this.sessions.has(id)).map((record) => record.id));
-      await Promise.all(persisted.map(async (record) => {
-        if (!record.environment || !environments.available(record.environment)) return;
-        if (!restorable.has(record.id)) {
-          if (!this.sessions.has(record.id)) await environments.release(record.environment, record.id, { keepData: true, reason: "closed" });
-          return;
-        }
-        if (record.lastState !== "running") return;
-        resumed.set(record.id, await environments.resume(record.environment, record.id));
-      }));
+    const batchProfiles = persisted.flatMap(record => record.accountProfile ? [structuredClone(record.accountProfile)] : []);
+    this.restoredAccountProfiles.push(...batchProfiles);
+    try {
+      // Environments resume first, only for cards that come back at all; a card whose environment stopped comes
+      // back stopped with the plugin's reason and never runs locally instead. A card that does not come back (not
+      // restored, or a subagent whose parent is gone) leaves the saved state now: its environment is released.
+      const resumed = new Map<string, { ok: true } | { ok: false; reason: string }>();
+      const environments = this.environments;
+      if (environments) {
+        const restorable = new Set(restorableRecords(persisted, mode, (id) => this.sessions.has(id)).map((record) => record.id));
+        await Promise.all(persisted.map(async (record) => {
+          if (!record.environment || !environments.available(record.environment)) return;
+          if (!restorable.has(record.id)) {
+            if (!this.sessions.has(record.id)) await environments.release(record.environment, record.id, { keepData: true, reason: "closed" });
+            return;
+          }
+          if (record.lastState !== "running") return;
+          resumed.set(record.id, await environments.resume(record.environment, record.id));
+        }));
+      }
+      // Then parents come first; a subagent whose owning session is gone restores
+      // as nothing, since its parent's runtime state no longer exists.
+      const steps = planSessionRestore(persisted, mode, {
+        liveCards: [...this.sessions.values()].map(session => session.metadata),
+        isLiveSession: (id) => this.sessions.has(id),
+        environmentAvailable: (environment, record) => resumed.get(record.id)?.ok ?? this.environmentUsable(environment),
+        launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
+      });
+      for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id), opened);
+      await this.persistSessions();
+    } finally {
+      const owned = new Set(batchProfiles);
+      this.restoredAccountProfiles = this.restoredAccountProfiles.filter(profile => !owned.has(profile));
     }
-    // Then parents come first; a subagent whose owning session is gone restores
-    // as nothing, since its parent's runtime state no longer exists.
-    const steps = planSessionRestore(persisted, mode, {
-      liveCards: [...this.sessions.values()].map(session => session.metadata),
-      isLiveSession: (id) => this.sessions.has(id),
-      environmentAvailable: (environment, record) => resumed.get(record.id)?.ok ?? this.environmentUsable(environment),
-      launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
-    });
-    for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id), opened);
-    await this.persistSessions();
   }
 
   async setSessionRestoreMode(mode: SessionRestoreMode): Promise<void> {
@@ -841,6 +847,9 @@ export class TerminalManager {
     } else if (origin === "subagent" && request.parentSessionId) {
       const parent = this.sessions.get(request.parentSessionId)?.metadata.accountProfile;
       if (parent?.provider === request.provider) accountProfile = structuredClone(parent);
+    }
+    if (accountProfile && request.environment) {
+      throw new LaunchRefusal("A local account profile cannot be combined with a plugin environment.");
     }
     const delegated = origin === "subagent" || control.ownerPluginId !== undefined;
     const launchOptions = this.launchPipeline

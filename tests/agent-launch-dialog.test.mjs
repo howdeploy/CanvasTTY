@@ -218,17 +218,20 @@ test("local account choice clears for plugin environments and is not restored im
   assert.equal(dialog.select().props.value, "", "returning to local runtime requires an explicit account choice");
 });
 
-test("Duo host folder mode clears and never forwards this computer's account profile", async (t) => {
+test("changing account owner keeps the stale selection until an explicit choice", async (t) => {
   const dialog = mountAccountDialog(t);
   dialog.choose("codex-one");
-  dialog.props.hostFolders = [{ path: tmpdir(), label: "Host workspace" }];
+  dialog.props.duoAccounts = { workspaceId: "host-room", canManage: true,
+    catalog: { profiles: [{ id: "codex-one", name: "Host one", provider: "codex", launcherEnabled: true, limitsEnabled: true, available: true, revision: "host-revision" }], limitProviders: [], limits: null } };
   dialog.render(); dialog.render();
-  assert.equal(dialog.select().props.disabled, true);
-  assert.equal(dialog.select().props.value, "");
-  dialog.submit();
-  await tick();
-  assert.equal(dialog.launches.length, 1);
-  assert.equal(dialog.launches[0][6], undefined);
+  assert.equal(dialog.select().props.value, "codex-one");
+  assert.match(dialog.select().props.unavailableReason, /changed/);
+  dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 0);
+  dialog.choose("codex-one");
+  dialog.submit(); await tick();
+  assert.equal(dialog.launches[0][6], "codex-one");
+  assert.equal(dialog.launches[0][7], "host-revision");
 });
 
 test("switching agent resets the account picker to that CLI's default", (t) => {
@@ -238,4 +241,50 @@ test("switching agent resets the account picker to that CLI's default", (t) => {
   dialog.render(); dialog.render();
   assert.equal(dialog.select().props.value, "");
   assert.deepEqual(dialog.select().props.profiles.map(profile => profile.id), ["claude-work"]);
+});
+
+test("host profile replacement, removal, disablement and workspace changes require explicit reselection", async t => {
+  const dialog = mountAccountDialog(t);
+  const hostProfile = { id: "codex-one", name: "Host A", provider: "codex", launcherEnabled: true, limitsEnabled: true, available: true, revision: "r1" };
+  dialog.props.duoAccounts = { workspaceId: "room", canManage: true, catalog: { profiles: [hostProfile], limitProviders: [], limits: null } };
+  dialog.render(); dialog.choose("codex-one");
+  hostProfile.name = "Renamed host";
+  dialog.render();
+  assert.equal(dialog.select().props.profiles[0].name, "Renamed host");
+  assert.equal(dialog.select().props.unavailableReason, undefined);
+  for (const change of [() => { hostProfile.revision = "r2"; }, () => { hostProfile.launcherEnabled = false; },
+    () => { dialog.props.duoAccounts.catalog.profiles = []; }, () => { dialog.props.duoAccounts.workspaceId = "other-room"; }]) {
+    change(); dialog.render(); dialog.submit(); await tick();
+    assert.equal(dialog.launches.length, 0);
+    assert.equal(dialog.select().props.value, "codex-one");
+  }
+  dialog.choose(""); dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 1);
+  assert.equal(dialog.launches[0][6], undefined);
+});
+
+test("older Duo hosts never offer guest-local accounts and show an explicit unsupported message", t => {
+  const dialog = mountAccountDialog(t);
+  dialog.props.duoAccounts = { workspaceId: "old-room", canManage: true };
+  dialog.render();
+  assert.deepEqual(dialog.select().props.profiles, []);
+  assert.equal(dialog.select().props.disabled, true);
+  assert.match(dialog.select().props.unavailableReason, /does not support/);
+});
+
+test("a redundant environment-section null notification cannot clear a stale account after leaving Duo", async t => {
+  const dialog = mountAccountDialog(t);
+  dialog.props.duoAccounts = { workspaceId: "host-room", canManage: true,
+    catalog: { profiles: [{ id: "codex-one", name: "Host one", provider: "codex", launcherEnabled: true, limitsEnabled: true, available: true, revision: "host-revision" }], limitProviders: [], limits: null } };
+  dialog.render(); dialog.choose("codex-one");
+  delete dialog.props.duoAccounts;
+  dialog.render();
+  dialog.environment(null); // LaunchOptionsSection's real mount notification.
+  assert.equal(dialog.select().props.value, "codex-one");
+  assert.match(dialog.select().props.unavailableReason, /changed/);
+  dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 0);
+  dialog.choose(""); dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 1);
+  assert.equal(dialog.launches[0][6], undefined);
 });

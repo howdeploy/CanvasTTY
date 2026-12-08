@@ -1,4 +1,4 @@
-import type { AgentProviderId, LaunchProfileId, LaunchRole, ProviderId, SessionBounds, SessionMetadata } from "./contracts";
+import type { AgentAccountProfile, PluginLaunchValues, LimitProviderId, LimitsSnapshot, AgentProviderId, LaunchProfileId, LaunchRole, ProviderId, SessionBounds, SessionMetadata } from "./contracts";
 import type { DuoSurfaceFrame, DuoSurfaceInput } from "./duoSurface";
 import type { DuoDocument, DuoDocumentOp } from './duoDocument';
 export const DUO_CURSOR_DESIGNS = ["blob", "circle", "triangle", "square", "diamond", "capsule", "cloud", "star", "hexagon", "heart"] as const;
@@ -18,7 +18,18 @@ export function normalizeDuoCursorNickname(value: unknown): string | undefined {
   return nickname.length <= DUO_CURSOR_NICKNAME_MAX_LENGTH ? nickname || undefined : undefined;
 }
 
+/** Public host capabilities: no executable, HOME or credential identity crosses the wire. */
+export interface DuoAccountProfile extends Pick<AgentAccountProfile, "id" | "name" | "provider" | "launcherEnabled" | "limitsEnabled"> {
+  available: boolean;
+  revision: string;
+}
+export interface DuoAccountCapabilities {
+  profiles: DuoAccountProfile[];
+  limitProviders: LimitProviderId[];
+  limits: LimitsSnapshot | null;
+}
 export interface DuoCard {
+  accountProfile?: Pick<AgentAccountProfile, "id" | "name" | "provider">;
   participant?: "host" | "guest" | "previous-guest";
   focusedBy?: string[];
   id: string;
@@ -51,6 +62,7 @@ export interface DuoSnapshot {
   result?: unknown;
   sharedFolders?: DuoSharedFolder[];
   availableProviders?: AgentProviderId[];
+  accounts?: DuoAccountCapabilities;
   participants?: DuoParticipants;
   latencyMs?: number;
   demo?: boolean;
@@ -73,6 +85,7 @@ export interface DuoState {
   demo?: boolean;
   sharedFolders?: DuoSharedFolder[];
   availableProviders?: AgentProviderId[];
+  accounts?: DuoAccountCapabilities;
   participants?: DuoParticipants;
   latencyMs?: number;
   connection?: {mode:"direct";remoteHost:string;remotePort:number};
@@ -97,7 +110,7 @@ export type DuoCommand =
   | { action: 'file-open' | 'file-can-open'; cardId:string; text:string }
   | { action: "comment"; cardId: string; text: string }
   | { action: "focus"; cardId?: string; nickname?: string; design?: DuoCursorDesign }
-  | { action: "create"; rootId?: string; cwd?: string; provider?: ProviderId; profile?: LaunchProfileId; role?: LaunchRole; x: number; y: number }
+  | { action: "create"; launchOptions?: Record<string, PluginLaunchValues>; accountProfileId?: string; accountProfileRevision?: string; rootId?: string; cwd?: string; provider?: ProviderId; profile?: LaunchProfileId; role?: LaunchRole; x: number; y: number }
   | { action: "bounds"; cardId: string; bounds: SessionBounds }
   | { action: "rename"; cardId: string; text: string }
   | { action: "close"; cardId: string }
@@ -125,6 +138,7 @@ export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSna
       manage: next.manage, expiresAt: next.expiresAt,
       ...(next.sharedFolders !== undefined ? { sharedFolders: next.sharedFolders } : {}),
       ...(next.availableProviders !== undefined ? { availableProviders: next.availableProviders } : {}),
+      ...(next.accounts !== undefined ? { accounts: next.accounts } : {}),
       ...(next.participants !== undefined ? { participants: next.participants } : {}),
       ...(next.latencyMs !== undefined ? { latencyMs: next.latencyMs } : {}),
       ...(next.demo !== undefined ? { demo: next.demo } : {}) };
@@ -148,6 +162,7 @@ export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSna
     drags: next.drags ?? previous.drags,
     sharedFolders: next.sharedFolders ?? previous.sharedFolders,
     availableProviders: next.availableProviders ?? previous.availableProviders,
+    accounts: next.accounts ?? previous.accounts,
     participants: next.participants ?? previous.participants,
     latencyMs: next.latencyMs ?? previous.latencyMs,
     demo: next.demo ?? previous.demo };

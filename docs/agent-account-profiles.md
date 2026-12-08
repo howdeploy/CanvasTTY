@@ -32,12 +32,21 @@ original account home. A malformed saved account is not restored onto the defaul
 account. A same-provider subagent inherits its parent's account; agents and plugins
 cannot select another account through the person-only profile field. Agent isolation hides other configured account homes, including homes retained by
 open cards after a profile is edited or removed. Local profiles
-are not handed to remote/container/Duo environments.
+are not handed to remote/container environments. In Duo the host owns the account
+catalog: both the host and a guest with workspace management permission can choose
+a host profile using the same account picker. HOME paths and executable settings
+stay on the host; shared cards carry only the account label. A selection that was
+removed, disabled or changed while the picker was open requires explicit reselection
+instead of silently using the default account. Older Duo hosts show an unsupported
+message for named accounts.
 Isolated profiles need separate, non-overlapping account directories; use sibling
 homes such as `~/.codex-work` instead of nesting one account inside another.
 
 Quota reads have separate credential scopes, caches, stale values and backoff per
-profile. Disabling a profile's Usage stops its quota reads. Failed or unsupported
+profile. Renaming a profile changes its label without resetting quota or retry state.
+Duo guests see the host's enabled Usage rows from its cached quota snapshot; peer
+updates do not trigger quota requests or substitute guest-local accounts.
+Disabling a profile's Usage stops its quota reads. Failed or unsupported
 quotas remain unavailable, rather than displaying zero. The tile retains its existing
 preference for the longest reported quota window and scrolls when multiple accounts
 need more room. Usage history and companions keep their existing default-account feed; this does
@@ -49,7 +58,7 @@ relocate their hooks/MCP configuration as well as credentials before being offer
 Verification:
 
 ```sh
-node --test tests/agent-account-profiles.test.mjs tests/account-profile-limits.test.mjs tests/agent-account-profile-settings.test.mjs tests/agent-launch-dialog.test.mjs
+node --test tests/agent-account-profiles.test.mjs tests/account-profile-limits.test.mjs tests/agent-account-profile-settings.test.mjs tests/agent-launch-dialog.test.mjs tests/duo-account-profiles.test.mjs tests/account-profile-regressions.test.mjs
 npm run build
 node scripts/smoke-agent-account-profiles.mjs
 ```

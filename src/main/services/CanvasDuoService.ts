@@ -5,9 +5,11 @@ import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { networkInterfaces } from "node:os";
 import type { AddressInfo } from "node:net";
-import { CANVAS_LAUNCHER_ITEMS, type AgentProviderId, type LaunchProfileId, type LaunchRole, type ProviderId } from "../../shared/contracts.ts";
+import { CANVAS_LAUNCHER_ITEMS, type AgentAccountProfile, type AgentProviderId, type LimitsSnapshot, type LimitProviderId, type PluginLaunchValues, type LaunchProfileId, type LaunchRole, type ProviderId } from "../../shared/contracts.ts";
 import { LAUNCH_PROFILES } from "../../shared/autoMode.ts";
-import type { DuoCard, DuoCommand, DuoComment, DuoCursor, DuoCursorDesign, DuoDrag, DuoParticipants, DuoReply, DuoSharedFolder, DuoSnapshot, DuoState } from "../../shared/canvasDuo.ts";
+import { accountProfileHome } from "./agentAccountProfiles.ts";
+import { withoutAccountScope } from "./LimitsService.ts";
+import type { DuoAccountCapabilities, DuoCard, DuoCommand, DuoComment, DuoCursor, DuoCursorDesign, DuoDrag, DuoParticipants, DuoReply, DuoSharedFolder, DuoSnapshot, DuoState } from "../../shared/canvasDuo.ts";
 import { validSurfaceInputs, validSurfaceFrame, type DuoSurfacePort, type DuoSurfaceInput } from "../../shared/duoSurface.ts";
 import { DuoDiagnostics } from "./DuoDiagnostics.ts";
 import type { DuoDiagnosticEvent } from "../../shared/duoDiagnostics.ts";
@@ -25,7 +27,7 @@ interface TerminalPort extends ScreenPort {
   dispose?(id: string): void;
   resize?(id: string, cols: number, rows: number): void;
   listMetadata(): Array<Pick<TerminalMetadata, "id" | "title" | "provider" | "exitCode" | "position" | "size"> &
-    Partial<Pick<TerminalMetadata, "role" | "status" | "turnCompleted" | "revision" | "nativeEditor">>>;
+    Partial<Pick<TerminalMetadata, "role" | "status" | "turnCompleted" | "revision" | "nativeEditor" | "accountProfile">>>;
   inputChecked(id: string, text: string, origin: "person"): boolean;
 }
 interface LanInvite { version: 1; host: string; port: number; key: string }
@@ -35,7 +37,7 @@ interface DuoTerminalFiles {
   canOpen(id:string,reference:string):Promise<boolean>;
   open(id:string,reference:string,authorized:()=>boolean):Promise<void>;
 }
-type RemoteAction = { rootId?: string; cwd?: string; provider?: ProviderId; profile?: LaunchProfileId; role?: LaunchRole; sharedFolders?: string[]; demoRole?: "host" | "guest"; cursorDesign?: DuoCursorDesign; cursorNickname?: string; pageId?: string; pageOffset?: number; outputOffsets?:Record<string,number>; documentVersion?:string; ops?:DuoDocumentOp[]; channel?:string; args?:unknown[]; name?:"terminal"|"note"|"home"; frameId?:string; events?:DuoSurfaceInput[]; action: string; cardId?: string; active?: boolean; text?: string; x?: number; y?: number; design?: unknown; nickname?: unknown; bounds?: import("../../shared/contracts").SessionBounds; cols?: number; rows?: number };
+type RemoteAction = { launchOptions?: Record<string, PluginLaunchValues>; accountProfileId?: string; accountProfileRevision?: string; rootId?: string; cwd?: string; provider?: ProviderId; profile?: LaunchProfileId; role?: LaunchRole; sharedFolders?: string[]; demoRole?: "host" | "guest"; cursorDesign?: DuoCursorDesign; cursorNickname?: string; pageId?: string; pageOffset?: number; outputOffsets?:Record<string,number>; documentVersion?:string; ops?:DuoDocumentOp[]; channel?:string; args?:unknown[]; name?:"terminal"|"note"|"home"; frameId?:string; events?:DuoSurfaceInput[]; action: string; cardId?: string; active?: boolean; text?: string; x?: number; y?: number; design?: unknown; nickname?: unknown; bounds?: import("../../shared/contracts").SessionBounds; cols?: number; rows?: number };
 type Message = RemoteAction & { id: string; peer: string; at: number };
 const LIMIT = 2 * 1024 * 1024;
 // AES envelope base64 adds one third to the plaintext, plus transport framing.
@@ -149,6 +151,8 @@ export class CanvasDuoService {
   private sharedFolders: string[] = [];
   private sharedFoldersConfigured = false;
   private remoteSharedFolders: DuoSharedFolder[] | undefined;
+  private accountRevisions = new Map<string, { identity: string; revision: string }>();
+  private remoteAccounts: DuoAccountCapabilities | undefined;
   private remoteAvailableProviders: AgentProviderId[] | undefined;
   private remoteParticipants: DuoParticipants | undefined;
   private latencyMs: number | undefined;
@@ -156,8 +160,8 @@ export class CanvasDuoService {
   private disconnectedSince = 0;
   private operation: Promise<unknown> = Promise.resolve();
   private receivedMutations: Promise<unknown> = Promise.resolve();
-  private options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; availableProviders?:()=>AgentProviderId[]; onChanged?:(reply:DuoReply)=>void};
-  constructor(terminals: TerminalPort, options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; availableProviders?:()=>AgentProviderId[]; onChanged?:(reply:DuoReply)=>void} = {}) { this.terminals = terminals; this.options = options; this.diagnostics = new DuoDiagnostics(options.onDiagnostic); }
+  private options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; availableProviders?:()=>AgentProviderId[]; accountProfiles?:()=>readonly AgentAccountProfile[]; accountCliIdentity?:(profile:AgentAccountProfile)=>string|null; accountLimits?:()=>{ providers:LimitProviderId[]; snapshot:LimitsSnapshot|null }; onChanged?:(reply:DuoReply)=>void};
+  constructor(terminals: TerminalPort, options: {onDiagnostic?:(event:DuoDiagnosticEvent)=>void; peerOptions?: Record<string,unknown>; cwd?: string; surface?:DuoSurfacePort; document?:DuoDocumentPort; files?:DuoTerminalFiles; availableProviders?:()=>AgentProviderId[]; accountProfiles?:()=>readonly AgentAccountProfile[]; accountCliIdentity?:(profile:AgentAccountProfile)=>string|null; accountLimits?:()=>{ providers:LimitProviderId[]; snapshot:LimitsSnapshot|null }; onChanged?:(reply:DuoReply)=>void} = {}) { this.terminals = terminals; this.options = options; this.diagnostics = new DuoDiagnostics(options.onDiagnostic); }
 
   private resolveSharedFolders(raw: unknown): string[] {
     if (!Array.isArray(raw)) return [];
@@ -188,6 +192,45 @@ export class CanvasDuoService {
   private hostAvailableProviders(): AgentProviderId[] | undefined {
     if (this.guest && !this.demo) return this.remoteAvailableProviders;
     return this.options.availableProviders?.();
+  }
+
+  private hostAccounts(): DuoAccountCapabilities | undefined {
+    if (this.guest && !this.demo) return this.remoteAccounts;
+    if (!this.workspaceId || !this.options.accountProfiles) return undefined;
+    const profiles = this.options.accountProfiles();
+    const currentIds = new Set(profiles.map(profile => profile.id));
+    for (const id of this.accountRevisions.keys()) if (!currentIds.has(id)) this.accountRevisions.delete(id);
+    const descriptors = profiles.map(profile => {
+      let cli: string | null = null;
+      try { cli = this.options.accountCliIdentity?.(profile) ?? null; } catch { /* unavailable */ }
+      const identity = JSON.stringify([profile.provider, accountProfileHome(profile), cli, profile.launcherEnabled]);
+      let entry = this.accountRevisions.get(profile.id);
+      if (!entry || entry.identity !== identity) {
+        entry = { identity, revision: randomUUID() };
+        this.accountRevisions.set(profile.id, entry);
+      }
+      return { id: profile.id, name: profile.name, provider: profile.provider,
+        launcherEnabled: profile.launcherEnabled, limitsEnabled: profile.limitsEnabled,
+        available: cli !== null, revision: entry.revision };
+    });
+    const quota = this.options.accountLimits?.();
+    const limitProviders = quota?.providers ?? [];
+    // Read only the host's cached snapshot. Peer polling must never start quota requests.
+    const limits = quota?.snapshot ? withoutAccountScope({ ...quota.snapshot,
+      providers: quota.snapshot.providers.filter(row => limitProviders.includes(row.provider as LimitProviderId)
+        && (row.accountProfileId ? descriptors.some(profile => profile.id === row.accountProfileId && profile.provider === row.provider && profile.limitsEnabled)
+          : !descriptors.some(profile => profile.provider === row.provider))) }) : null;
+    return { profiles: descriptors, limitProviders, limits };
+  }
+
+  private validateAccountSelection(command: RemoteAction, provider: ProviderId): string | undefined {
+    if (command.accountProfileId === undefined && command.accountProfileRevision === undefined) return undefined;
+    const profiles = this.hostAccounts()?.profiles;
+    if (!profiles) throw Error("Named host accounts are unsupported by this Duo host.");
+    const profile = profiles.find(profile => profile.id === command.accountProfileId && profile.provider === provider);
+    if (!profile || !profile.launcherEnabled || !profile.available || typeof command.accountProfileRevision !== "string"
+      || profile.revision !== command.accountProfileRevision) throw Error("The selected host account changed or is unavailable. Choose the account again.");
+    return profile.id;
   }
 
   private participantSummary(): DuoParticipants | undefined {
@@ -347,7 +390,7 @@ export class CanvasDuoService {
   }
 
   private available(): DuoCard[] {
-    return this.terminals.listMetadata().map(s => ({ id: s.id, title: s.title, focusedBy: [...this.focus].filter(([, id]) => id === s.id).map(([role]) => this.identity(role).nickname ?? role), participant: this.terminalParticipant(s.id), provider: s.provider, role: s.role, status: s.status, turnCompleted: s.turnCompleted, running: s.exitCode === null, control: this.documentSync ? this.manage : this.controlled.has(s.id), position: s.position, size: s.size, revision: s.revision, nativeEditor: s.nativeEditor }));
+    return this.terminals.listMetadata().map(s => ({ ...(s.accountProfile ? { accountProfile: { id: s.accountProfile.id, name: s.accountProfile.name, provider: s.accountProfile.provider } } : {}), id: s.id, title: s.title, focusedBy: [...this.focus].filter(([, id]) => id === s.id).map(([role]) => this.identity(role).nickname ?? role), participant: this.terminalParticipant(s.id), provider: s.provider, role: s.role, status: s.status, turnCompleted: s.turnCompleted, running: s.exitCode === null, control: this.documentSync ? this.manage : this.controlled.has(s.id), position: s.position, size: s.size, revision: s.revision, nativeEditor: s.nativeEditor }));
   }
   private expirePeer(): void {
     if (!this.connectedPeer || Date.now() - this.peerLastSeen <= PEER_LEASE_MS) return;
@@ -372,6 +415,7 @@ export class CanvasDuoService {
     const sharedFolders = this.sharedFolderDescriptors();
     const availableProviders = this.hostAvailableProviders();
     const participants = this.participantSummary();
+    const accounts = this.hostAccounts();
     return {
       role: this.demo ? this.demoRole : this.hosting() ? "host" : this.guest ? "guest" : "idle",
       invites: [...this.invites],
@@ -386,6 +430,7 @@ export class CanvasDuoService {
       ...(this.demo ? { demo: true } : {}),
       ...(sharedFolders !== undefined ? { sharedFolders } : {}),
       ...(availableProviders !== undefined ? { availableProviders } : {}),
+      ...(accounts !== undefined ? { accounts } : {}),
       ...(participants !== undefined ? { participants } : {}),
       ...(this.latencyMs !== undefined ? { latencyMs: this.latencyMs } : {}),
       available: this.guest && !this.demo ? [] : this.available(),
@@ -790,6 +835,7 @@ export class CanvasDuoService {
     this.workspaceId=result.snapshot.workspaceId ?? ""; this.manage=result.snapshot.manage===true; this.fullCanvas=result.snapshot.fullCanvas===true; this.documentSync=result.snapshot.documentSync===true;
     if (result.snapshot.sharedFolders !== undefined) this.remoteSharedFolders = result.snapshot.sharedFolders;
     if (result.snapshot.availableProviders !== undefined) this.remoteAvailableProviders = result.snapshot.availableProviders;
+    if (result.snapshot.accounts !== undefined) this.remoteAccounts = result.snapshot.accounts;
     if (result.snapshot.participants !== undefined) this.remoteParticipants = result.snapshot.participants;
     return result.snapshot;
     } catch (error) { trace?.record(authenticated?"remote-rejected":"request-failed",error); if (!authenticated && generation === this.generation) { this.lastSuccessAt = 0; this.manage = false; } throw error; }
@@ -906,6 +952,7 @@ export class CanvasDuoService {
     if(command.action==='create') {
       if(author==='guest'&&!this.manage)throw new Error("The host has not granted shared workspace control.");
       if(!this.terminals.create||!finite(command.x)||!finite(command.y)||(this.fullCanvas?this.available().length:this.selected.size)>=(this.fullCanvas?128:8))throw new Error("Cannot create this shared terminal (limit: 8).");
+      if (author === "guest" && command.launchOptions !== undefined) throw Error("Plugin launch options must be selected by the host.");
       const requestedProvider = command.provider ?? "terminal";
       if (!(CANVAS_LAUNCHER_ITEMS as readonly string[]).includes(requestedProvider)) throw new Error("Unsupported terminal provider.");
       const requestedProfile = command.profile ?? "normal";
@@ -930,7 +977,11 @@ export class CanvasDuoService {
         if (this.sharedFolders.length === 0) throw Error("No shared host folders are configured.");
         cwd = this.sharedFolders[0]!;
       }
+      // No await between validation and the manager capturing its immutable account snapshot.
+      const accountProfileId = this.validateAccountSelection(command, requestedProvider);
       const session = this.terminals.create({
+        ...(accountProfileId ? { accountProfileId } : {}),
+        ...(command.launchOptions ? { launchOptions: command.launchOptions } : {}),
         provider: requestedProvider as ProviderId,
         profile: requestedProfile as LaunchProfileId,
         cwd,
@@ -1060,10 +1111,12 @@ export class CanvasDuoService {
     const sharedFolders = this.sharedFolderDescriptors();
     const availableProviders = this.hostAvailableProviders();
     const participants = this.participantSummary();
+    const accounts = this.hostAccounts();
     return { ...snapshot, workspaceId:this.workspaceId, manage:this.manage, fullCanvas:this.fullCanvas, documentSync:this.documentSync,
       ...(this.demo ? { demo: true } : {}),
       ...(sharedFolders !== undefined ? { sharedFolders } : {}),
       ...(availableProviders !== undefined ? { availableProviders } : {}),
+      ...(accounts !== undefined ? { accounts } : {}),
       ...(participants !== undefined ? { participants } : {}),
       ...(this.latencyMs !== undefined ? { latencyMs: this.latencyMs } : {}),
       createdId, cards: snapshot.cards.filter(c => this.fullCanvas||this.selected.has(c.id)).map(c => ({ ...c, control: this.documentSync?this.manage:this.controlled.has(c.id) })), comments: this.comments.filter(c => c.cardId==="canvas"||this.fullCanvas||this.selected.has(c.cardId)), cursors: this.visibleCursors(), drags: this.visibleDrags() };
@@ -1122,6 +1175,7 @@ export class CanvasDuoService {
     this.demo = false; this.demoRole = "guest"; this.demoPeerPhase = 0;
     this.sharedFolders = []; this.sharedFoldersConfigured = false;
     this.remoteSharedFolders = undefined; this.remoteAvailableProviders = undefined;
+    this.remoteAccounts = undefined; this.accountRevisions.clear();
     this.remoteParticipants = undefined; this.latencyMs = undefined;
     if (this.demoPeerTimer) { clearInterval(this.demoPeerTimer); this.demoPeerTimer = null; }
     this.connectAbort?.abort(); this.connectAbort = null;

@@ -725,6 +725,8 @@ export interface SessionIsolation {
 export interface CreateSessionRequest {
   /** A person-configured local account; omitted uses the CLI's existing default. */
   accountProfileId?: string;
+  /** Host-issued selection revision, consumed by the Duo transport only. */
+  accountProfileRevision?: string;
   provider: ProviderId;
   cwd: string;
   profile: LaunchProfileId;
@@ -800,6 +802,8 @@ export type AgentChatHistoryResumeResult =
 export interface SessionMetadata {
   /** Launch-time account snapshot, retained on restart even after its settings change. */
   accountProfile?: AgentAccountProfile;
+  /** Safe account label received from a Duo host, without its connection settings. */
+  accountProfileBadge?: Pick<AgentAccountProfile, "id" | "name" | "provider">;
   id: string;
   revision: number;
   provider: ProviderId;

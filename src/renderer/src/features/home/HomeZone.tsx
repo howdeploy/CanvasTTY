@@ -1,3 +1,4 @@
+import type { AgentAccountProfile } from "../../../../shared/contracts";
 import type { SettingsDestination } from "../settings/settingsNavigation";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -61,6 +62,7 @@ interface HomeZoneProps {
   mediaData: string | null;
   sessions: SessionSnapshot[];
   limits: LimitsSnapshot | null;
+  limitAccountProfiles?: readonly Pick<AgentAccountProfile, "id" | "provider" | "name" | "limitsEnabled">[];
   limitsLoadState: LimitsLoadState;
   plugins: InstalledPlugin[];
   editing: boolean;
@@ -107,6 +109,7 @@ export function HomeZone({
   sessions,
   limits,
   limitsLoadState,
+  limitAccountProfiles = settings.agentAccountProfiles,
   plugins,
   editing,
   onOpenSettings,
@@ -132,8 +135,8 @@ export function HomeZone({
   const limitProviders = resolveHomeLimitProviders(settings);
   const [now, setNow] = useState(() => new Date());
   const home = useMemo(
-    () => selectHomeModel(sessions, limits, limitsLoadState, now.getTime(), limitProviders, settings.agentAccountProfiles ?? []),
-    [sessions, limits, limitsLoadState, now, settings.homeLimitProviders, settings.agentAccountProfiles]
+    () => selectHomeModel(sessions, limits, limitsLoadState, now.getTime(), limitProviders, limitAccountProfiles ?? []),
+    [sessions, limits, limitsLoadState, now, settings.homeLimitProviders, limitAccountProfiles]
   );
   const homeElement = useRef<HTMLElement>(null);
   const layoutPointer = useRef<LayoutPointerState | null>(null);

@@ -1,3 +1,4 @@
+import { listProviderDirectory } from "../src/main/services/providerDirectory.ts";
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -408,3 +409,64 @@ for (const outcome of ["network failure", "success", "429"]) {
     });
   });
 }
+
+test("renaming retains running-account sign-in and Claude retry backoff", async () => {
+  await fixture(async ({ account, service }) => {
+    const a = { ...await account("a"), provider: "claude" };
+    await writeFile(join(a.homePath, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: "fixture-a" } }));
+    let profiles = [a], limited = false, calls = 0;
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async () => {
+      calls++;
+      return limited ? new Response("{}", { status: 429, headers: { "retry-after": "60" } })
+        : new Response(JSON.stringify({ five_hour: { utilization: 12, resets_at: "2030-01-01T00:00:00Z" } }));
+    };
+    try {
+      const limits = service(() => profiles, { claude: { platform: "linux" } });
+      await limits.getProviders(["claude"]);
+      profiles = [{ ...a, name: "Renamed A" }];
+      await limits.getProviders(["claude"]);
+      const status = listProviderDirectory({ cli: () => "available", limits: () => limits.peekForAccount(a) }, [], a).providers.find(p => p.id === "claude").signIn;
+      assert.equal(status, "ok");
+      limited = true;
+      await limits.getProviders(["claude"]);
+      const before = calls;
+      await limits.getProviders(["claude"]);
+      assert.equal(calls, before, "confirmed 429 backoff is active");
+      profiles = [{ ...profiles[0], name: "Renamed again", launcherEnabled: false }];
+      await limits.getProviders(["claude"]);
+      assert.equal(calls, before, "metadata edits retain backoff");
+    } finally { globalThis.fetch = oldFetch; }
+  });
+});
+
+test("Usage-off stays hidden after rename while another account remains enabled", async () => {
+  await fixture(async ({ account, service }) => {
+    const off = { ...await account('off'), limitsEnabled: false };
+    const on = await account('on');
+    let profiles = [off, on];
+    const limits = service(() => profiles);
+    await limits.getProviders(['codex']);
+    profiles = [{ ...off, name: 'Renamed off' }, on];
+    const snapshot = await limits.getProviders(['codex']);
+    assert.deepEqual(snapshot.providers.map(row => row.accountProfileId), ['on']);
+    assert.equal(await count(off.homePath, 'starts'), 0);
+  });
+});
+
+test("rename during an account read reuses the connection and publishes the latest label", async () => {
+  await fixture(async ({ account, service }) => {
+    const a = await account('a'); let profiles = [a];
+    const limits = service(() => profiles, { cacheTtlMs: 60_000 });
+    await writeFile(join(a.homePath, 'hold'), 'yes');
+    const reading = limits.getProviders(['codex']);
+    await waitForFile(join(a.homePath, 'reading'));
+    profiles = [{ ...a, name: 'Renamed while loading', launcherEnabled: false }];
+    limits.peek();
+    await writeFile(join(a.homePath, 'release'), 'yes');
+    const snapshot = await reading;
+    assert.equal(snapshot.providers[0].accountProfileName, 'Renamed while loading');
+    assert.equal(await count(a.homePath, 'reads'), 1);
+    assert.equal(limits.peekForAccount(a).providers[0].state, 'available');
+  });
+});

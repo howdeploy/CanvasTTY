@@ -80,7 +80,7 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
   const providers = AGENT_PROVIDERS.map((id): ProviderDirectoryEntry => {
     const capabilities = PROVIDER_CAPABILITIES[id];
     let cli: "available" | "unavailable" | null;
-    try { cli = sources.cli(id, account); } catch { cli = null; }
+    try { cli = sources.cli(id, account); } catch { cli = account?.provider === id ? "unavailable" : null; }
     const installed = cli === null ? null : cli === "available";
     const subagent = capabilities.send && capabilities.observe;
     const signIn = signInState(byProvider.get(id));

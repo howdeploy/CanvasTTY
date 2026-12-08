@@ -68,10 +68,22 @@ createInterface({input:process.stdin}).on('line',line=>{
       await app.whenReady();
       console.log("profile smoke: Electron ready");
       const fixture = JSON.parse(await readFile(join(dir, "fixture.json"), "utf8"));
-      let settings = fixture.settings, launched, holdLimits = false, releaseLimits;
+      let settings = fixture.settings, launched, holdLimits = false, releaseLimits, duoReply = null, sharedLaunches = [];
       const preload = join(root, "out/preload/index.cjs");
       const channels = new Set([...((await readFile(preload, "utf8")).matchAll(/["']([a-z][\w-]*:[\w:-]+)["']/g))].map(m => m[1]));
       for (const channel of channels) ipcMain.handle(channel, async (_event, input) => {
+        if (channel === "canvas-duo:command") {
+          if (input.action === "create" && duoReply) {
+            const selected = duoReply.state.accounts.profiles.find(profile => profile.id === input.accountProfileId);
+            if (!selected || selected.revision !== input.accountProfileRevision) throw Error("Stale host account");
+            sharedLaunches.push(input);
+            const card = { id: `shared-${sharedLaunches.length}`, title: "Shared profile smoke", provider: "codex", running: true, control: true,
+              position: { x: input.x, y: input.y }, size: { width: 700, height: 430 }, accountProfile: { id: selected.id, name: selected.name, provider: selected.provider },
+              output: { buffer: "", outputOffset: 0, cols: 80, rows: 24 } };
+            duoReply = { ...duoReply, snapshot: { ...duoReply.snapshot, cards: [card], createdId: card.id } };
+          }
+          return duoReply;
+        }
         if (channel === "settings:get") return settings;
         if (channel === "settings:update") {
           if (input.agentAccountProfiles?.find(p => p.id === "alpha")?.homePath === fixture.switchedHome) holdLimits = true;
@@ -220,7 +232,7 @@ createInterface({input:process.stdin}).on('line',line=>{
       const bounds = await js("(()=>{const m=document.querySelector('.launch-account-profile__menu'),r=m.getBoundingClientRect(),a=document.activeElement.getBoundingClientRect(),t=document.querySelector('.titlebar').getBoundingClientRect(),b=document.querySelector('.launch-account-profile__trigger').getBoundingClientRect();return {top:r.top,bottom:r.bottom,left:r.left,right:r.right,titlebarBottom:t.bottom,opensAbove:r.bottom<=b.top,height:innerHeight,width:innerWidth,scrolls:m.scrollHeight>m.clientHeight,visible:a.top>=r.top&&a.bottom<=r.bottom}})()");
       assert.ok(bounds.opensAbove, "expanded recent projects exercises upward popup placement");
       assert.ok(bounds.top >= bounds.titlebarBottom + 8 && bounds.bottom <= bounds.height - 8 && bounds.left >= 8 && bounds.right <= bounds.width - 8, JSON.stringify(bounds));
-      assert.ok(bounds.scrolls && bounds.visible, "long account menu scrolls to the keyboard-focused item");
+      assert.ok(bounds.scrolls && bounds.visible, `long account menu scrolls to the keyboard-focused item: ${JSON.stringify(bounds)}`);
       await capture("launch-account-menu-small");
       await press("Escape");
       win.webContents.setZoomFactor(1); win.setContentSize(1440, 1000);
@@ -236,7 +248,58 @@ createInterface({input:process.stdin}).on('line',line=>{
       await wait("Boolean(document.querySelector('.terminal-card__account-profile'))", "launched account badge");
       assert.equal(launched.accountProfileId, "beta");
       assert.equal(await js("document.querySelector('.terminal-card__account-profile').textContent"), "Codex beta");
-      console.log("PASS native A/B quotas, add/save, custom account menu, keyboard selection/typeahead/Escape/Tab, outside/backdrop dismissal, upward titlebar-safe popup, long-list scrolling, home-switch invalidation, request routing and terminal badge");
+      // Exercise the actual App callback/transport, including the original host-without-folders path.
+      const publicProfiles = settings.agentAccountProfiles.slice(0, 2).map(profile => ({ id: profile.id, provider: profile.provider,
+        name: `Host ${profile.id}`, launcherEnabled: true, limitsEnabled: true, available: true, revision: `revision-${profile.id}` }));
+      const accounts = { profiles: publicProfiles, limitProviders: ["codex"], limits: { ...fixture.snapshot,
+        providers: fixture.snapshot.providers.map(row => ({ ...row, accountProfileName: `Host ${row.accountProfileId}` })) } };
+      duoReply = { state: { role: "host", workspaceId: "profile-smoke-room", status: "connected", manage: true, peer: true,
+        invites: [], selected: [], controlled: [], available: [], expiresAt: Date.now() + 60000, availableProviders: ["codex"], accounts },
+        snapshot: { cards: [], comments: [], cursors: [], expiresAt: Date.now() + 60000, workspaceId: "profile-smoke-room", accounts } };
+      win.webContents.send("canvas-duo:changed", duoReply);
+      await delay(200);
+      win.webContents.send("plugins:launcher-requested", { provider: "codex" });
+      await wait("Boolean(document.querySelector('.launch-dialog'))", "Duo host launcher without folders");
+      await js("document.querySelector('.launch-account-profile__trigger').click();true");
+      await wait("Boolean(document.querySelector('.launch-account-profile__menu:popover-open'))", "host account menu");
+      await js("document.querySelector('[data-account-id=beta]').click();true");
+      await js("document.querySelector('.launch-submit').click();true");
+      await wait("!document.querySelector('.launch-dialog')", "host named launch");
+      assert.equal(sharedLaunches[0].accountProfileId, "beta");
+      assert.equal(sharedLaunches[0].accountProfileRevision, "revision-beta");
+      duoReply = { ...duoReply, state: { ...duoReply.state, role: "guest", fullCanvas: true, documentSync: true, sharedFolders: [{ path: dir, label: "Host project" }] },
+        snapshot: { ...duoReply.snapshot, fullCanvas: true, documentSync: true } };
+      win.webContents.send("canvas-duo:changed", duoReply);
+      await wait("document.querySelector('.limit-row')?.textContent.includes('Host alpha')", "guest uses host quota labels");
+      win.webContents.send("plugins:launcher-requested", { provider: "codex" });
+      await wait("Boolean(document.querySelector('.launch-dialog'))", "guest launcher");
+      await js("document.querySelector('.launch-account-profile__trigger').click();true");
+      await wait("Boolean(document.querySelector('.launch-account-profile__menu:popover-open'))", "guest host-account picker");
+      await js("document.querySelector('[data-account-id=alpha]').click();true");
+      accounts.profiles[0].revision = "changed-alpha";
+      win.webContents.send("canvas-duo:changed", duoReply);
+      await wait("document.querySelector('.launch-submit').disabled && document.querySelector('.launch-account-profile__hint')?.textContent.includes('changed')", "stale host choice requires reselection");
+      assert.equal(sharedLaunches.length, 1);
+      await capture("duo-stale-account");
+      await js("document.querySelector('.launch-account-profile__trigger').click();true");
+      await wait("Boolean(document.querySelector('.launch-account-profile__menu:popover-open'))", "reselect changed host account");
+      await js("document.querySelector('[data-account-id=alpha]').click();true");
+      const guestReply = duoReply;
+      duoReply = { state: { role: "idle", invites: [], available: [], selected: [], controlled: [], peer: false, expiresAt: 0 } };
+      win.webContents.send("canvas-duo:changed", duoReply);
+      await wait("document.querySelector('.launch-submit').disabled && document.querySelector('.launch-account-profile__trigger').textContent.includes('Host alpha')", "leaving Duo preserves the stale named selection despite environment-section mount");
+      assert.equal(sharedLaunches.length, 1);
+      duoReply = { ...guestReply, state: { ...guestReply.state, workspaceId: "profile-smoke-new-room" } };
+      win.webContents.send("canvas-duo:changed", duoReply);
+      await delay(200);
+      await js("document.querySelector('.launch-account-profile__trigger').click();true");
+      await wait("Boolean(document.querySelector('.launch-account-profile__menu:popover-open'))", "reselect after workspace change");
+      await js("document.querySelector('[data-account-id=alpha]').click();true");
+      await js("document.querySelector('.launch-submit').click();true");
+      await wait("!document.querySelector('.launch-dialog') && document.querySelector('.terminal-card__account-profile')?.textContent==='Host alpha'", "guest launch and safe host badge");
+      assert.equal(sharedLaunches[1].accountProfileRevision, "changed-alpha");
+      await capture("duo-host-accounts");
+      console.log("PASS native A/B quotas, add/save, custom account menu, keyboard selection/typeahead/Escape/Tab, outside/backdrop dismissal, upward titlebar-safe popup, long-list scrolling, home-switch invalidation, request routing and terminal badge; Duo host without folders, guest host quotas, stale selection and explicit reselection");
       win.destroy(); clearTimeout(timer); app.exit(0);
     } catch (error) {
       console.error("profile smoke failed:", error);

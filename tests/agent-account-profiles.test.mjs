@@ -116,3 +116,28 @@ test("Home shows separate account rows, including a failed account, and hides di
   assert.equal(rows[0].window.usedPercent, 20);
   assert.equal(rows[1].window, null);
 });
+
+test("restore inventories belong to their batch and are released independently, including failure", async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'account-restore-batches-'));
+  let initial, restored;
+  try {
+    initial = manager([profile('a'), profile('b')], [], directory);
+    await initial.restorePersistedSessions();
+    initial.create(request('a')); initial.create(request('b')); await initial.shutdown();
+    const records = await new TerminalSessionStore(directory).load();
+    restored = manager([], [], directory);
+    const finishes = [Promise.withResolvers(), Promise.withResolvers()]; let writes = 0;
+    const persist = restored.persistSessions.bind(restored);
+    restored.persistSessions = async () => { const index = writes++; if (finishes[index]) await finishes[index].promise; };
+    const first = restored.restoreSessionRecords([records[0]], 'continue');
+    const second = restored.restoreSessionRecords([records[1]], 'continue');
+    for (const card of restored.list()) restored.dispose(card.id);
+    assert.deepEqual(new Set(restored.accountProfilesForIsolation().map(p => p.id)), new Set(['a', 'b']));
+    finishes[0].resolve(); await first;
+    assert.deepEqual(restored.accountProfilesForIsolation().map(p => p.id), ['b']);
+    finishes[1].reject(new Error('fixture persistence failure'));
+    await assert.rejects(second, /fixture persistence failure/);
+    assert.deepEqual(restored.accountProfilesForIsolation(), []);
+    restored.persistSessions = persist;
+  } finally { await initial?.shutdown(); await restored?.shutdown(); await rm(directory, { recursive: true, force: true }); }
+});

@@ -1,3 +1,4 @@
+import type { DuoAccountCapabilities } from "../../../../shared/canvasDuo";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentProviderId,
@@ -83,6 +84,7 @@ interface AgentLaunchDialogProps {
   provider: ProviderId | null;
   settings: AppSettings;
   projectsAvailable?: boolean;
+  duoAccounts?: { workspaceId: string; canManage: boolean; catalog?: DuoAccountCapabilities };
   /** When set (Duo mode), shows and restricts directory selection strictly to the host's session folders. */
   hostFolders?: readonly DuoSharedFolder[];
   /** When set (Host or Demo), lets the host add/remove shared session folders directly from the picker. */
@@ -98,7 +100,8 @@ interface AgentLaunchDialogProps {
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
-    accountProfileId?: string
+    accountProfileId?: string,
+    accountProfileRevision?: string
   ): Promise<void>;
 }
 
@@ -106,6 +109,7 @@ export function AgentLaunchDialog({
   provider,
   settings,
   projectsAvailable = true,
+  duoAccounts,
   hostFolders,
   onUpdateHostFolders,
   onClose,
@@ -119,6 +123,7 @@ export function AgentLaunchDialog({
   const [profile, setProfile] = useState<LaunchProfileId>(provider ? initialProfile(provider, settings, platform) : "normal");
   const [role, setRole] = useState<LaunchRole>("agent");
   const [accountProfileId, setAccountProfileId] = useState("");
+  const [accountSelection, setAccountSelection] = useState<{ scope: string; revision: string; name: string } | null>(null);
   const [cwd, setCwd] = useState(defaultCwd);
   const [browsePath, setBrowsePath] = useState(defaultCwd);
   const [selectedRootPath, setSelectedRootPath] = useState(hostFolders?.[0]?.path ?? "");
@@ -137,7 +142,13 @@ export function AgentLaunchDialog({
   const changeLaunchOptions = useCallback((options: Record<string, PluginLaunchValues>) => setLaunchOptions(options), []);
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
   const [environmentKey, setEnvironmentKey] = useState<{ choice: SessionEnvironmentChoice; key: string } | null>(null);
-  const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => setEnvironment(choice), []);
+  const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => {
+    // The section reports its initial null on mount, including after leaving Duo.
+    if (choice === environment) return;
+    setEnvironment(choice);
+    setAccountProfileId("");
+    setAccountSelection(null);
+  }, [environment]);
   const locale = settings.locale;
   const starStyle = { "--ui-icon-source": `url("${starIcon}")` } as React.CSSProperties;
   const ru = locale === "ru";
@@ -166,6 +177,7 @@ export function AgentLaunchDialog({
     const initialPath = isDuoScoped ? initialRoot : settings.lastDirectory;
     setProfile(initialProfile(provider, settings, platform));
     setAccountProfileId("");
+    setAccountSelection(null);
     setRole("agent");
     setSelectedRootPath(initialRoot);
     setBrowsePath(initialPath);
@@ -187,11 +199,26 @@ export function AgentLaunchDialog({
     return () => { active = false; };
   }, [environment]);
 
-  const accountProfiles = (settings.agentAccountProfiles ?? []).filter(account => account.provider === provider && account.launcherEnabled);
-  const localAccountAllowed = !isDuoScoped && environment === null;
-  useEffect(() => {
-    if (!localAccountAllowed || !accountProfiles.some(account => account.id === accountProfileId)) setAccountProfileId("");
-  }, [localAccountAllowed, accountProfileId, settings.agentAccountProfiles, provider]);
+  const accountScope = duoAccounts ? duoAccounts.workspaceId : isDuoScoped ? "unsupported-duo" : "local";
+  const accountProfiles = duoAccounts
+    ? (duoAccounts.catalog?.profiles ?? []).filter(account => account.provider === provider && account.launcherEnabled)
+        .map(account => ({ ...account, description: ru ? "Аккаунт хоста" : "Host account" }))
+    : (settings.agentAccountProfiles ?? []).filter(account => account.provider === provider && account.launcherEnabled)
+        .map(account => ({ id: account.id, name: account.name, description: account.homePath, available: true,
+          revision: JSON.stringify([account.provider, account.homePath, account.binaryPath]) }));
+  const localAccountAllowed = environment === null && (!isDuoScoped || Boolean(duoAccounts)) && (!duoAccounts || Boolean(duoAccounts.canManage && duoAccounts.catalog));
+  const currentAccount = accountProfiles.find(account => account.id === accountProfileId);
+  const accountSelectionInvalid = Boolean(accountProfileId && (!localAccountAllowed || !currentAccount?.available
+    || accountSelection?.scope !== accountScope || accountSelection?.revision !== currentAccount.revision));
+  const accountSelectionError = accountSelectionInvalid
+    ? (ru ? "Выбранный аккаунт изменился или недоступен. Выберите его заново либо явно выберите аккаунт по умолчанию."
+      : "The selected account changed or is unavailable. Select it again, or explicitly choose Default.") : undefined;
+  const chooseAccount = (id: string): void => {
+    const selected = accountProfiles.find(account => account.id === id);
+    setAccountProfileId(id);
+    setAccountSelection(selected ? { scope: accountScope, revision: selected.revision, name: selected.name } : null);
+    setError(null);
+  };
 
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
@@ -416,7 +443,7 @@ export function AgentLaunchDialog({
   };
 
   const submit = async (): Promise<void> => {
-    if (endpointMissing || hostFolderMissing) return;
+    if (endpointMissing || hostFolderMissing || accountSelectionInvalid) return;
     if (profile === "yolo" && !acknowledged && !confirmDanger) {
       setConfirmDanger(true);
       return;
@@ -427,7 +454,7 @@ export function AgentLaunchDialog({
     try {
       if (profile === "yolo" && !acknowledged && !isTerminal) await onAcknowledge(provider);
       await onLaunch(provider, profile, cwd, role, Object.keys(launchOptions).length > 0 ? launchOptions : undefined,
-        environment ?? undefined, localAccountAllowed ? accountProfileId || undefined : undefined);
+        environment ?? undefined, accountProfileId || undefined, duoAccounts && accountProfileId ? accountSelection?.revision : undefined);
       onClose();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "";
@@ -707,10 +734,11 @@ export function AgentLaunchDialog({
           </section>
         )}
 
-        {!isTerminal && AGENT_ACCOUNT_HOME_VARIABLES[provider] && accountProfiles.length > 0 && (
+        {!isTerminal && AGENT_ACCOUNT_HOME_VARIABLES[provider] && (accountProfiles.length > 0 || accountProfileId || duoAccounts) && (
           <AccountProfilePicker key={provider} profiles={accountProfiles} value={accountProfileId}
-            disabled={busy || !localAccountAllowed} unavailableReason={!localAccountAllowed ? t(locale, "accountProfileLocalOnly") : undefined}
-            locale={locale} onChange={setAccountProfileId} />
+            selectedName={accountSelectionInvalid ? accountSelection?.name : undefined} disabled={busy || (!localAccountAllowed && !accountProfileId)}
+            unavailableReason={accountSelectionError ?? (duoAccounts && !duoAccounts.catalog ? (ru ? "Хост не поддерживает профили аккаунтов. Обновите CanvasTTY на хосте." : "This host does not support account profiles. Update CanvasTTY on the host.") : !localAccountAllowed ? t(locale, "accountProfileLocalOnly") : undefined)}
+            locale={locale} onChange={chooseAccount} />
         )}
 
         {!isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>
@@ -727,7 +755,7 @@ export function AgentLaunchDialog({
                 setConfirmDanger(false);
               }}>{t(locale, PROFILE_LABELS[mode])}</button>
           ))}
-          <button className="launch-submit" type="button" disabled={busy || endpointMissing || hostFolderMissing} onClick={() => void submit()}>
+          <button className="launch-submit" type="button" disabled={busy || endpointMissing || hostFolderMissing || accountSelectionInvalid} onClick={() => void submit()}>
             {busy ? <span className="launch-submit__busy" /> : <UiIcon name="arrow" size={38} />}
           </button>
         </div>

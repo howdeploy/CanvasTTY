@@ -371,7 +371,7 @@ export class SettingsStore {
         ? { ...updatePatch, canvasWheelOverride: defaultCanvasWheelBinding(this.platform) }
         : updatePatch;
       const nextValue = filterUnavailableProviders(
-        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform),
+        activateAccountProfileSelections(this.value, normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform), nextPatch),
         this.availableProviders
       );
 
@@ -1504,4 +1504,20 @@ function clamp(value: number, min: number, max: number): number {
 
 function isMissingFile(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
+}
+
+/** Derive activation from the latest queued state; explicit visibility choices always win. */
+function activateAccountProfileSelections(before: AppSettings, next: AppSettings, patch: Partial<AppSettings>): AppSettings {
+  if (patch.agentAccountProfiles === undefined) return next;
+  for (const profile of next.agentAccountProfiles) {
+    const previous = before.agentAccountProfiles.find(candidate => candidate.id === profile.id && candidate.provider === profile.provider);
+    if (profile.launcherEnabled && !previous?.launcherEnabled) {
+      if (patch.homeLauncherProviders === undefined) next.homeLauncherProviders = AGENT_PROVIDERS.filter(id => id === profile.provider || next.homeLauncherProviders.includes(id));
+      if (patch.canvasLauncherItems === undefined) next.canvasLauncherItems = CANVAS_LAUNCHER_ITEMS.filter(id => id === profile.provider || next.canvasLauncherItems.includes(id));
+    }
+    if (profile.limitsEnabled && !previous?.limitsEnabled && patch.homeLimitProviders === undefined) {
+      next.homeLimitProviders = LIMIT_PROVIDERS.filter(id => id === profile.provider || next.homeLimitProviders.includes(id));
+    }
+  }
+  return next;
 }

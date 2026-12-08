@@ -1,8 +1,7 @@
 import { useId, useRef, useState } from "react";
-import type { AgentAccountProfile, AgentCliAvailability, AgentProviderId, AppSettings, LimitProviderId } from "../../../../shared/contracts";
+import type { AgentAccountProfile, AgentCliAvailability, AgentProviderId, AppSettings } from "../../../../shared/contracts";
 import { AGENT_ACCOUNT_HOME_VARIABLES, normalizeAgentAccountProfiles, validHomePath } from "../../../../shared/agentAccountProfiles";
-import { LIMIT_PROVIDERS, PROVIDERS, resolveHomeLauncherProviders, resolveHomeLimitProviders, setHomeLauncherProviderEnabled, setHomeLimitProviderEnabled } from "../../lib/providers";
-import { setCanvasLauncherItemEnabled } from "../launcher/canvasLauncher";
+import { LIMIT_PROVIDERS, PROVIDERS } from "../../lib/providers";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { t } from "../../lib/i18n";
 
@@ -27,23 +26,13 @@ export function AgentAccountProfilesSettings({ settings, availability, onChange 
     setDraft(current => current ? { ...current, ...patch } : current);
     setError(null);
   };
-  const write = async (next: AgentAccountProfile[], afterSave: () => void, activate?: AgentAccountProfile): Promise<void> => {
+  const write = async (next: AgentAccountProfile[], afterSave: () => void): Promise<void> => {
     if (writing.current) return;
     writing.current = true;
     setBusy(true);
     setError(null);
     try {
-      let homeLauncherProviders = resolveHomeLauncherProviders(settings);
-      let homeLimitProviders = resolveHomeLimitProviders(settings);
-      let canvasLauncherItems = settings.canvasLauncherItems;
-      const previous = activate && profiles.find(profile => profile.id === activate.id);
-      const changedProvider = activate && previous?.provider !== activate.provider;
-      if (activate?.launcherEnabled && (changedProvider || !previous?.launcherEnabled)) {
-        homeLauncherProviders = setHomeLauncherProviderEnabled(homeLauncherProviders, activate.provider, true);
-        canvasLauncherItems = setCanvasLauncherItemEnabled(canvasLauncherItems, activate.provider, true);
-      }
-      if (activate?.limitsEnabled && hasLimits(activate.provider) && (changedProvider || !previous?.limitsEnabled)) homeLimitProviders = setHomeLimitProviderEnabled(homeLimitProviders, activate.provider as LimitProviderId, true);
-      await onChange({ agentAccountProfiles: next, homeLauncherProviders, homeLimitProviders, canvasLauncherItems });
+      await onChange({ agentAccountProfiles: next });
       afterSave();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t(locale, "settingsFailed"));
@@ -61,7 +50,7 @@ export function AgentAccountProfilesSettings({ settings, availability, onChange 
     const normalized = normalizeAgentAccountProfiles([{ ...draft, limitsEnabled: hasLimits(draft.provider) && draft.limitsEnabled }])[0];
     if (!normalized) { setError(t(locale, "accountProfileInvalid")); return; }
     const exists = profiles.some(profile => profile.id === draft.id);
-    void write(exists ? profiles.map(profile => profile.id === draft.id ? normalized : profile) : [...profiles, normalized], () => setDraft(null), normalized);
+    void write(exists ? profiles.map(profile => profile.id === draft.id ? normalized : profile) : [...profiles, normalized], () => setDraft(null));
   };
   const add = (): void => {
     setError(null);

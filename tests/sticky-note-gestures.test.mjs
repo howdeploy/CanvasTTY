@@ -22,7 +22,11 @@ function noteGesture({ platform = "darwin", zoom = 1, direction = "se", snapEnab
     onBoundsChange(id, bounds) { commits.push({ id, bounds }); }
   };
   let tree;
-  const render = () => { react.__flush(); tree = react.__render(react.StickyNoteCard, props); };
+  const render = (patch) => {
+    if (patch) Object.assign(props, patch);
+    react.__flush();
+    tree = react.__render(react.StickyNoteCard, props);
+  };
   const handlers = (kind) => kind === "drag"
     ? findAll(tree, (node) => node.type === "header")[0].props
     : findAll(tree, (node) => node.props?.className?.endsWith(`resize-handle--${direction}`))[0].props;
@@ -153,4 +157,35 @@ test("note release still applies move snapping and west/north resize constraints
       position: { x: 220, y: 280 }, size: { width: 180, height: 140 }
     });
   } finally { resized.close(); }
+});
+
+test("external bounds arriving during an unmoved gesture reconcile on cancel and release without overwriting host state", () => {
+  const h = noteGesture();
+  try {
+    const remote1 = { position: { x: 420, y: 510 }, size: { width: 340, height: 260 } };
+    h.handlers("drag").onPointerDown(event(10, 20));
+    h.render({ note: { id: "note-a", text: "", ...remote1 } });
+    assert.equal(h.bounds().transform, "translate(100px, 200px)", "active gesture defers external bounds");
+    h.handlers("drag").onPointerCancel(event(0, 0, { type: "pointercancel", buttons: 0 }));
+    assert.deepEqual(h.commits, [], "unmoved cancel does not overwrite remote bounds");
+    assert.equal(h.bounds().transform, "translate(420px, 510px)");
+    assert.equal(h.bounds().width, 340);
+    assert.equal(h.bounds().height, 260);
+
+    const remote2 = { position: { x: 600, y: 700 }, size: { width: 360, height: 280 } };
+    h.handlers("drag").onPointerDown(event(10, 20));
+    h.render({ note: { id: "note-a", text: "", ...remote2 } });
+    h.handlers("drag").onPointerUp(event(10, 20, { type: "pointerup", buttons: 0 }));
+    assert.deepEqual(h.commits, [], "unmoved release reconciles deferred bounds instead of committing stale startBounds");
+    assert.equal(h.bounds().transform, "translate(600px, 700px)");
+    assert.equal(h.bounds().width, 360);
+    assert.equal(h.bounds().height, 280);
+
+    const remote3 = { position: { x: 900, y: 950 }, size: { width: 360, height: 280 } };
+    h.handlers("drag").onPointerDown(event(10, 20));
+    h.render({ note: { id: "note-a", text: "", ...remote3 } });
+    h.handlers("drag").onPointerMove(event(60, 50));
+    h.handlers("drag").onPointerUp(event(60, 50, { type: "pointerup", buttons: 0 }));
+    assert.deepEqual(h.commits, [{ id: "note-a", bounds: { position: { x: 650, y: 730 }, size: { width: 360, height: 280 } } }]);
+  } finally { h.close(); }
 });

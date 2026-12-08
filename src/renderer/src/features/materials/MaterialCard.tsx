@@ -71,6 +71,7 @@ export function MaterialCard({
   const dragState = useRef<DragState | null>(null);
   const resizeState = useRef<ResizeState | null>(null);
   const liveBounds = useRef<SessionBounds>({ position: material.position, size: material.size });
+  const deferredBounds = useRef<SessionBounds | null>(null);
   const [position, setPosition] = useState(material.position);
   const [size, setSize] = useState(material.size);
   const [confirmingRemoval, setConfirmingRemoval] = useState(false);
@@ -93,8 +94,12 @@ export function MaterialCard({
   const subtitle = materialSubtitle(material, locale);
 
   useEffect(() => {
-    if (dragState.current !== null || resizeState.current !== null) return;
     const bounds = { position: material.position, size: material.size };
+    if (dragState.current !== null || resizeState.current !== null) {
+      deferredBounds.current = bounds;
+      return;
+    }
+    deferredBounds.current = null;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
@@ -115,6 +120,24 @@ export function MaterialCard({
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
+  };
+
+  const reconcileDeferredBounds = (): void => {
+    if (dragState.current || resizeState.current || !deferredBounds.current) return;
+    const next = deferredBounds.current;
+    deferredBounds.current = null;
+    applyBounds(next);
+  };
+
+  const finishGesture = (startBounds: SessionBounds): void => {
+    if (boundsChanged(startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(material.id, liveBounds.current);
+    } else if (deferredBounds.current) {
+      reconcileDeferredBounds();
+    } else {
+      onBoundsChange(material.id, liveBounds.current);
+    }
   };
 
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
@@ -147,7 +170,8 @@ export function MaterialCard({
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (dragState.current?.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type === "pointercancel") {
@@ -156,7 +180,7 @@ export function MaterialCard({
     }
     drag(event, true);
     dragState.current = null;
-    onBoundsChange(material.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
@@ -164,12 +188,17 @@ export function MaterialCard({
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
     if (isGroupDragCapture(event)) {
-      applyBounds(state.startBounds);
+      const restore = deferredBounds.current ?? state.startBounds;
+      deferredBounds.current = null;
+      applyBounds(restore);
       return;
     }
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(material.id, liveBounds.current);
+      return;
     }
+    reconcileDeferredBounds();
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
@@ -216,7 +245,8 @@ export function MaterialCard({
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (resizeState.current?.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type === "pointercancel") {
@@ -225,7 +255,7 @@ export function MaterialCard({
     }
     resize(event, true);
     resizeState.current = null;
-    onBoundsChange(material.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
@@ -233,8 +263,11 @@ export function MaterialCard({
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(material.id, liveBounds.current);
+      return;
     }
+    reconcileDeferredBounds();
   };
 
   useEffect(() => {

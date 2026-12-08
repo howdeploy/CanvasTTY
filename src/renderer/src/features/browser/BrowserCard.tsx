@@ -117,6 +117,7 @@ export function BrowserCard({
   const [position, setPosition] = useState(bounds.position);
   const [size, setSize] = useState(bounds.size);
   const liveBounds = useRef<SessionBounds>(bounds);
+  const deferredBounds = useRef<SessionBounds | null>(null);
   const activeTab = browser.tabs.find((tab) => tab.id === browser.activeTabId) ?? null;
   const [address, setAddress] = useState(activeTab?.url ?? "");
   const [panel, setPanel] = useState<BrowserPanel>(null);
@@ -158,7 +159,11 @@ export function BrowserCard({
   const sleepPreview = activeTab?.lifecycle === "sleeping" ? safeFavicon(activeTab.preview ?? null) : null;
 
   useEffect(() => {
-    if (dragState.current || resizeState.current) return;
+    if (dragState.current || resizeState.current) {
+      deferredBounds.current = bounds;
+      return;
+    }
+    deferredBounds.current = null;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
@@ -389,14 +394,15 @@ export function BrowserCard({
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (dragState.current?.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.type === "pointercancel") {
       cancelDrag(event);
       return;
     }
     drag(event, true);
     dragState.current = null;
-    onBoundsChange(liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   // A group drag takes pointer capture without a pointerup; drop local state and restore
@@ -407,12 +413,17 @@ export function BrowserCard({
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
     if (isGroupDragCapture(event)) {
-      applyBounds(state.startBounds);
+      const restore = deferredBounds.current ?? state.startBounds;
+      deferredBounds.current = null;
+      applyBounds(restore);
       return;
     }
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(liveBounds.current);
+      return;
     }
+    reconcileDeferredBounds();
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
@@ -420,8 +431,11 @@ export function BrowserCard({
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(liveBounds.current);
+      return;
     }
+    reconcileDeferredBounds();
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
@@ -470,7 +484,8 @@ export function BrowserCard({
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (resizeState.current?.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type === "pointercancel") {
@@ -479,13 +494,31 @@ export function BrowserCard({
     }
     resize(event, true);
     resizeState.current = null;
-    onBoundsChange(liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const applyBounds = (next: SessionBounds): void => {
     liveBounds.current = next;
     setPosition(next.position);
     setSize(next.size);
+  };
+
+  const reconcileDeferredBounds = (): void => {
+    if (dragState.current || resizeState.current || !deferredBounds.current) return;
+    const next = deferredBounds.current;
+    deferredBounds.current = null;
+    applyBounds(next);
+  };
+
+  const finishGesture = (startBounds: SessionBounds): void => {
+    if (boundsChanged(startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(liveBounds.current);
+    } else if (deferredBounds.current) {
+      reconcileDeferredBounds();
+    } else {
+      onBoundsChange(liveBounds.current);
+    }
   };
 
   const run = useCallback((action: () => Promise<unknown>): void => {

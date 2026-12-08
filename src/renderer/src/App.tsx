@@ -428,7 +428,8 @@ export function App(): React.JSX.Element {
   const pendingSessionBoundsRef = useRef(new Map<string, { bounds: SessionBounds; expiresAt: number }>());
   const settingsSaveSequenceRef = useRef(0);
   const inFlightSettingsSavesRef = useRef(0);
-  const skippedSavedSettingsRef = useRef<AppSettings | null>(null);
+  const skippedSavedSettingsRef = useRef<{ sequence: number; settings: AppSettings } | null>(null);
+  const latestSettingsSaveFailedRef = useRef(false);
   const [limits, setLimits] = useState<LimitsSnapshot | null>(null);
   const [limitsLoadState, setLimitsLoadState] = useState<LimitsLoadState>("loading");
   const [limitsRevision, setLimitsRevision] = useState(0);
@@ -712,6 +713,7 @@ export function App(): React.JSX.Element {
     const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
       if (!active) return;
       skippedSavedSettingsRef.current = null;
+      latestSettingsSaveFailedRef.current = false;
       setSettings(next);
     });
     void loadCriticalSnapshot(window.canvasTTY)
@@ -869,30 +871,38 @@ export function App(): React.JSX.Element {
   const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     const sequence = ++settingsSaveSequenceRef.current;
     inFlightSettingsSavesRef.current += 1;
+    latestSettingsSaveFailedRef.current = false;
     try {
       await persistSettingsUpdate(
         (nextPatch) => window.canvasTTY.settings.update(nextPatch),
         (updated) => {
           if (sequence === settingsSaveSequenceRef.current) {
             skippedSavedSettingsRef.current = null;
+            latestSettingsSaveFailedRef.current = false;
             setSettings(updated);
-          } else {
-            skippedSavedSettingsRef.current = updated;
+          } else if (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence) {
+            skippedSavedSettingsRef.current = { sequence, settings: updated };
           }
         },
         patch
       );
     } catch (error) {
-      if (sequence === settingsSaveSequenceRef.current
-        && inFlightSettingsSavesRef.current === 1
-        && skippedSavedSettingsRef.current !== null) {
-        const fallback = skippedSavedSettingsRef.current;
-        skippedSavedSettingsRef.current = null;
-        setSettings(fallback);
+      if (sequence === settingsSaveSequenceRef.current) {
+        latestSettingsSaveFailedRef.current = true;
       }
       throw error;
     } finally {
       inFlightSettingsSavesRef.current -= 1;
+      if (inFlightSettingsSavesRef.current === 0) {
+        const fallback = latestSettingsSaveFailedRef.current
+          ? skippedSavedSettingsRef.current?.settings ?? null
+          : null;
+        skippedSavedSettingsRef.current = null;
+        latestSettingsSaveFailedRef.current = false;
+        if (fallback !== null) {
+          setSettings(fallback);
+        }
+      }
     }
   }, []);
 

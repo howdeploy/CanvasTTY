@@ -151,11 +151,11 @@ test("a drag or resize interrupted by lost pointer capture commits moved bounds 
     const applied = [];
     const committed = [];
     const cancel = new Function(
-      "dragState", "resizeState", "liveBounds", "session", "applyLiveBounds", "stopDuoDragStream",
+      "dragState", "resizeState", "deferredBounds", "liveBounds", "session", "applyLiveBounds", "stopDuoDragStream",
       "onBoundsChange", "boundsChanged", "isGroupDragCapture",
       `${stripTypeScriptTypes(`${body}};`)} return ${name};`
     )(
-      state, state, liveBounds, { id: "s1", ...saved }, value => applied.push(value), () => {},
+      state, state, { current: null }, liveBounds, { id: "s1", ...saved }, value => applied.push(value), () => {},
       (id, next) => committed.push({ id, bounds: next }), boundsChanged, isGroupDragCapture
     );
     cancel({ pointerId: 2 });

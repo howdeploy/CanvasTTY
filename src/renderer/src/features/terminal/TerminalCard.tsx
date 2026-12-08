@@ -292,6 +292,7 @@ function TerminalCardView({
   captureCanvasWheelRef.current = captureCanvasWheelOverWidgets;
   const dragState = useRef<DragState | null>(null);
   const resizeState = useRef<ResizeState | null>(null);
+  const deferredBounds = useRef<SessionBounds | null>(null);
   const remoteDrag = useDuoStore(duoWorkspace.subscribe, () => {
     const view = duoWorkspace.get();
     if (!view.connected) return undefined;
@@ -516,8 +517,12 @@ function TerminalCardView({
   };
 
   useEffect(() => {
-    if (dragState.current || resizeState.current || remoteDragRef.current) return;
     const bounds = { position: session.position, size: session.size };
+    if (dragState.current || resizeState.current || remoteDragRef.current) {
+      if (dragState.current || resizeState.current) deferredBounds.current = bounds;
+      return;
+    }
+    deferredBounds.current = null;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
@@ -1683,7 +1688,8 @@ function TerminalCardView({
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (!dragState.current || dragState.current.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.type === "pointercancel") {
       cancelDrag(event);
       return;
@@ -1691,7 +1697,7 @@ function TerminalCardView({
     drag(event, true);
     dragState.current = null;
     stopDuoDragStream();
-    onBoundsChange(session.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   // A group drag takes pointer capture without a pointerup; drop local state and restore
@@ -1704,11 +1710,20 @@ function TerminalCardView({
     dragState.current = null;
     stopDuoDragStream();
     if (isGroupDragCapture(event)) {
-      applyLiveBounds(state.startBounds);
+      const restore = deferredBounds.current ?? state.startBounds;
+      deferredBounds.current = null;
+      applyLiveBounds(restore);
       return;
     }
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(session.id, liveBounds.current);
+      return;
+    }
+    if (!resizeState.current && deferredBounds.current) {
+      const next = deferredBounds.current;
+      deferredBounds.current = null;
+      applyLiveBounds(next);
     }
   };
 
@@ -1717,7 +1732,14 @@ function TerminalCardView({
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(session.id, liveBounds.current);
+      return;
+    }
+    if (!dragState.current && deferredBounds.current) {
+      const next = deferredBounds.current;
+      deferredBounds.current = null;
+      applyLiveBounds(next);
     }
   };
 
@@ -1763,7 +1785,8 @@ function TerminalCardView({
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (!resizeState.current || resizeState.current.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.type === "pointercancel") {
       cancelResize(event);
       return;
@@ -1771,13 +1794,28 @@ function TerminalCardView({
     event.stopPropagation();
     resizeCard(event, true);
     resizeState.current = null;
-    onBoundsChange(session.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const applyLiveBounds = (bounds: SessionBounds): void => {
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
+  };
+
+  const finishGesture = (startBounds: SessionBounds): void => {
+    if (boundsChanged(startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(session.id, liveBounds.current);
+    } else if (deferredBounds.current) {
+      if (!dragState.current && !resizeState.current) {
+        const next = deferredBounds.current;
+        deferredBounds.current = null;
+        applyLiveBounds(next);
+      }
+    } else {
+      onBoundsChange(session.id, liveBounds.current);
+    }
   };
 
   const activateSummary = (event: React.MouseEvent<HTMLButtonElement>): void => {

@@ -103,6 +103,7 @@ export function PluginCanvasCard({
   const [position, setPosition] = useState(initialBounds.position);
   const [size, setSize] = useState(initialBounds.size);
   const liveBounds = useRef<SessionBounds>(initialBounds);
+  const deferredBounds = useRef<{ bounds: SessionBounds; shouldPersist: boolean } | null>(null);
   // Native Linux content follows every camera change, just like BrowserCard.
   const linuxDesktop = window.canvasTTY.window.platform === "linux" && plugin.manifest.permissions.includes("desktop:embed");
   useCameraSelector(camera, (current) => linuxDesktop ? current : null);
@@ -115,15 +116,19 @@ export function PluginCanvasCard({
   const windowHidden = useWindowHidden();
   const lifecycle = surfaceLifecycle({ summary: summaryMode, hidden, offscreen, windowHidden });
   useEffect(() => {
-    if (dragState.current || resizeState.current || mascotDragState.current) return;
     const bounds = isMascot
       ? fitMascotBounds({ position: instance.position, size: instance.size }, mascotAspectRatio)
       : constrainPluginResize({ position: instance.position, size: instance.size }, "se", contribution.minSize);
+    const shouldPersist = boundsChanged(bounds, { position: instance.position, size: instance.size });
+    if (dragState.current || resizeState.current || mascotDragState.current) {
+      deferredBounds.current = { bounds, shouldPersist };
+      return;
+    }
+    deferredBounds.current = null;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
-    if (bounds.size.width !== instance.size.width || bounds.size.height !== instance.size.height
-      || bounds.position.x !== instance.position.x || bounds.position.y !== instance.position.y) {
+    if (shouldPersist) {
       onBoundsChange(instance.id, bounds);
     }
   }, [contribution.minSize, instance.id, instance.position, instance.size, isMascot, mascotAspectRatio, onBoundsChange]);
@@ -159,14 +164,15 @@ export function PluginCanvasCard({
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (dragState.current?.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.type === "pointercancel") {
       cancelDrag(event);
       return;
     }
     drag(event, true);
     dragState.current = null;
-    onBoundsChange(instance.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   // A group drag takes pointer capture without a pointerup; drop local state and restore
@@ -177,12 +183,20 @@ export function PluginCanvasCard({
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
     if (isGroupDragCapture(event)) {
-      applyBounds(state.startBounds);
+      const deferred = deferredBounds.current;
+      deferredBounds.current = null;
+      applyBounds(deferred?.bounds ?? state.startBounds);
+      if (deferred?.shouldPersist) {
+        onBoundsChange(instance.id, deferred.bounds);
+      }
       return;
     }
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(instance.id, liveBounds.current);
+      return;
     }
+    reconcileDeferredBounds();
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
@@ -190,8 +204,11 @@ export function PluginCanvasCard({
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
     if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
       onBoundsChange(instance.id, liveBounds.current);
+      return;
     }
+    reconcileDeferredBounds();
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
@@ -249,7 +266,8 @@ export function PluginCanvasCard({
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (resizeState.current?.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type === "pointercancel") {
@@ -258,13 +276,34 @@ export function PluginCanvasCard({
     }
     resize(event, true);
     resizeState.current = null;
-    onBoundsChange(instance.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const applyBounds = (bounds: SessionBounds): void => {
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
+  };
+
+  const reconcileDeferredBounds = (): void => {
+    if (dragState.current || resizeState.current || mascotDragState.current || !deferredBounds.current) return;
+    const { bounds, shouldPersist } = deferredBounds.current;
+    deferredBounds.current = null;
+    applyBounds(bounds);
+    if (shouldPersist) {
+      onBoundsChange(instance.id, bounds);
+    }
+  };
+
+  const finishGesture = (startBounds: SessionBounds): void => {
+    if (boundsChanged(startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(instance.id, liveBounds.current);
+    } else if (deferredBounds.current) {
+      reconcileDeferredBounds();
+    } else {
+      onBoundsChange(instance.id, liveBounds.current);
+    }
   };
 
   const dragMascot = (event: { phase: "start" | "move" | "end"; x: number; y: number; pointerId: number }): void => {
@@ -282,7 +321,7 @@ export function PluginCanvasCard({
     if (!state || state.pointerId !== event.pointerId) return;
     if (event.phase === "end") {
       mascotDragState.current = null;
-      onBoundsChange(instance.id, liveBounds.current);
+      finishGesture(state.startBounds);
       return;
     }
     const rawPosition = {

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { transformSync } from "esbuild";
 import { persistSettingsUpdate } from "../src/renderer/src/features/settings/persistSettings.ts";
 
 test("settings persistence rejects without applying a partial Browser card state", async () => {
@@ -20,4 +22,95 @@ test("settings persistence applies only the host-confirmed settings snapshot", a
   const updated = { locale: "en" };
   await persistSettingsUpdate(async () => updated, (settings) => { applied = settings; }, { locale: "ru" });
   assert.equal(applied, updated);
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function createAppPersistSettings(update) {
+  const source = await readFile(new URL("../src/renderer/src/App.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("  const persistSettings =");
+  const end = source.indexOf("  const saveSettings =", start);
+  const code = transformSync(source.slice(start, end), { loader: "ts", target: "esnext" }).code;
+  const applied = [];
+  const persistSettings = new Function(
+    "useCallback",
+    "settingsSaveSequenceRef",
+    "inFlightSettingsSavesRef",
+    "skippedSavedSettingsRef",
+    "latestSettingsSaveFailedRef",
+    "persistSettingsUpdate",
+    "window",
+    "setSettings",
+    `${code}; return persistSettings;`
+  )(
+    (fn) => fn,
+    { current: 0 },
+    { current: 0 },
+    { current: null },
+    { current: false },
+    persistSettingsUpdate,
+    { canvasTTY: { settings: { update } } },
+    (next) => applied.push(next)
+  );
+  return { persistSettings, applied };
+}
+
+test("persistSettings applies the newest confirmed snapshot when the latest save fails while older saves are still in flight", async () => {
+  const queue = [];
+  const { persistSettings, applied } = await createAppPersistSettings(() => queue.shift().promise);
+
+  const a = deferred();
+  const b = deferred();
+  queue.push(a, b);
+  const snapA = { browserCanvas: { position: { x: 10, y: 20 }, size: { width: 920, height: 620 } } };
+  const pA = persistSettings({ browserCanvas: snapA.browserCanvas });
+  const pB = persistSettings({ locale: "ru" });
+
+  b.reject(new Error("latest save failed"));
+  await assert.rejects(pB, /latest save failed/);
+  assert.deepEqual(applied, [], "wait for remaining in-flight saves before reconciling");
+
+  a.resolve(snapA);
+  await pA;
+  assert.deepEqual(applied, [snapA], "older confirmed save applies once the batch settles");
+
+  // Out-of-order completion under failure keeps the highest-sequence confirmed snapshot.
+  applied.length = 0;
+  const c1 = deferred();
+  const c2 = deferred();
+  const c3 = deferred();
+  queue.push(c1, c2, c3);
+  const snap1 = { locale: "en" };
+  const snap2 = { locale: "ru" };
+  const p1 = persistSettings({ locale: "en" });
+  const p2 = persistSettings({ locale: "ru" });
+  const p3 = persistSettings({ zoomSensitivity: "fast" });
+
+  c3.reject(new Error("third save failed"));
+  await assert.rejects(p3, /third save failed/);
+  c2.resolve(snap2);
+  await p2;
+  assert.deepEqual(applied, []);
+  c1.resolve(snap1);
+  await p1;
+  assert.deepEqual(applied, [snap2], "stale earlier completion must not overwrite newer confirmed snapshot");
+
+  // When the latest save succeeds, skipped earlier snapshots are never applied.
+  applied.length = 0;
+  const d1 = deferred();
+  const d2 = deferred();
+  queue.push(d1, d2);
+  const pD1 = persistSettings({ locale: "en" });
+  const pD2 = persistSettings({ locale: "ru" });
+  d1.resolve(snap1);
+  await pD1;
+  assert.deepEqual(applied, []);
+  d2.resolve(snap2);
+  await pD2;
+  assert.deepEqual(applied, [snap2]);
 });

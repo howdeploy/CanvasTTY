@@ -22,9 +22,9 @@ async function terminalHandlers(isMacOS, zoom = 1) {
   const initial = { position: { x: 100, y: 200 }, size: { width: 800, height: 500 } };
   const liveBounds = { current: initial };
   const commits = [];
-  const handlers = new Function("window", "dragState", "resizeState", "liveBounds", "session", "camera", "snapEnabled", "getSnapTargets", "snapMove", "setPosition", "setSize", "onBoundsChange", "remoteDragRef", "duoWorkspace", "duoDragStream", "flushDuoDrag", "stopDuoDragStream", "boundsChanged", "isGroupDragCapture",
+  const handlers = new Function("window", "dragState", "resizeState", "deferredBounds", "liveBounds", "session", "camera", "snapEnabled", "getSnapTargets", "snapMove", "setPosition", "setSize", "onBoundsChange", "remoteDragRef", "duoWorkspace", "duoDragStream", "flushDuoDrag", "stopDuoDragStream", "boundsChanged", "isGroupDragCapture",
     code + ";return {startDrag, drag, endDrag, cancelDrag, startResize, endResize};")(
-      { canvasTTY: { window: { isMacOS } } }, { current: null }, { current: null }, liveBounds,
+      { canvasTTY: { window: { isMacOS } } }, { current: null }, { current: null }, { current: null }, liveBounds,
       { id: "own-test", ...initial }, { get: () => ({ zoom }) }, false, () => [], snapMove,
       () => {}, () => {}, (id, bounds) => commits.push({ id, bounds }),
       { current: undefined }, { get: () => ({ connected: false, reply: null }) }, { current: { active: false } }, () => {}, () => {},
@@ -186,7 +186,7 @@ async function fileHandlers(zoom = 1, snapEnabled = false, position = { x: 10, y
   const liveBounds = { current: initial };
   const commits = [];
   const env = {
-    dragState: { current: null }, resizeState: { current: null }, liveBounds, zoom, snapEnabled,
+    dragState: { current: null }, resizeState: { current: null }, deferredBounds: { current: null }, liveBounds, zoom, snapEnabled,
     snapMove, snapResize, FILE_CARD_MIN_SIZE, FILE_CARD_MAX_SIZE, getSnapTargets: () => [],
     setPosition() {}, setSize() {}, onChangeBounds: bounds => commits.push(bounds),
     boundsChanged, isGroupDragCapture

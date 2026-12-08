@@ -546,6 +546,28 @@ The current installer intentionally rejects private repositories, GitHub `/tree/
 
 Browsing and searching the showcase work without an account through GitHub's public search API. Signing in is optional and only raises GitHub's search limits; when the anonymous limit is reached, CanvasTTY shows when to try again. The optional showcase sign-in uses GitHub's OAuth device flow. Build maintainers can [register an OAuth App and enable Device Flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app), then store its public client ID in the `CANVASTTY_GITHUB_CLIENT_ID` GitHub Actions repository variable. Official builds bake in that value when configured; local builds can use `GITHUB_OAUTH_CLIENT_ID` or `CANVASTTY_GITHUB_CLIENT_ID`, and either variable can also override the bundled value at runtime. No client secret is shipped or required. Sign-in opens GitHub in CanvasTTY's built-in Browser by default and offers the system browser as an explicit fallback. Without a client ID the UI reports that OAuth is unavailable, while direct repository inspection and installation continue to work. Signing out removes the encrypted local session; revoke the OAuth grant separately under [GitHub application settings](https://github.com/settings/applications) when needed.
 
+## Canvas background transparency
+
+In a supported `canvas-app`, `context.capabilities?.canvasAppearance` is `true` and
+`host.canvas.setAppearance({ backgroundAlpha: 0.35 })` changes the background of that
+card only. Alpha must be a finite number from 0 (transparent) to 1 (original background).
+The host paints the header and body once, including summary mode; text, buttons,
+window borders, shadows and hit testing are unchanged. This is not OS window opacity.
+Make the plugin document's own `html` and `body` backgrounds transparent to see the canvas.
+Use the host's dark `color-scheme` on the plugin document too: Chromium can otherwise
+give a differently themed iframe an opaque backing even with transparent CSS backgrounds.
+
+The setting belongs to the mounted canvas card, survives iframe reloads, and resets
+when the card is closed and recreated. Plugins can use their existing storage permission
+to save a preference and reapply it on startup. A value of 1 restores the original styles.
+No additional permission is needed: there is no target ID or access to another card.
+HOME widgets, separate windows and mascot frames do not support this method. Native
+embedded application content is not made transparent by this API.
+
+Check both the capability and `host.canvas?.setAppearance` before showing a control;
+older hosts lack this API. See `examples/plugins/canvas-appearance` for a static example
+with an opaque fallback and no native code or network permission.
+
 ## Author checklist
 
 - Use only structured host data and explicit loading/unavailable/error states.

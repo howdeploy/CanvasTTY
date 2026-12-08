@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { importWithFakeReact } from "./helpers/fake-react.mjs";
 import {
   browserCanvasWidgetId,
   canvasWidgetFocusAfterClick,
@@ -80,4 +81,74 @@ test("canvas focus directions follow the configured keyboard bindings", async ()
   assert.match(source, /CANVAS_FOCUS_ARROWS[^}]*focusUp: "up"/);
   assert.match(source, /matchesShortcut\(event, settings\.shortcuts\[action\]\)/);
   assert.doesNotMatch(source, /canvasFocusShortcut/);
+});
+
+test("useCanvasWidgetFocus updates stateRef synchronously before React re-renders and keeps newer focus on stale unmount cleanup", async (t) => {
+  const hook = await importWithFakeReact("src/renderer/src/features/workspace/useCanvasWidgetFocus.ts", "useCanvasWidgetFocus");
+  hook.__reset();
+
+  class TestElement {
+    constructor(dataset = {}, parent = null) {
+      this.dataset = dataset;
+      this.parent = parent;
+    }
+
+    closest(selector) {
+      if (selector !== "[data-canvas-widget-id]") return null;
+      for (let node = this; node; node = node.parent) {
+        if ("canvasWidgetId" in node.dataset) return node;
+      }
+      return null;
+    }
+  }
+
+  const previousElement = globalThis.Element;
+  const previousWindow = globalThis.window;
+  globalThis.Element = TestElement;
+  globalThis.window = { setTimeout, clearTimeout };
+  t.after(() => {
+    hook.__unmount();
+    if (previousElement === undefined) delete globalThis.Element;
+    else globalThis.Element = previousElement;
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  });
+
+  const terminalA = new TestElement({ canvasWidgetId: "terminal:a", canvasWidgetFocusable: "true" });
+  const terminalB = new TestElement({ canvasWidgetId: "terminal:b", canvasWidgetFocusable: "true" });
+  const background = new TestElement();
+  let domWidgets = [terminalA, terminalB];
+  const viewport = { current: { querySelectorAll: () => domWidgets } };
+  const options = {
+    viewport,
+    settings: { hoverFocus: false, hoverFocusSpeed: "normal" },
+    activeSessionId: null,
+    browserSelected: false,
+    widgetTreeVersion: "a,b"
+  };
+  const render = (patch, flush = true) => {
+    if (patch) Object.assign(options, patch);
+    if (flush) hook.__flush();
+    return hook.__render(hook.useCanvasWidgetFocus, options);
+  };
+
+  let controller = render();
+  assert.equal(controller.stateRef.current.id, null);
+
+  controller.focus("terminal:a", "explicit");
+  assert.equal(controller.stateRef.current.id, "terminal:a", "wheel routing sees explicit focus before React re-renders");
+
+  controller.handleClick({ target: background });
+  assert.equal(controller.stateRef.current.id, null, "background click clears stateRef synchronously");
+
+  controller.handleClick({ target: terminalA });
+  assert.equal(controller.stateRef.current.id, "terminal:a", "widget click updates stateRef synchronously");
+
+  // Commit terminal:a, then unmount terminal:a while a newer synchronous focus targets terminal:b before flushing.
+  controller = render();
+  assert.equal(controller.state.id, "terminal:a");
+  domWidgets = [terminalB];
+  controller.focus("terminal:b", "explicit");
+  controller = render({ widgetTreeVersion: "b" }, false);
+  assert.equal(controller.stateRef.current.id, "terminal:b", "cleanup effect checks stateRef and does not wipe newer focus");
 });

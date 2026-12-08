@@ -427,6 +427,7 @@ export function App(): React.JSX.Element {
   const pendingSessionPlacements = useRef<SessionBounds[]>([]);
   const pendingSessionBoundsRef = useRef(new Map<string, { bounds: SessionBounds; expiresAt: number }>());
   const settingsSaveSequenceRef = useRef(0);
+  const minFallbackSettingsSequenceRef = useRef(0);
   const inFlightSettingsSavesRef = useRef(0);
   const skippedSavedSettingsRef = useRef<{ sequence: number; settings: AppSettings } | null>(null);
   const latestSettingsSaveFailedRef = useRef(false);
@@ -712,6 +713,7 @@ export function App(): React.JSX.Element {
 
     const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
       if (!active) return;
+      minFallbackSettingsSequenceRef.current = ++settingsSaveSequenceRef.current;
       skippedSavedSettingsRef.current = null;
       latestSettingsSaveFailedRef.current = false;
       setSettings(next);
@@ -877,10 +879,14 @@ export function App(): React.JSX.Element {
         (nextPatch) => window.canvasTTY.settings.update(nextPatch),
         (updated) => {
           if (sequence === settingsSaveSequenceRef.current) {
+            minFallbackSettingsSequenceRef.current = sequence;
             skippedSavedSettingsRef.current = null;
             latestSettingsSaveFailedRef.current = false;
             setSettings(updated);
-          } else if (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence) {
+          } else if (
+            sequence > minFallbackSettingsSequenceRef.current
+            && (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence)
+          ) {
             skippedSavedSettingsRef.current = { sequence, settings: updated };
           }
         },
@@ -917,6 +923,9 @@ export function App(): React.JSX.Element {
   const recheckAgentClis = useCallback(async (): Promise<void> => {
     const result = await window.canvasTTY.agents.recheck();
     setAgentAvailability(result.availability);
+    minFallbackSettingsSequenceRef.current = ++settingsSaveSequenceRef.current;
+    skippedSavedSettingsRef.current = null;
+    latestSettingsSaveFailedRef.current = false;
     setSettings(result.settings);
     setLimits(null);
     setLimitsLoadState("loading");
@@ -1101,10 +1110,10 @@ export function App(): React.JSX.Element {
         const { installAvatarSelection } = await import("./features/home/avatarMedia");
         const saved = await installAvatarSelection(selection);
         try {
-          const updated = await window.canvasTTY.settings.update({ homeAvatarWallpaper: saved.id, mediaPath: null });
+          await persistSettings({ homeAvatarWallpaper: saved.id, mediaPath: null });
           mediaReadGenerationRef.current += 1;
           providedMediaRef.current = null;
-          setSettings(updated); setMediaData(null);
+          setMediaData(null);
         } catch (error) { await window.canvasTTY.wallpapers.remove(saved.id); throw error; }
         return;
       }
@@ -1116,25 +1125,23 @@ export function App(): React.JSX.Element {
         // Settings can notify before update() resolves, so suppress the path effect synchronously.
         providedMediaRef.current = { path: selection.path };
       }
-      const updated = await window.canvasTTY.settings.update({ homeAvatarWallpaper: null, mediaPath: selection.path });
-      setSettings(updated);
+      await persistSettings({ homeAvatarWallpaper: null, mediaPath: selection.path });
       setMediaData(selection.dataUrl);
     } catch {
       providedMediaRef.current = null;
       showToast(t(settings.locale, "mediaFailed"));
     }
-  }, [settings.locale, showToast]);
+  }, [persistSettings, settings.locale, showToast]);
 
   const removeMedia = useCallback(async (): Promise<void> => {
     try {
-      const updated = await window.canvasTTY.settings.update({ homeAvatarWallpaper: null, mediaPath: null });
+      await persistSettings({ homeAvatarWallpaper: null, mediaPath: null });
       mediaReadGenerationRef.current += 1;
-      setSettings(updated);
       setMediaData(null);
     } catch {
       showToast(t(settings.locale, "mediaFailed"));
     }
-  }, [settings.locale, showToast]);
+  }, [persistSettings, settings.locale, showToast]);
 
   const changeSessionBounds = useCallback((id: string, bounds: SessionBounds): void => {
     pendingSessionBoundsRef.current.set(id, {
@@ -2280,13 +2287,12 @@ export function App(): React.JSX.Element {
   const finishHomeEditor = useCallback(async (): Promise<void> => {
     if (!homeEditDraft || !homeLayoutFitsGrid(homeEditDraft.homeLayout, homeEditDraft.homeGridSize)) return;
     try {
-      const updated = await window.canvasTTY.settings.update(homeEditDraft);
-      setSettings(updated);
+      await persistSettings(homeEditDraft);
       setHomeEditDraft(null);
     } catch {
       showToast(t(settings.locale, "settingsFailed"));
     }
-  }, [homeEditDraft, settings.locale, showToast]);
+  }, [homeEditDraft, persistSettings, settings.locale, showToast]);
 
   const [backgroundsSuspended, setBackgroundsSuspended] = useState(false);
   const [designDisabled, setDesignDisabled] = useState(false);

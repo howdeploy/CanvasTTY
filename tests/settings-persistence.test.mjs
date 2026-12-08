@@ -40,6 +40,7 @@ async function createAppPersistSettings(update) {
   const persistSettings = new Function(
     "useCallback",
     "settingsSaveSequenceRef",
+    "minFallbackSettingsSequenceRef",
     "inFlightSettingsSavesRef",
     "skippedSavedSettingsRef",
     "latestSettingsSaveFailedRef",
@@ -49,6 +50,7 @@ async function createAppPersistSettings(update) {
     `${code}; return persistSettings;`
   )(
     (fn) => fn,
+    { current: 0 },
     { current: 0 },
     { current: 0 },
     { current: null },
@@ -113,4 +115,23 @@ test("persistSettings applies the newest confirmed snapshot when the latest save
   d2.resolve(snap2);
   await pD2;
   assert.deepEqual(applied, [snap2]);
+
+  // A reply older than an already-applied newer save cannot become a fallback when a later save fails.
+  applied.length = 0;
+  const e1 = deferred();
+  const e2 = deferred();
+  const e3 = deferred();
+  queue.push(e1, e2, e3);
+  const pE1 = persistSettings({ locale: "en" });
+  const pE2 = persistSettings({ locale: "ru" });
+  e2.resolve(snap2);
+  await pE2;
+  assert.deepEqual(applied, [snap2]);
+
+  const pE3 = persistSettings({ zoomSensitivity: "fast" });
+  e3.reject(new Error("later save failed"));
+  await assert.rejects(pE3, /later save failed/);
+  e1.resolve(snap1);
+  await pE1;
+  assert.deepEqual(applied, [snap2], "older in-flight reply must not revert the newer applied snapshot");
 });

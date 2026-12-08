@@ -4,7 +4,7 @@ import type { CanvasMaterial, LocaleId, Point, SessionBounds, Size } from "../..
 import { constrainMaterialResize, MATERIAL_MAX_SIZE, MATERIAL_MIN_SIZE, materialUrl } from "../../../../shared/materials";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
-import { materialLayerId } from "../workspace/canvasSelectionGesture";
+import { boundsChanged, isGroupDragCapture, materialLayerId } from "../workspace/canvasSelectionGesture";
 import { SUMMARY_ZOOM, summaryScaleForZoom, useCameraSelector, type CameraStore } from "../workspace/cameraStore";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
 import { ImageAnnotator } from "./ImageAnnotator";
@@ -121,7 +121,7 @@ export function MaterialCard({
     if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -129,9 +129,13 @@ export function MaterialCard({
     };
   };
 
-  const drag = (event: React.PointerEvent<HTMLElement>): void => {
+  const drag = (event: React.PointerEvent<HTMLElement>, final = false): void => {
     const state = dragState.current;
-    if (!state || state.pointerId !== event.pointerId || event.buttons === 0) return;
+    if (!state || state.pointerId !== event.pointerId || (event.buttons === 0 && !final)) return;
+    if (event.clientX === state.startClient.x && event.clientY === state.startClient.y) {
+      applyBounds(state.startBounds);
+      return;
+    }
     const rawPosition = {
       x: state.startBounds.position.x + (event.clientX - state.startClient.x) / camera.get().zoom,
       y: state.startBounds.position.y + (event.clientY - state.startClient.y) / camera.get().zoom
@@ -146,21 +150,33 @@ export function MaterialCard({
     if (dragState.current?.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.type === "pointercancel") {
+      cancelDrag(event);
+      return;
+    }
+    drag(event, true);
     dragState.current = null;
     onBoundsChange(material.id, liveBounds.current);
   };
 
-  const cancelDrag = (): void => {
-    if (dragState.current === null) return;
+  const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
+    const state = dragState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
-    applyBounds({ position: material.position, size: material.size });
+    if (isGroupDragCapture(event)) {
+      applyBounds(state.startBounds);
+      return;
+    }
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(material.id, liveBounds.current);
+    }
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,
@@ -169,9 +185,13 @@ export function MaterialCard({
     };
   };
 
-  const resize = (event: React.PointerEvent<HTMLDivElement>): void => {
+  const resize = (event: React.PointerEvent<HTMLDivElement>, final = false): void => {
     const state = resizeState.current;
-    if (!state || state.pointerId !== event.pointerId || event.buttons === 0) return;
+    if (!state || state.pointerId !== event.pointerId || (event.buttons === 0 && !final)) return;
+    if (event.clientX === state.startClient.x && event.clientY === state.startClient.y) {
+      applyBounds(state.startBounds);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const deltaX = (event.clientX - state.startClient.x) / camera.get().zoom;
@@ -199,14 +219,22 @@ export function MaterialCard({
     if (resizeState.current?.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.type === "pointercancel") {
+      cancelResize(event);
+      return;
+    }
+    resize(event, true);
     resizeState.current = null;
     onBoundsChange(material.id, liveBounds.current);
   };
 
-  const cancelResize = (): void => {
-    if (resizeState.current === null) return;
+  const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
+    const state = resizeState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
-    applyBounds({ position: material.position, size: material.size });
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(material.id, liveBounds.current);
+    }
   };
 
   useEffect(() => {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { importWithFakeReact, findAll } from "./helpers/fake-react.mjs";
+import { CANVAS_GROUP_DRAG_POINTER_ATTR } from "../src/renderer/src/features/workspace/canvasSelectionGesture.ts";
 
 const react = await importWithFakeReact("src/renderer/src/features/notes/StickyNoteCard.tsx", "StickyNoteCard");
 const initial = { position: { x: 100, y: 200 }, size: { width: 300, height: 220 } };
@@ -53,7 +54,7 @@ for (const kind of ["drag", "resize"]) {
   });
 
   for (const cancel of ["onPointerCancel", "onLostPointerCapture"]) {
-    test(`note ${kind} ${cancel} restores original bounds without saving`, () => {
+    test(`note ${kind} ${cancel} commits moved bounds without applying synthetic coordinates`, () => {
       const h = noteGesture({ zoom: 0.5 });
       try {
         const handlers = h.handlers(kind);
@@ -61,13 +62,39 @@ for (const kind of ["drag", "resize"]) {
         handlers.onPointerMove(event(110, 80));
         handlers[cancel](event(0, 0, { type: cancel === "onPointerCancel" ? "pointercancel" : "lostpointercapture", buttons: 0 }));
         handlers.onPointerUp(event(200, 100, { type: "pointerup", buttons: 0 }));
+        const expected = kind === "drag"
+          ? { position: { x: 300, y: 320 }, size: initial.size }
+          : { position: initial.position, size: { width: 500, height: 340 } };
+        assert.deepEqual(h.commits, [{ id: "note-a", bounds: expected }]);
+        assert.equal(h.bounds().transform, `translate(${expected.position.x}px, ${expected.position.y}px)`);
+        assert.equal(h.bounds().width, expected.size.width);
+        assert.equal(h.bounds().height, expected.size.height);
+      } finally { h.close(); }
+    });
+  }
+
+  if (kind === "drag") {
+    test("note drag lostpointercapture restores original bounds when a group drag owns the pointer", () => {
+      const h = noteGesture({ zoom: 0.5 });
+      try {
+        const handlers = h.handlers("drag");
+        handlers.onPointerDown(event(10, 20));
+        handlers.onPointerMove(event(110, 80));
+        handlers.onLostPointerCapture(event(0, 0, {
+          type: "lostpointercapture",
+          buttons: 0,
+          currentTarget: {
+            setPointerCapture() {},
+            closest: (selector) => selector === `[${CANVAS_GROUP_DRAG_POINTER_ATTR}]`
+              ? { getAttribute: (name) => name === CANVAS_GROUP_DRAG_POINTER_ATTR ? "1" : null }
+              : null
+          }
+        }));
+        handlers.onPointerUp(event(200, 100, { type: "pointerup", buttons: 0 }));
         assert.deepEqual(h.commits, []);
         assert.equal(h.bounds().transform, "translate(100px, 200px)");
         assert.equal(h.bounds().width, 300);
         assert.equal(h.bounds().height, 220);
-        handlers.onPointerDown(event(110, 80));
-        handlers.onPointerUp(event(110, 80, { type: "pointerup", buttons: 0 }));
-        assert.deepEqual(h.commits, [{ id: "note-a", bounds: initial }], "next click cannot persist the cancelled preview");
       } finally { h.close(); }
     });
   }
@@ -90,7 +117,7 @@ for (const kind of ["drag", "resize"]) {
   });
 
   for (const platform of ["win32", "linux"]) {
-    test(`${platform} note ${kind} uses release coordinates and discards cancellations`, () => {
+    test(`${platform} note ${kind} uses release coordinates and keeps moved bounds on pointercancel`, () => {
       const h = noteGesture({ platform });
       try {
         const handlers = h.handlers(kind);
@@ -102,9 +129,8 @@ for (const kind of ["drag", "resize"]) {
           : { position: initial.position, size: { width: 400, height: 280 } };
         assert.deepEqual(h.commits, [{ id: "note-a", bounds }]);
         handlers.onPointerDown(event(10, 20));
-        handlers.onPointerMove(event(60, 50));
         handlers.onPointerCancel(event(0, 0, { type: "pointercancel", buttons: 0 }));
-        assert.equal(h.commits.length, 1, "cancellation does not save a second position");
+        assert.equal(h.commits.length, 1, "unmoved cancellation does not save a second position");
       } finally { h.close(); }
     });
   }

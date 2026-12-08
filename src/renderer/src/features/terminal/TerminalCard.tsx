@@ -63,6 +63,7 @@ import { attachTerminalRedrawViewport, fitTerminalPreservingViewport } from "./t
 import { attachTerminalOutput, createTerminalDeliveryGate } from "./terminalOutput";
 import { terminalWriteScheduler } from "./terminalWriteScheduler";
 import { surfaceIsLive, surfaceLifecycle, type SurfaceGate } from "../workspace/surfaceLifecycle";
+import { boundsChanged, isGroupDragCapture } from "../workspace/canvasSelectionGesture";
 import { createPinnedInputRefresh, limitPinnedTerminalInput, pinnedTerminalInput, type PinnedTerminalInput } from "./terminalPinnedInput";
 import { terminalLinkTarget } from "./terminalLinkTarget";
 import { terminalFileLinkProvider } from "./terminalFileLinks";
@@ -1642,9 +1643,9 @@ function TerminalCardView({
   };
 
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if ((event.target as HTMLElement).closest("button, input")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input")) return;
     if (remoteDragRef.current) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -1693,28 +1694,38 @@ function TerminalCardView({
     onBoundsChange(session.id, liveBounds.current);
   };
 
-  // A group drag takes pointer capture without a pointerup; drop local state so a
-  // later hover cannot act on it.
-  // Pointer capture lost mid-gesture (no pointerup): nothing was committed, so the card goes back to its saved bounds.
-  // After a normal pointerup the gesture is already over and this does nothing.
+  // A group drag takes pointer capture without a pointerup; drop local state and restore
+  // the pre-drag bounds so the group preview is not doubled. Any other capture loss or
+  // pointercancel (e.g. macOS trackpad/window edge release) commits the last valid live bounds
+  // without applying synthetic cancel coordinates.
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
-    if (!dragState.current || (event && dragState.current.pointerId !== event.pointerId)) return;
+    const state = dragState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
     stopDuoDragStream();
-    applyLiveBounds({ position: session.position, size: session.size });
+    if (isGroupDragCapture(event)) {
+      applyLiveBounds(state.startBounds);
+      return;
+    }
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(session.id, liveBounds.current);
+    }
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
-    if (!resizeState.current || (event && resizeState.current.pointerId !== event.pointerId)) return;
+    const state = resizeState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
-    applyLiveBounds({ position: session.position, size: session.size });
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(session.id, liveBounds.current);
+    }
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
-    if (remoteDragRef.current) return;
+    if (event.button !== 0 || remoteDragRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,

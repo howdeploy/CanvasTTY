@@ -82,6 +82,7 @@ import type { BrowserHudCoverage, WorkspaceBrowserHud } from "./features/workspa
 import { CanvasHudPanel } from "./features/workspace/CanvasHudPanel";
 import { bindHudInputWindows } from "./features/workspace/browserHudInputWindows";
 import { createCameraStore } from "./features/workspace/cameraStore";
+import { boundsEqual } from "./features/workspace/canvasStacking";
 import { isPixelSkinThemeId } from "./features/skins/skinCatalog";
 import { isPixelSkinPackId } from "./features/skins/SkinAssets";
 import { expandedPixelSkinCardBounds, PIXEL_SKIN_CARD_SIZE } from "./features/skins/pixelSkinCardGeometry";
@@ -424,6 +425,10 @@ export function App(): React.JSX.Element {
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const pendingSessionPlacements = useRef<SessionBounds[]>([]);
+  const pendingSessionBoundsRef = useRef(new Map<string, { bounds: SessionBounds; expiresAt: number }>());
+  const settingsSaveSequenceRef = useRef(0);
+  const inFlightSettingsSavesRef = useRef(0);
+  const skippedSavedSettingsRef = useRef<AppSettings | null>(null);
   const [limits, setLimits] = useState<LimitsSnapshot | null>(null);
   const [limitsLoadState, setLimitsLoadState] = useState<LimitsLoadState>("loading");
   const [limitsRevision, setLimitsRevision] = useState(0);
@@ -675,7 +680,17 @@ export function App(): React.JSX.Element {
     // Cards removed before the startup list arrives: that list is older and must not restore them.
     const removedBeforeList = new Set<string>();
     const unsubscribeSession = window.canvasTTY.terminal.onSession(({ session }) => {
-      if (active) setSessions((current) => upsertSession(current, session));
+      if (!active) return;
+      const pending = pendingSessionBoundsRef.current.get(session.id);
+      let reconciled = session;
+      if (pending) {
+        if (boundsEqual(session, pending.bounds) || Date.now() > pending.expiresAt) {
+          pendingSessionBoundsRef.current.delete(session.id);
+        } else {
+          reconciled = { ...session, position: pending.bounds.position, size: pending.bounds.size };
+        }
+      }
+      setSessions((current) => upsertSession(current, reconciled));
     });
     const unsubscribeGitRisk = window.canvasTTY.terminal.onGitRisk((report) => {
       if (active) setClosedGitRisks((current) => [...current.filter((entry) => entry.id !== report.id), report].slice(-8));
@@ -683,6 +698,7 @@ export function App(): React.JSX.Element {
     const unsubscribeRemoved = window.canvasTTY.terminal.onRemoved(({ id }) => {
       if (!active) return;
       removedBeforeList.add(id);
+      pendingSessionBoundsRef.current.delete(id);
       setSessions((current) => current.filter((session) => session.id !== id));
       setSettings((current) => {
         if (!current.terminalBackgroundOverrides[id]) return current;
@@ -694,7 +710,9 @@ export function App(): React.JSX.Element {
     });
 
     const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
-      if (active) setSettings(next);
+      if (!active) return;
+      skippedSavedSettingsRef.current = null;
+      setSettings(next);
     });
     void loadCriticalSnapshot(window.canvasTTY)
       .then((snapshot) => {
@@ -849,11 +867,33 @@ export function App(): React.JSX.Element {
   }, [settings.homeGridSize]);
 
   const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
-    await persistSettingsUpdate(
-      (nextPatch) => window.canvasTTY.settings.update(nextPatch),
-      (updated) => setSettings(updated),
-      patch
-    );
+    const sequence = ++settingsSaveSequenceRef.current;
+    inFlightSettingsSavesRef.current += 1;
+    try {
+      await persistSettingsUpdate(
+        (nextPatch) => window.canvasTTY.settings.update(nextPatch),
+        (updated) => {
+          if (sequence === settingsSaveSequenceRef.current) {
+            skippedSavedSettingsRef.current = null;
+            setSettings(updated);
+          } else {
+            skippedSavedSettingsRef.current = updated;
+          }
+        },
+        patch
+      );
+    } catch (error) {
+      if (sequence === settingsSaveSequenceRef.current
+        && inFlightSettingsSavesRef.current === 1
+        && skippedSavedSettingsRef.current !== null) {
+        const fallback = skippedSavedSettingsRef.current;
+        skippedSavedSettingsRef.current = null;
+        setSettings(fallback);
+      }
+      throw error;
+    } finally {
+      inFlightSettingsSavesRef.current -= 1;
+    }
   }, []);
 
   const saveSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
@@ -1087,6 +1127,10 @@ export function App(): React.JSX.Element {
   }, [settings.locale, showToast]);
 
   const changeSessionBounds = useCallback((id: string, bounds: SessionBounds): void => {
+    pendingSessionBoundsRef.current.set(id, {
+      bounds: { position: { ...bounds.position }, size: { ...bounds.size } },
+      expiresAt: Date.now() + 2_000
+    });
     setSessions((current) => current.map((session) => session.id === id
       ? { ...session, position: bounds.position, size: bounds.size }
       : session));
@@ -1135,6 +1179,7 @@ export function App(): React.JSX.Element {
 
   const changeBrowserBounds = useCallback((browserCanvas: BrowserCanvasState): void => {
     browserCanvasRef.current = browserCanvas;
+    settingsRef.current = { ...settingsRef.current, browserCanvas };
     setSettings((current) => ({ ...current, browserCanvas }));
     void saveSettings({ browserCanvas });
   }, [saveSettings]);
@@ -1204,6 +1249,10 @@ export function App(): React.JSX.Element {
         const movedSessions = sessions.map((session) => {
           if (!boundsInsideRegion(session, previous)) return session;
           const moved = translateBounds(session, delta);
+          pendingSessionBoundsRef.current.set(session.id, {
+            bounds: { position: { ...moved.position }, size: { ...moved.size } },
+            expiresAt: Date.now() + 2_000
+          });
           terminalApi.setBounds(session.id, moved);
           return { ...session, ...moved };
         });

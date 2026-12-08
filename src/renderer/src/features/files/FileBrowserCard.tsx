@@ -11,7 +11,7 @@ import { FILE_CARD_MIN_SIZE, FILE_CARD_MAX_SIZE } from "../../../../shared/contr
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
-import { filesLayerId } from "../workspace/canvasSelectionGesture";
+import { boundsChanged, filesLayerId, isGroupDragCapture } from "../workspace/canvasSelectionGesture";
 import { filesCanvasWidgetId } from "../workspace/canvasWidgetFocus";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
 import { buildFileTree, flattenFileTree, type FileTreeNode } from "./fileTree";
@@ -275,6 +275,7 @@ export function FileBrowserCard({
   }, [textContent, textRenderKind, textLanguage, textRichDisabled, onOpenLink]);
 
   useEffect(() => {
+    if (dragState.current || resizeState.current) return;
     const next = constrainFileBrowserResize({ position: bounds.position, size: bounds.size }, "se");
     liveBounds.current = next;
     setPosition(next.position);
@@ -293,7 +294,7 @@ export function FileBrowserCard({
 
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, [data-file-action]")) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -335,21 +336,29 @@ export function FileBrowserCard({
     const state = dragState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
-    applyBounds(state.startBounds);
+    if (isGroupDragCapture(event)) {
+      applyBounds(state.startBounds);
+      return;
+    }
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onChangeBounds(liveBounds.current);
+    }
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
     const state = resizeState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
-    applyBounds(state.startBounds);
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onChangeBounds(liveBounds.current);
+    }
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,

@@ -4,6 +4,7 @@ import type { LocaleId, Point, SessionBounds, StickyNote } from "../../../../sha
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
+import { boundsChanged, isGroupDragCapture } from "../workspace/canvasSelectionGesture";
 import {
   constrainStickyNoteResize,
   MAX_STICKY_NOTE_SIZE,
@@ -133,7 +134,7 @@ export function StickyNoteCard({
     if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, textarea")) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -170,27 +171,36 @@ export function StickyNoteCard({
     onBoundsChange(note.id, liveBounds.current);
   };
 
-  // A group drag takes pointer capture without a pointerup; drop local state so a
-  // later hover cannot act on it.
+  // A group drag takes pointer capture without a pointerup; drop local state and restore
+  // the pre-drag bounds so the group preview is not doubled. Other capture losses or
+  // pointercancel commit the last valid live bounds instead of reverting the move.
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
     const state = dragState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
-    applyBounds(state.startBounds);
+    if (isGroupDragCapture(event)) {
+      applyBounds(state.startBounds);
+      return;
+    }
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(note.id, liveBounds.current);
+    }
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
     const state = resizeState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
-    applyBounds(state.startBounds);
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(note.id, liveBounds.current);
+    }
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,

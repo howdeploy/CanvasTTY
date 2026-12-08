@@ -25,6 +25,7 @@ import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { shouldActivateCanvasFromClick } from "../workspace/focus";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
+import { boundsChanged, isGroupDragCapture } from "../workspace/canvasSelectionGesture";
 import { browserCanvasWidgetId } from "../workspace/canvasWidgetFocus";
 import { browserCardPresentation } from "./browserCardPresentation";
 import { browserViewportEdges, type BrowserViewportEdges } from "../../../../shared/browserViewportCoverage";
@@ -157,6 +158,7 @@ export function BrowserCard({
   const sleepPreview = activeTab?.lifecycle === "sleeping" ? safeFavicon(activeTab.preview ?? null) : null;
 
   useEffect(() => {
+    if (dragState.current || resizeState.current) return;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
@@ -357,8 +359,8 @@ export function BrowserCard({
   }, [focused, nativeViewVisible, composition.cardOcclusion]);
 
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if ((event.target as HTMLElement).closest("button, input, [data-browser-action]")) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, [data-browser-action]")) return;
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -367,11 +369,15 @@ export function BrowserCard({
     };
   };
 
-  const drag = (event: React.PointerEvent<HTMLElement>): void => {
+  const drag = (event: React.PointerEvent<HTMLElement>, final = false): void => {
     const state = dragState.current;
     if (!state || state.pointerId !== event.pointerId) return;
     // A buttonless move is a hover, not a drag.
-    if (event.buttons === 0) return;
+    if (event.buttons === 0 && !final) return;
+    if (event.clientX === state.startClient.x && event.clientY === state.startClient.y) {
+      applyBounds(state.startBounds);
+      return;
+    }
     const rawPosition = {
       x: state.startBounds.position.x + (event.clientX - state.startClient.x) / cameraStore.get().zoom,
       y: state.startBounds.position.y + (event.clientY - state.startClient.y) / cameraStore.get().zoom
@@ -384,24 +390,45 @@ export function BrowserCard({
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if (dragState.current?.pointerId !== event.pointerId) return;
+    if (event.type === "pointercancel") {
+      cancelDrag(event);
+      return;
+    }
+    drag(event, true);
     dragState.current = null;
     onBoundsChange(liveBounds.current);
   };
 
-  // A group drag takes pointer capture without a pointerup; drop local state so a
-  // later hover cannot act on it.
-  const cancelDrag = (): void => {
+  // A group drag takes pointer capture without a pointerup; drop local state and restore
+  // the pre-drag bounds so the group preview is not doubled. Other capture losses or
+  // pointercancel commit the last valid live bounds instead of reverting the move.
+  const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
+    const state = dragState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
+    if (isGroupDragCapture(event)) {
+      applyBounds(state.startBounds);
+      return;
+    }
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(liveBounds.current);
+    }
   };
 
-  const cancelResize = (): void => {
+  const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
+    const state = resizeState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(liveBounds.current);
+    }
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
+    if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,
@@ -411,11 +438,15 @@ export function BrowserCard({
     };
   };
 
-  const resize = (event: React.PointerEvent<HTMLDivElement>): void => {
+  const resize = (event: React.PointerEvent<HTMLDivElement>, final = false): void => {
     const state = resizeState.current;
     if (!state || state.pointerId !== event.pointerId) return;
     // A buttonless move is a hover, not a resize.
-    if (event.buttons === 0) return;
+    if (event.buttons === 0 && !final) return;
+    if (event.clientX === state.startClient.x && event.clientY === state.startClient.y) {
+      applyBounds(state.startBounds);
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     const deltaX = (event.clientX - state.startClient.x) / cameraStore.get().zoom;
@@ -442,6 +473,11 @@ export function BrowserCard({
     if (resizeState.current?.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
+    if (event.type === "pointercancel") {
+      cancelResize(event);
+      return;
+    }
+    resize(event, true);
     resizeState.current = null;
     onBoundsChange(liveBounds.current);
   };

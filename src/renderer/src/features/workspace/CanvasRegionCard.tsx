@@ -3,6 +3,7 @@ import type { CameraStore } from "./cameraStore";
 import type { CanvasRegion, Point, SessionBounds } from "../../../../shared/contracts";
 import { constrainCanvasRegionBounds, snapCanvasRegionBounds } from "./canvasRegions";
 import { snapMove, type ResizeDirection } from "./snap";
+import { boundsChanged } from "./canvasSelectionGesture";
 
 interface CanvasRegionCardProps {
   region: CanvasRegion;
@@ -56,7 +57,7 @@ export function CanvasRegionCard({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -92,12 +93,15 @@ export function CanvasRegionCard({
     onMovePreview(region.id, null);
   };
 
-  // Nothing was committed, so the region props do not change and cannot pull the local bounds back: restore them
-  // from the last persisted bounds explicitly (like cancelResize), and drop the shared preview.
+  // If capture is lost or pointercancel fires after the region already moved, commit the
+  // last valid live bounds instead of snapping the region and its cards back.
   const cancelDrag = (event: React.PointerEvent<HTMLButtonElement>): void => {
-    if (dragState.current?.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     dragState.current = null;
-    applyBounds({ position: region.position, size: region.size });
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(region.id, liveBounds.current, "move");
+    }
     onMovePreview(region.id, null);
   };
 
@@ -105,7 +109,7 @@ export function CanvasRegionCard({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,
@@ -149,12 +153,14 @@ export function CanvasRegionCard({
     onBoundsChange(region.id, liveBounds.current, "resize");
   };
 
-  // Resize previews nothing outside the card, so the region props alone cannot pull the
-  // local bounds back: restore them from the last persisted bounds explicitly.
+  // Commit the last valid live size if pointer capture is lost or cancelled after resizing.
   const cancelResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (resizeState.current?.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     resizeState.current = null;
-    applyBounds({ position: region.position, size: region.size });
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      onBoundsChange(region.id, liveBounds.current, "resize");
+    }
   };
 
   return (

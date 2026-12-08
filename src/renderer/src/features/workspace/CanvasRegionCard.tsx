@@ -65,17 +65,6 @@ export function CanvasRegionCard({
     applyBounds(next);
   };
 
-  const finishGesture = (startBounds: SessionBounds, interaction: "move" | "resize"): void => {
-    if (boundsChanged(startBounds, liveBounds.current)) {
-      deferredBounds.current = null;
-      onBoundsChange(region.id, liveBounds.current, interaction);
-    } else if (deferredBounds.current) {
-      reconcileDeferredBounds();
-    } else {
-      onBoundsChange(region.id, liveBounds.current, interaction);
-    }
-  };
-
   const startDrag = (event: React.PointerEvent<HTMLButtonElement>): void => {
     if (event.button !== 0) return;
     event.preventDefault();
@@ -113,7 +102,13 @@ export function CanvasRegionCard({
     event.stopPropagation();
     drag(event, true);
     dragState.current = null;
-    finishGesture(state.startBounds, "move");
+    if (!boundsChanged(state.startBounds, liveBounds.current) && deferredBounds.current) {
+      reconcileDeferredBounds();
+      onMovePreview(region.id, null);
+      return;
+    }
+    deferredBounds.current = null;
+    onBoundsChange(region.id, liveBounds.current, "move");
     onMovePreview(region.id, null);
   };
 
@@ -178,7 +173,12 @@ export function CanvasRegionCard({
     event.stopPropagation();
     resize(event, true);
     resizeState.current = null;
-    finishGesture(state.startBounds, "resize");
+    if (!boundsChanged(state.startBounds, liveBounds.current) && deferredBounds.current) {
+      reconcileDeferredBounds();
+      return;
+    }
+    deferredBounds.current = null;
+    onBoundsChange(region.id, liveBounds.current, "resize");
   };
 
   // Commit the last valid live size if pointer capture is lost or cancelled after resizing.

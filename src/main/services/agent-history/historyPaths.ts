@@ -60,6 +60,7 @@ export function resolveAgentHistoryPaths(options: HistoryPathOptions = {}) {
       : path.join(expand(env("PI_CODING_AGENT_DIR") || path.join(home, ".pi", "agent")), "sessions"),
     cursor: env("CURSOR_CONFIG_DIR") || (env("XDG_CONFIG_HOME")
       ? path.join(env("XDG_CONFIG_HOME")!, "cursor") : path.join(home, ".cursor")),
-    minimax: env("MINIMAX_DATA_DIR")?.trim() || env("MAVIS_DATA_DIR")?.trim() || path.join(home, ".minimax")
+    minimax: env("MINIMAX_DATA_DIR")?.trim() || env("MAVIS_DATA_DIR")?.trim() || path.join(home, ".minimax"),
+    antigravity: expand(env("ANTIGRAVITY_APP_DATA_DIR")?.trim() || path.join(home, ".gemini", "antigravity-cli"))
   };
 }

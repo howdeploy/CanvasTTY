@@ -213,7 +213,6 @@ export interface ShortcutBindings {
 export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   home: "Home",
   renameWindow: "F2",
-  closeWindow: "Ctrl+W",
   toggleFullscreen: "Meta+F",
   commandPalette: "Ctrl+K",
   openSettings: "Ctrl+Comma",
@@ -234,7 +233,8 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   codexNewline: "Shift+Enter",
   codexSelectAll: "Ctrl+A",
   momEntered: "Shift+F6",
-  disableDesign: "Shift+F7"
+  disableDesign: "Shift+F7",
+  closeWindow: "Ctrl+W"
 };
 
 export function keyboardPresetShortcuts(preset: Exclude<KeyboardPreset, "custom">): ShortcutBindings {

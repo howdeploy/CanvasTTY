@@ -226,7 +226,7 @@ export class AgentIsolation {
       const kind = (path: string): "file" | "directory" | "socket" | null => {
         try { const stat = statSync(path); return stat.isDirectory() ? "directory" : stat.isFile() ? "file" : stat.isSocket() ? "socket" : null; } catch { return null; }
       };
-      const args = bubblewrapArguments(paths, { command: launch.command, args: launch.args, cwd, ...(launch.env.XDG_RUNTIME_DIR ? { runtimeDir: launch.env.XDG_RUNTIME_DIR } : {}) }, kind);
+      const args = bubblewrapArguments(paths, { command: launch.command, args: launch.args, cwd, ...(launch.env.XDG_RUNTIME_DIR ? { runtimeDir: launch.env.XDG_RUNTIME_DIR } : {}) }, kind, realpathSync);
       const hooks = projectHooks(cwd);
       const mountPoint = kind(dirname(hooks)) === null && args.includes(hooks);
       return {

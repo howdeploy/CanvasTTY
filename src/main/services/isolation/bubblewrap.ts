@@ -23,7 +23,8 @@ function within(path: string, folder: string): boolean {
 export function bubblewrapArguments(
   paths: IsolationPaths,
   launch: { command: string; args: readonly string[]; cwd: string; runtimeDir?: string },
-  exists: (path: string) => "file" | "directory" | "socket" | null
+  exists: (path: string) => "file" | "directory" | "socket" | null,
+  canonicalPath: (path: string) => string = path => path
 ): string[] {
   const args = [
     "--die-with-parent",
@@ -88,9 +89,11 @@ export function bubblewrapArguments(
     if (exists(path) === "directory" && !seen.has(path)) args.push("--bind", path, path);
   }
   // Last so that a gateway folder bind cannot expose the system container sockets again.
+  const containerSockets = new Set<string>();
   for (const path of ["/run/docker.sock", "/var/run/docker.sock", "/run/podman/podman.sock", "/var/run/podman/podman.sock"]) {
-    if (exists(path) === "socket") args.push("--ro-bind", "/dev/null", path);
+    if (exists(path) === "socket") containerSockets.add(canonicalPath(path));
   }
+  for (const path of containerSockets) args.push("--ro-bind", "/dev/null", path);
   args.push("--chdir", launch.cwd, "--", launch.command, ...launch.args);
   return args;
 }

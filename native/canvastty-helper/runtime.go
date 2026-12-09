@@ -26,6 +26,7 @@ const (
 	envCaptureAnswerExpiresAt   = "CANVASTTY_RUNTIME_CAPTURE_ANSWER_EXPIRES_AT"
 	envDecisionBudget           = "CANVASTTY_RUNTIME_DECISION_MS"
 	envDecisionFailClosed       = "CANVASTTY_RUNTIME_FAIL_CLOSED"
+	envAntigravityConversation  = "ANTIGRAVITY_CONVERSATION_ID"
 
 	// PERMISSION_GATE in runtime-protocol.mjs.
 	gateHelperMs            = 12_000
@@ -77,7 +78,7 @@ func normalizeThreadID(provider string, value any) (string, bool) {
 		return "", false
 	}
 	switch provider {
-	case "codex", "claude":
+	case "codex", "claude", "antigravity":
 		if isCanonicalUUID(text) {
 			return toLowerASCII(text), true
 		}

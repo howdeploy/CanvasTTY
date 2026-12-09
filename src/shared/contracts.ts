@@ -185,6 +185,7 @@ export const DEFAULT_HOME_LAYOUT: HomeWidgetPlacement[] = [
 export interface ShortcutBindings {
   home: string;
   renameWindow: string;
+  closeWindow: string;
   toggleFullscreen: string;
   commandPalette: string;
   openSettings: string;
@@ -212,6 +213,7 @@ export interface ShortcutBindings {
 export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   home: "Home",
   renameWindow: "F2",
+  closeWindow: "Ctrl+W",
   toggleFullscreen: "Meta+F",
   commandPalette: "Ctrl+K",
   openSettings: "Ctrl+Comma",

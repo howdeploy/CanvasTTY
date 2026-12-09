@@ -142,7 +142,7 @@ const WallpaperWorkshop = lazy(() => import("./WallpaperWorkshop"));
 const WorkspacePresets = lazy(() => import("./WorkspacePresets"));
 
 const SHORTCUT_LABELS = {
-  home: "homeShortcut", renameWindow: "renameWindow", toggleFullscreen: "toggleFullscreen",
+  home: "homeShortcut", renameWindow: "renameWindow", closeWindow: "closeWindow", toggleFullscreen: "toggleFullscreen",
   commandPalette: "keyboardPalette", openSettings: "settings", toggleDetail: "keyboardDetail",
   focusUp: "keyboardFocusUp", focusDown: "keyboardFocusDown", focusLeft: "keyboardFocusLeft", focusRight: "keyboardFocusRight",
   terminalCopy: "shortcutCopySelection", terminalPaste: "shortcutPaste", terminalSearch: "terminalSearch",
@@ -503,7 +503,7 @@ export function SettingsPanel({
   };
 
   const saveShortcut = async (action: ShortcutAction, shortcut: string): Promise<void> => {
-    if (!["home", "renameWindow", "toggleFullscreen"].includes(action) && shortcut.includes("Mouse")) {
+    if (!["home", "renameWindow", "closeWindow", "toggleFullscreen"].includes(action) && shortcut.includes("Mouse")) {
       setShortcutError(t(locale, "shortcutKeyboardOnly"));
       return;
     }
@@ -922,7 +922,7 @@ export function SettingsPanel({
                   </button>
                 </div>
                 {([
-                  ["keyboardCanvas", ["home", "renameWindow", "toggleFullscreen", "commandPalette", "openSettings", "focusUp", "focusDown", "focusLeft", "focusRight", "toggleDetail", "momEntered", "disableDesign"]],
+                  ["keyboardCanvas", ["home", "renameWindow", "closeWindow", "toggleFullscreen", "commandPalette", "openSettings", "focusUp", "focusDown", "focusLeft", "focusRight", "toggleDetail", "momEntered", "disableDesign"]],
                   ["keyboardTerminal", ["terminalCopy", "terminalPaste", "terminalSearch", "terminalRestart", "terminalPageUp", "terminalPageDown"]],
                   ["keyboardCodex", ["codexSubmit", "codexSubmitAlternate", "codexSubmitSuper", "codexNewline", "codexSelectAll"]]
                 ] as const).map(([group, actions]) => (

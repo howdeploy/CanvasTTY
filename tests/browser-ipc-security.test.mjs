@@ -34,7 +34,7 @@ function handlerSource(source, channel) {
 
 // Load the actual registration modules, as in the existing VM main-service tests.
 // Unused service imports and Electron APIs are doubles; sender checks and callbacks are not replaced.
-async function ipcModules({ platform = process.platform, shell = {}, terminalFileEditor = {}, canvasHud = {}, userData = tmpdir() } = {}) {
+async function ipcModules({ platform = process.platform, shell = {}, dialog = {}, terminalFileEditor = {}, canvasHud = {}, userData = tmpdir() } = {}) {
   const unusedImports = [
     "../../shared/canvasNavigation", "../windowState", "../services/SkinRegistry",
     "../services/PixelSkinPackRegistry", "../services/AuthorThemeService", "../services/providerCliRegistry", "../services/LimitsService",
@@ -52,7 +52,7 @@ async function ipcModules({ platform = process.platform, shell = {}, terminalFil
     "../../shared/projectHistory": projectHistory,
     "../services/projectHistory": projectHistoryService,
     "node:path":paths,"node:crypto":crypto,
-    electron: { shell, app: { getPath: () => userData, getVersion:()=>"1.8.7", once() {} } },
+    electron: { shell, dialog, app: { getPath: () => userData, getVersion:()=>"1.8.7", once() {} } },
     "../services/workspacePresetLayout": workspacePresetLayout,
     "../services/WorkspacePresetStore": { WorkspacePresetStore },
     "../services/CanvasDuoService": { CanvasDuoService }, "node:fs/promises": fileSystem, "node:url": url,
@@ -368,7 +368,7 @@ for (const platform of ["linux", "win32", "darwin"]) {
       }
     };
     const { registerIpc } = await ipcModules({ platform, shell,
-      terminalFileEditor: { resolveTerminalFilePath: async () => path } });
+      terminalFileEditor: { resolveTerminalFilePath: async () => path, isTerminalProjectFile: async () => true } });
     const { window, event } = rendererIdentity();
     const handlers = new Map();
     registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
@@ -456,4 +456,32 @@ test("preset restore checks capacity, rolls back failed commits and can be retri
   refreshFailure = false;
   assert.equal((await restore()).cards[0].state, "existing");
   assert.equal(spawned.length, beforeRetry + 1);
+});
+
+test("opening a terminal link outside its project requires host confirmation", async () => {
+  const path = "/elsewhere/report.md";
+  const opened = [];
+  let response = 0;
+  const { registerIpc } = await ipcModules({
+    platform: "darwin",
+    terminalFileEditor: { resolveTerminalFilePath: async () => path, isTerminalProjectFile: async () => false },
+    dialog: { showMessageBox: async (_window, options) => {
+      assert.equal(options.detail, path);
+      assert.equal(options.defaultId, 0);
+      return { response };
+    } },
+    shell: { openPath: async value => { opened.push(value); return ""; } }
+  });
+  const { window, event } = rendererIdentity();
+  const handlers = new Map();
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, settings: { get: () => ({}) },
+    terminals: { getMetadata: () => ({ cwd: "/work" }), configureProjectLaunch() {} }
+  });
+  const open = () => handlers.get(contracts.IPC.terminalOpenFile)(event, "session", path);
+  await open();
+  assert.deepEqual(opened, []);
+  response = 1;
+  await open();
+  assert.deepEqual(opened, [path]);
 });

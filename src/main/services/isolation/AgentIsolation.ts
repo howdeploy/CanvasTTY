@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import type { ProviderId, SessionIsolation } from "../../../shared/contracts.ts";
 import { autoKind, PROFILE_RANK, type LaunchProfile } from "../../../shared/autoMode.ts";
 import { LaunchRefusal } from "../launchRefusal.ts";
-import { isolationPaths } from "./isolationPaths.ts";
+import { isolationPaths, spellings } from "./isolationPaths.ts";
 import { seatbeltProfile } from "./seatbelt.ts";
 import { bubblewrapArguments, projectHooks } from "./bubblewrap.ts";
 import { LinuxHostPaths } from "./linuxHostPaths.ts";
@@ -195,6 +195,21 @@ export class AgentIsolation {
         ...(launch.grantedPrivate ? { grantedPrivate: launch.grantedPrivate } : {}),
         ...(launch.profile === "plan" || launch.profile === "readOnly" ? { readOnlyProject: true } : {})
       });
+      const effectiveHooks = repositoryHooks(cwd, this.hostEnvironment);
+      if (effectiveHooks && !paths.gitHooks.includes(effectiveHooks)) {
+        const hookPaths = spellings(effectiveHooks);
+        // Paths already outside every write grant need no extra bind mount.
+        const writableHooks = hookPaths.filter(path => paths.writable.some(root => path === root || path.startsWith(root + "/")));
+        if (writableHooks.length) {
+          if (available.layer === "bubblewrap" && hookPaths.some(path => paths.unreadable.some(hidden => path === hidden || path.startsWith(hidden + "/") || hidden.startsWith(path + "/")))) {
+            throw new LaunchRefusal("The configured Git hooks directory overlaps protected host data.");
+          }
+          if (available.layer === "bubblewrap" && !existsSync(effectiveHooks)) {
+            throw new LaunchRefusal("The configured Git hooks directory must exist before starting Linux isolation.");
+          }
+          paths.protectedDirectories = [...(paths.protectedDirectories ?? []), ...writableHooks];
+        }
+      }
       // `git init` and `git clone` copy git's template, sample hooks included: an empty one writes no hooks.
       const gitTemplate = join(folder, "git-template");
       mkdirSync(gitTemplate, { mode: 0o500 });
@@ -246,6 +261,22 @@ export class AgentIsolation {
   private enabled(): boolean {
     try { return this.options.enabled() !== false; } catch { return true; }
   }
+}
+
+/** Ask Git for the hooks path used by the host, including linked worktrees and relative core.hooksPath. */
+function repositoryHooks(cwd: string, env: Readonly<Record<string, string | undefined>>): string | undefined {
+  let parent = cwd;
+  while (!existsSync(join(parent, ".git"))) {
+    const next = dirname(parent);
+    if (parent === next) return undefined;
+    parent = next;
+  }
+  const result = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-path", "hooks"], {
+    cwd, env, encoding: "utf8", timeout: 3000
+  });
+  const path = result.stdout?.replace(/\n$/u, "");
+  if (result.status !== 0 || !path || !isAbsolute(path)) throw new LaunchRefusal("Could not resolve the repository's Git hooks path for isolation.");
+  return path;
 }
 
 /** Removes `<project>/.git` when all it holds is the empty `hooks` and `info` mount points. */

@@ -618,3 +618,13 @@ test("deep nonexistent descendants cannot conceal a credential symlink alias", {
     hostEnvironment: w.env
   }), /protected host credentials/u);
 });
+
+test("configured Git hooks stay read-only inside macOS isolation", onMac, async (t) => {
+  const w = await world(t);
+  for (const args of [["init", "-q"], ["config", "core.hooksPath", ".project-hooks"]]) {
+    assert.equal(spawnSync("git", args, { cwd: w.project, env: w.env }).status, 0);
+  }
+  await mkdir(join(w.project, ".project-hooks"));
+  const { lines } = run(w, 'touch normal-file && echo writable; touch .project-hooks/check 2>/dev/null || echo protected');
+  assert.deepEqual(lines, ["writable", "protected"]);
+});

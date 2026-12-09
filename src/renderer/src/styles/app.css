@@ -947,6 +947,7 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 .terminal-link-dialog__actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .terminal-link-dialog__actions button { min-height: 54px; padding: 0 14px; display: flex; align-items: center; justify-content: center; gap: 9px; border-radius: 13px; outline: 0; color: var(--text); background: var(--surface-soft); cursor: pointer; font-weight: 800; }
 .terminal-link-dialog__actions button:first-child { color: var(--text-dark); background: var(--primary); }
+.terminal-link-dialog__actions .terminal-link-dialog__copy-link { grid-column: 1 / -1; min-height: 46px; }
 .terminal-link-dialog__actions button:hover, .terminal-link-dialog__actions button:focus-visible { box-shadow: inset 0 0 0 2px var(--secondary); transform: translateY(-1px); }
 .close-confirm-backdrop { width: auto; height: auto; max-width: none; max-height: none; margin: 0; border: 0; color: inherit; }
 .close-confirm-backdrop::backdrop { background: transparent; }

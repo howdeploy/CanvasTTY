@@ -862,7 +862,7 @@ export class CanvasDuoService {
       if(command.action==='document-edit'){
         if(!authorized())throw Error('The host has not granted shared workspace control.');
         await this.options.document.edit(command.ops!,authorized);
-      }else result=await this.options.document.resource(command.channel!,command.args!,authorized,author==='host'||this.manage,connected);
+      }else result=await this.options.document.resource(command.channel!,command.args!,authorized,author==='host'||this.manage,connected, author === 'host' ? 'host' : `guest:${generation}:${epoch}`);
       if(!connected())throw Error('Duo session changed.');
       if (command.action === 'resource') return { partial:true, cards:[], comments:[], cursors:[], result,
         expiresAt:this.expiresAt, workspaceId:this.workspaceId, manage:this.manage, fullCanvas:true, documentSync:true };

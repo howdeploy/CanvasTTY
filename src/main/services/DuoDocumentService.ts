@@ -31,7 +31,7 @@ function isPluginShared(settings: AppSettings, pluginId: string): boolean {
 }
 
 export class DuoDocumentService implements DuoDocumentPort {
-  private chunks = new Map<string, { text: string; at: number; allowed: () => boolean }>();
+  private chunks = new Map<string, { text: string; at: number; owner: string; allowed: () => boolean }>();
   private fileRoots = new Map<string, FileRootReference>();
   private sharedFolders: string[] | null = null;
 
@@ -162,18 +162,18 @@ export class DuoDocumentService implements DuoDocumentPort {
       const next=await this.settings.update(patch);this.changed(next);
     });this.edits=task;return task;
   }
-  async resource(channel:string,args:unknown[],authorized:()=>boolean,manage:boolean, connected:()=>boolean=()=>true):Promise<unknown>{
+  async resource(channel:string,args:unknown[],authorized:()=>boolean,manage:boolean, connected:()=>boolean=()=>true, owner='local'):Promise<unknown>{
     if (!connected()) throw Error('Duo session changed.');
     if(typeof channel!=='string'||!Array.isArray(args)||args.length>6||JSON.stringify(args).length>48_000)throw Error('Invalid Canvas resource request.');
     for(const [id,c] of this.chunks)if(Date.now()-c.at>CHUNK_TTL_MS)this.chunks.delete(id);
     if (channel === 'chunk-abandon') {
       if (typeof args[0] !== 'string') throw Error('Invalid transfer ID.');
-      this.chunks.delete(args[0]);
+      if (this.chunks.get(args[0])?.owner === owner) this.chunks.delete(args[0]);
       return {value: null};
     }
     if(channel==='chunk'){
       const [id,offset]=args as [string,number],c=this.chunks.get(id);
-      if(!c||!Number.isSafeInteger(offset)||offset<0||offset>=c.text.length)throw Error('Canvas resource expired.');
+      if(!c||c.owner!==owner||!Number.isSafeInteger(offset)||offset<0||offset>=c.text.length)throw Error('Canvas resource expired.');
       if (!c.allowed()) {
         this.chunks.delete(id);
         throw Error('Shared resource access was revoked.');
@@ -286,7 +286,7 @@ export class DuoDocumentService implements DuoDocumentPort {
     const text=JSON.stringify(result??null);if(text.length>maxChars)throw Error('Canvas resource is too large.');
     if(text.length<=CHUNK)return {value:result??null};
     if (this.chunks.size >= DUO_RESOURCE_TRANSFER_LIMIT) throw Error("Too many active shared resource transfers.");
-    const id=randomUUID();this.chunks.set(id,{text,at:Date.now(),allowed:canDeliver});
+    const id=randomUUID();this.chunks.set(id,{text,at:Date.now(),owner,allowed:canDeliver});
     return {chunk:id,total:text.length,offset:0,data:text.slice(0,CHUNK)};
   }
   revokeControl(): void {

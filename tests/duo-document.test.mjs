@@ -428,3 +428,14 @@ test('Duo rechecks shared media and plugin membership before sending later chunk
     await assert.rejects(doc.resource('chunk', [chunk, data.length], guest, true), /expired/);
   }
 });
+
+test('only the originating Duo participant can consume or abandon a transfer', async () => {
+  const doc = new DuoDocumentService({ get: () => ({ ...initial(), mediaPath: '/shared.png' }) },
+    async () => 'x'.repeat(600000), async () => new Response(''), () => {}, async () => null);
+  const request = (channel, args, owner) => doc.resource(channel, args, () => true, true, () => true, owner);
+  const first = await request(IPC.mediaRead, ['/shared.png'], 'host');
+  await request('chunk-abandon', [first.chunk], 'guest:1:2');
+  await assert.rejects(request('chunk', [first.chunk, first.data.length], 'guest:1:2'), /expired/);
+  const last = await request('chunk', [first.chunk, first.data.length], 'host');
+  assert.equal(first.data.length + last.data.length, first.total);
+});

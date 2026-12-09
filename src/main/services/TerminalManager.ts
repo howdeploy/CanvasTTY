@@ -5,8 +5,8 @@ import { connectedLaunchEnvironment } from "../../agent-runtime/launch-environme
 import { instrumentShellCodex, resumeShellCodex } from "./shellCodexLaunch.ts";
 import type { HelperLaunch } from "./agentHelpers.ts";
 import { realpathSync, statSync } from "node:fs";
-import { constants as osConstants } from "node:os";
-import { basename, dirname } from "node:path";
+import { constants as osConstants, homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { isPathInside } from "../../agent-runtime/path-inside.mjs";
 import * as pty from "node-pty";
 import type { IPty } from "node-pty";
@@ -77,6 +77,7 @@ import { kimiComposerReady } from "./kimiInput.ts";
 import { OpenCodeStartupReadiness, waitsForOpenCodeStartup } from "./openCodeInput.ts";
 import { terminalFailureDetails } from "./terminalFailureDetails.ts";
 import { canResumeThreadById, resolveTerminalLaunch } from "./terminalLaunch.ts";
+import { DEFAULT_HERMES_PROFILE, hermesProfileHome, isValidHermesProfileName } from "./hermesProfiles.ts";
 import { isLaunchProfile, PROFILE_RANK, profileAvailable, profileCeiling, type LaunchProfile } from "../../shared/autoMode.ts";
 import type { AgentIsolation, IsolationDecision } from "./isolation/AgentIsolation.ts";
 import { controlGrantFolder } from "./isolation/AgentIsolation.ts";
@@ -352,6 +353,8 @@ export class TerminalManager {
   // the main process reads it from its emit callback to tell a failure that is
   // merely re-derived state from one the user just caused.
   private emittingFailureOrigin: FailureOrigin | null = null;
+  private hermesRootHome = join(homedir(), ".hermes");
+  private readonly startingHermesProfiles = new Map<string, string>();
 
   constructor(
     emit: Emit,
@@ -393,6 +396,15 @@ export class TerminalManager {
 
   configureOrchestration(coordinator: OrchestrationLaunchCoordinator | null): void {
     this.agentOrchestration = coordinator;
+  }
+
+  configureHermesHome(home: string): void {
+    this.hermesRootHome = home;
+  }
+
+  private hermesHomeFor(provider: ProviderId, hermesProfile?: string): string | null {
+    if (provider !== "hermes") return null;
+    return hermesProfileHome(this.hermesRootHome, hermesProfile ?? DEFAULT_HERMES_PROFILE);
   }
 
   configureCodexSessionLauncher(launcher: HelperLaunch): void {
@@ -827,13 +839,18 @@ export class TerminalManager {
       ? this.environments.normalizeChoice(request.provider, request.environment) ?? null
       : request.environment === undefined ? null : failWith("Plugin environments are not available.");
 
+    const hermesProfile = request.provider === "hermes" ? request.hermesProfile : undefined;
+    if (hermesProfile !== undefined && !isValidHermesProfileName(hermesProfile)) {
+      throw new Error(`Unknown Hermes profile: ${String(hermesProfile)}`);
+    }
+
     const id = randomUUID();
     const metadata: SessionMetadata = {
       id,
       revision: 0,
       provider: request.provider,
       profile: request.profile,
-      title: request.title?.trim() || defaultTitle(request.provider, request.cwd),
+      title: request.title?.trim() || defaultTitle(request.provider, request.cwd, hermesProfile),
       titleCustomized: Boolean(request.title?.trim()),
       cwd: request.cwd,
       position: request.position,
@@ -845,6 +862,7 @@ export class TerminalManager {
       exitCode: null,
       failureDetails: null,
       ...modelChoice,
+      ...(hermesProfile ? { hermesProfile } : {}),
       ...(decision.isolation ? { isolation: decision.isolation } : {})
     };
     const awaitMeasuredGrid = request.provider === "grok"
@@ -852,6 +870,7 @@ export class TerminalManager {
     // With launch options, an environment or a launch policy the plugins answer first; the card waits and launches when they do.
     const contributed = (Boolean(launchOptions) || Boolean(environmentChoice) || this.policyApplies(request.provider)) && !awaitMeasuredGrid;
     this.startingModels.set(id, modelChoice);
+    if (hermesProfile) this.startingHermesProfiles.set(id, hermesProfile);
     if (request.initialPrompt && request.initialImagePath) {
       this.initialCodexInputs.set(id, { prompt: request.initialPrompt, imagePath: request.initialImagePath });
     }
@@ -1766,7 +1785,8 @@ export class TerminalManager {
       ...(step.note ? { restoreNote: step.note } : {}),
       ...(descriptor.environment ? { environment: environmentBadge(descriptor.environment) } : {}),
       ...(descriptor.model !== undefined ? { model: descriptor.model } : {}),
-      ...(descriptor.effort !== undefined ? { effort: descriptor.effort } : {})
+      ...(descriptor.effort !== undefined ? { effort: descriptor.effort } : {}),
+      ...(descriptor.provider === "hermes" && descriptor.hermesProfile ? { hermesProfile: descriptor.hermesProfile } : {})
     };
     const extras: PersistedSessionExtras = {
       ...(step.shellResume || (step.launch === "stopped" && descriptor.nestedCodex)
@@ -1838,6 +1858,7 @@ export class TerminalManager {
       try {
         this.startingModels.set(descriptor.id, { ...(metadata.model !== undefined ? { model: metadata.model } : {}),
           ...(metadata.effort !== undefined ? { effort: metadata.effort } : {}) });
+        if (metadata.hermesProfile) this.startingHermesProfiles.set(descriptor.id, metadata.hermesProfile);
         let launched: ReturnType<TerminalManager["spawnProcess"]>;
         try {
           launched = this.spawnProcess(
@@ -1857,6 +1878,7 @@ export class TerminalManager {
           );
         } finally {
           this.startingModels.delete(descriptor.id);
+          this.startingHermesProfiles.delete(descriptor.id);
         }
         setEditorBindings(metadata, launched.nativeEditor);
         process = launched.process;
@@ -2264,9 +2286,12 @@ export class TerminalManager {
     // the data folder of the plugin that set it) gets CanvasTTY's temporary configuration there.
     const hookHome = accountHookHome(provider, contribution?.env);
     const accountHome = hookHome !== undefined && hookHome === contribution?.accountHome ? hookHome : undefined;
+    const hermesProfile = this.sessions.get(id)?.metadata.hermesProfile ?? this.startingHermesProfiles.get(id);
+    const hermesHomeDirectory = this.hermesHomeFor(provider, hermesProfile);
     const agentRuntime = provider === "terminal"
       ? shellCli?.state === "available" ? this.agentRuntime?.prepareShellLaunch?.({ terminalSessionId: id, cli: shellCli, environment: baseEnvironment }) ?? null : null
       : this.agentRuntime?.prepareLaunch({ terminalSessionId: id, provider, cwd, environment: baseEnvironment,
+        ...(hermesHomeDirectory ? { hermesHomeDirectory } : {}),
         ...(captureResult ? { captureResult: true } : {}),
         ...(accountHome ? { accountHome } : {}),
         ...(claudeHttp ? { claudeHttp } : {}),
@@ -2300,6 +2325,7 @@ export class TerminalManager {
           terminalSessionId: id,
           provider,
           cwd,
+          ...(hermesHomeDirectory ? { hermesHomeDirectory } : {}),
           ...(agentRuntime?.claudeChannel ? { claudeChannel: agentRuntime.claudeChannel.helper } : {}),
           ...(accountHome ? { accountHome } : {}),
           environment: baseEnvironment,
@@ -2345,6 +2371,7 @@ export class TerminalManager {
           initialPrompt: this.initialCodexInputs.get(id)!.prompt,
           initialImagePath: this.initialCodexInputs.get(id)!.imagePath
         } : {}),
+        ...(hermesProfile ? { hermesProfile } : {}),
         ...this.launchModelOf(id)
       });
       if (provider === "terminal" && agentRuntime?.shellCodexWrapper) {
@@ -2981,11 +3008,15 @@ export function terminalEnvironment(
   return connectedLaunchEnvironment({ ...environment, TERM: "xterm-256color", COLORTERM: "truecolor" }, platform);
 }
 
-function defaultTitle(provider: ProviderId, cwd: string): string {
+function defaultTitle(provider: ProviderId, cwd: string, hermesProfile?: string | null): string {
   const project = basename(cwd) || cwd;
   if (provider === "terminal") return `Terminal · ${project}`;
   if (provider === "opencode") return `${project} · OpenCode`;
-  if (provider === "hermes") return `${project} · Hermes`;
+  if (provider === "hermes") {
+    return hermesProfile && hermesProfile !== DEFAULT_HERMES_PROFILE
+      ? `${project} · Hermes (${hermesProfile})`
+      : `${project} · Hermes`;
+  }
   if (provider === "qwen") return `${project} · Qwen Code`;
   if (provider === "grok") return `${project} · Grok Build`;
   if (provider === "omp") return `${project} · OMP`;

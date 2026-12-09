@@ -12,6 +12,19 @@ export type LimitProviderId = Extract<AgentProviderId, "codex" | "claude" | "qwe
 export type LaunchProfileId = import("./autoMode.ts").LaunchProfile;
 export type DefaultLaunchProfile = import("./autoMode.ts").DefaultLaunchProfile;
 export type ReasoningEffort = import("./launchModel.ts").ReasoningEffort;
+
+/**
+ * One Hermes profile the launcher can start into. `home` is where `-p <name>` re-homes the
+ * child process, and it is also where CanvasTTY must write its browser/hook overlays: writing
+ * them to the root home while launching a named profile would leave that profile without the
+ * bridge and drop hooks into a config the session never reads.
+ */
+export interface HermesProfileSummary {
+  name: string;
+  home: string;
+  label: string;
+  description?: string;
+}
 /**
  * What a session is for, independent of its permission profile: an ordinary
  * agent, or an orchestrator that drives other sessions through the local
@@ -641,6 +654,12 @@ export interface AppSettings {
   lastDirectory: string;
   projectHistory: ProjectHistoryEntry[];
   acknowledgedDangerousProfiles: AgentProviderId[];
+  /**
+   * The Hermes profile the launch dialog remembers between sessions. Only the selection is
+   * persisted: the list itself is re-read from disk every time the dialog opens, so a profile
+   * deleted or created outside CanvasTTY is reflected instead of being remembered stale.
+   */
+  lastHermesProfile: string;
   apiProfiles: ApiProfile[];
   homeGridSize: HomeGridSize;
   homeLayout: HomeWidgetPlacement[];
@@ -733,6 +752,8 @@ export interface CreateSessionRequest {
   /** One first turn for a new Codex chat. The image must already exist inside cwd. */
   initialPrompt?: string;
   initialImagePath?: string;
+  /** Hermes profile name (`-p <name>`), or `"default"` / omitted for the root home. */
+  hermesProfile?: string;
 }
 
 export interface MascotProjectSummary {
@@ -795,6 +816,8 @@ export interface SessionMetadata {
   };
   /** Provider conversation id, when the session is attached to one. */
   threadId?: string;
+  /** Hermes profile name (`-p <name>`), when launched into a named profile. */
+  hermesProfile?: string;
   profile: LaunchProfileId;
   title: string;
   titleCustomized: boolean;
@@ -2181,6 +2204,9 @@ export interface CanvasTTYApi {
   limits: {
     get(): Promise<LimitsSnapshot>;
   };
+  hermes: {
+    listProfiles(): Promise<HermesProfileSummary[]>;
+  };
   providerSecrets: {
     status(): Promise<Record<ProviderSecretId, boolean>>;
     set(secretId: ProviderSecretId, value: string): Promise<void>;
@@ -2421,6 +2447,7 @@ export const IPC = {
   materialsChanged: "materials:changed",
 
   limitsGet: "limits:get",
+  hermesProfilesList: "hermes:profiles-list",
   usageHistoryGet: "usage-history:get",
   pluginsList: "plugins:list",
   pluginsSearch: "plugins:search",

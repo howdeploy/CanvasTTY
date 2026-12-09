@@ -243,6 +243,7 @@ interface WorkspaceCanvasProps {
   activeSessionId: string | null;
   browserSelected: boolean;
   renamingSessionId: string | null;
+  closeRequestedSessionId: string | null;
   fullscreenSessionId: string | null;
   onToggleFullscreen(id: string): void;
   onSelectSession(id: string): void;
@@ -250,6 +251,7 @@ interface WorkspaceCanvasProps {
   onClearCanvasSelection(): void;
   onRenameSession(id: string, title: string): Promise<void>;
   onRenameEnd(): void;
+  onCloseRequestHandled(): void;
   onRequestMedia(): Promise<void>;
   onRemoveMedia(): Promise<void>;
   onHomeSettingsChange(patch: Partial<AppSettings>): Promise<void>;
@@ -314,7 +316,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     settings, backgroundsSuspended = false, mediaData, sessions, limits, limitsLoadState, plugins, browser,
     browserViewVisible, homeEditing, camera, onCameraChange, onGoHome,
     onOpenSettings, onOpenAgent, onOpenTerminal, onOpenBrowser, onOpenExplorer, onCancelHomeEdit, onOpenTerminalUrl, onFocusSession,
-    activeSessionId, browserSelected, renamingSessionId, fullscreenSessionId, onToggleFullscreen, onSelectSession,
+    activeSessionId, browserSelected, renamingSessionId, closeRequestedSessionId, fullscreenSessionId, onToggleFullscreen, onSelectSession,
     onSelectBrowser, onClearCanvasSelection, onRenameSession, onRenameEnd,
     onRequestMedia, onRemoveMedia, onHomeSettingsChange, onHomeLayoutChange, onHomeGridSizeChange,
     onFinishHomeEdit, onResetHomeLayout, onPluginError, onPluginCanvasBoundsChange,
@@ -1181,6 +1183,8 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       forceMasterDetail={fullscreen || masterPixelSkinSessionIds.has(session.id)}
       groupSelected={!fullscreen && (marqueeSelection.has(terminalLayerId(session.id)) || autoSortMarked.has(terminalLayerId(session.id)))}
       renaming={renamingSessionId === session.id}
+      closeRequested={closeRequestedSessionId === session.id}
+      onCloseRequestHandled={props.onCloseRequestHandled}
       fullscreen={fullscreen}
       hidden={!fullscreen && homeEditing}
       onToggleFullscreen={toggleFullscreenFor(session.id)}
@@ -1271,7 +1275,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       placement: settings.showShortcutHints ? settings.shortcutHintsPlacement : null,
       content: (
         <details className="shortcut-hints" aria-label={t(settings.locale, "keyboardShortcuts")}><summary data-interactive="true">{t(settings.locale, "keyboardShortcuts")}</summary>
-          {([["home", "homeShortcut"], ["renameWindow", "renameWindow"], ["toggleFullscreen", "toggleFullscreen"],
+          {([["home", "homeShortcut"], ["renameWindow", "renameWindow"], ["closeWindow", "closeWindow"], ["toggleFullscreen", "toggleFullscreen"],
             ["focusUp", "keyboardFocusUp"]] as const).map(([action, label]) => (
             <div key={action}><kbd>{displayShortcutBinding(settings.shortcuts[action], window.canvasTTY.window.isMacOS)}</kbd><span>{t(settings.locale, label)}</span></div>
           ))}

@@ -1397,7 +1397,7 @@ function normalizeShortcuts(candidate: unknown, fallback: ShortcutBindings): Sho
   const shortcuts = { ...fallback };
   for (const action of Object.keys(fallback) as Array<keyof ShortcutBindings>) {
     const binding = source[action];
-    const keyboardOnly = !["home", "renameWindow", "toggleFullscreen"].includes(action);
+    const keyboardOnly = !["home", "renameWindow", "closeWindow", "toggleFullscreen"].includes(action);
     if (isValidShortcut(binding) && !(keyboardOnly && binding.includes("Mouse"))) shortcuts[action] = binding;
     else if (binding === "" && !["codexSubmit", "codexNewline", "codexSelectAll"].includes(action)) shortcuts[action] = "";
   }

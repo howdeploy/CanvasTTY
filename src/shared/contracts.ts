@@ -185,6 +185,7 @@ export const DEFAULT_HOME_LAYOUT: HomeWidgetPlacement[] = [
 export interface ShortcutBindings {
   home: string;
   renameWindow: string;
+  closeWindow: string;
   toggleFullscreen: string;
   commandPalette: string;
   openSettings: string;
@@ -232,7 +233,8 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   codexNewline: "Shift+Enter",
   codexSelectAll: "Ctrl+A",
   momEntered: "Shift+F6",
-  disableDesign: "Shift+F7"
+  disableDesign: "Shift+F7",
+  closeWindow: "Ctrl+W"
 };
 
 export function keyboardPresetShortcuts(preset: Exclude<KeyboardPreset, "custom">): ShortcutBindings {

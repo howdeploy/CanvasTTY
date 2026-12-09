@@ -516,6 +516,7 @@ export function App(): React.JSX.Element {
   }, [duoView.connected, duoActive, duoView.reply?.state.workspaceId, sharedFocus, settings.duoCursorDesign, settings.duoCursorNickname]);
   const [browserSelected, setBrowserSelected] = useState(false);
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [closeRequestedSessionId, setCloseRequestedSessionId] = useState<string | null>(null);
   const [fullscreenSessionId, setFullscreenSessionId] = useState<string | null>(null);
   const [pendingTerminalUrl, setPendingTerminalUrl] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -1877,6 +1878,8 @@ export function App(): React.JSX.Element {
 
   const disposeSession = useCallback((id: string, keepEnvironmentData?: boolean): void => {
     void terminalApi.dispose(id, keepEnvironmentData === undefined ? undefined : { keepEnvironmentData }).catch(error => showToast(String(error)));
+    setCloseRequestedSessionId((current) => current === id ? null : current);
+    setFullscreenSessionId((current) => current === id ? null : current);
     if (duoWorkspace.get().reply?.state.role === "guest") return;
     setSessions((current) => current.filter((session) => session.id !== id));
     setSettings((current) => {
@@ -2243,11 +2246,21 @@ export function App(): React.JSX.Element {
   }, [settings.locale, designDisabled, showToast]);
 
   useEffect(() => {
-    const performShortcut = (shortcut: "home" | "renameWindow" | "toggleFullscreen"): void => {
+    const performShortcut = (shortcut: "home" | "renameWindow" | "closeWindow" | "toggleFullscreen"): void => {
       if (shortcut === "toggleFullscreen") {
         if (settingsOpen || launchProvider !== null || pendingTerminalUrl !== null || homeEditDraft || handoffRemarkIds !== null) return;
         const id = fullscreenSessionId ?? activeSessionId;
         if (id) toggleSessionFullscreen(id);
+        return;
+      }
+      if (shortcut === "closeWindow") {
+        if (settingsOpen || launchProvider !== null || pendingTerminalUrl !== null || homeEditDraft || handoffRemarkIds !== null) return;
+        const id = fullscreenSessionId ?? activeSessionId;
+        if (!id) {
+          showToast(t(settings.locale, "selectWindowToClose"));
+          return;
+        }
+        setCloseRequestedSessionId(id);
         return;
       }
       if (shortcut === "home") {
@@ -2299,6 +2312,13 @@ export function App(): React.JSX.Element {
         performShortcut("renameWindow");
         return;
       }
+      if (event.target instanceof Element
+        && event.target.closest(".xterm, .ghostty-terminal") && matchesShortcut(event, settings.shortcuts.closeWindow)) {
+        event.preventDefault();
+        event.stopPropagation();
+        performShortcut("closeWindow");
+        return;
+      }
       if (shouldKeepNativeKeyboardInput(event.target, window.canvasTTY.window.isMacOS, event)) return;
       if (matchesShortcut(event, settings.shortcuts.toggleFullscreen)) {
         event.preventDefault();
@@ -2318,6 +2338,12 @@ export function App(): React.JSX.Element {
         performShortcut("renameWindow");
         return;
       }
+      if (matchesShortcut(event, settings.shortcuts.closeWindow)) {
+        event.preventDefault();
+        event.stopPropagation();
+        performShortcut("closeWindow");
+        return;
+      }
     };
 
     const handlePointerShortcut = (event: PointerEvent): void => {
@@ -2328,9 +2354,11 @@ export function App(): React.JSX.Element {
         ? "home"
         : matchesPointerShortcut(event, settings.shortcuts.renameWindow)
           ? "renameWindow"
-          : matchesPointerShortcut(event, settings.shortcuts.toggleFullscreen)
-            ? "toggleFullscreen"
-            : null;
+          : matchesPointerShortcut(event, settings.shortcuts.closeWindow)
+            ? "closeWindow"
+            : matchesPointerShortcut(event, settings.shortcuts.toggleFullscreen)
+              ? "toggleFullscreen"
+              : null;
       if (!action) return;
       event.preventDefault();
       event.stopPropagation();
@@ -2565,6 +2593,7 @@ export function App(): React.JSX.Element {
           activeSessionId={activeSessionId}
           browserSelected={browserSelected}
           renamingSessionId={renamingSessionId}
+          closeRequestedSessionId={closeRequestedSessionId}
           fullscreenSessionId={fullscreenSessionId}
           onToggleFullscreen={toggleSessionFullscreen}
           onSelectSession={(id) => {
@@ -2581,6 +2610,7 @@ export function App(): React.JSX.Element {
           }}
           onRenameSession={renameSession}
           onRenameEnd={() => setRenamingSessionId(null)}
+          onCloseRequestHandled={() => setCloseRequestedSessionId(null)}
           onSessionBoundsChange={changeSessionBounds}
           onRestartSession={restartSession}
           onDisposeSession={disposeSession}

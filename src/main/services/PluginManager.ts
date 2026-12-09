@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import {
-  chmod,
   cp,
   lstat,
   copyFile,
@@ -1197,9 +1196,7 @@ export class PluginManager {
   }
 
   private async persistVersions(versions: Record<string, StoredVersionRecord>): Promise<void> {
-    const temporaryPath = `${this.versionsPath}.tmp`;
-    await writeFile(temporaryPath, JSON.stringify(versions, null, 2), "utf8");
-    await rename(temporaryPath, this.versionsPath);
+    await writePrivateSnapshot(this.versionsPath, JSON.stringify(versions, null, 2));
   }
 
   private withVersionsLock<T>(
@@ -1285,9 +1282,7 @@ export class PluginManager {
         throw new Error("Plugin storage exceeds the 64 KB quota.");
       }
       const path = join(this.storageRoot, `${pluginId}.json`);
-      const temporaryPath = `${path}.tmp`;
-      await writeFile(temporaryPath, snapshot, "utf8");
-      await rename(temporaryPath, path);
+      await writePrivateSnapshot(path, snapshot);
     });
     this.storageWrites.set(pluginId, next);
     try {
@@ -1446,7 +1441,6 @@ export class PluginManager {
     if (Buffer.byteLength(hookSnapshot, "utf8") > MAX_RUNTIME_HOOK_REGISTRY_BYTES) {
       throw new Error("Enabled plugin hooks exceed the runtime registry limit.");
     }
-    const temporaryPath = `${this.registryPath}.tmp`;
     const services = this.trustedServiceSpecs();
     const write = this.registryWrite.catch(() => undefined).then(async () => {
       const currentHookRegistry = await readRuntimeHookRegistry(this.hookRegistryPath);
@@ -1458,8 +1452,7 @@ export class PluginManager {
       // user-visible registry changes. New executable grants are withheld until
       // that registry is durable, so a partial write can only fail closed.
       await writeRuntimeHookRegistry(this.hookRegistryPath, interimHookSnapshot);
-      await writeFile(temporaryPath, snapshot, "utf8");
-      await rename(temporaryPath, this.registryPath);
+      await writePrivateSnapshot(this.registryPath, snapshot);
       if (interimHookSnapshot !== hookSnapshot) {
         await writeRuntimeHookRegistry(this.hookRegistryPath, hookSnapshot);
       }
@@ -3297,11 +3290,18 @@ function sameRuntimeHookRecord(left: RuntimeHookRecord, right: RuntimeHookRecord
 }
 
 async function writeRuntimeHookRegistry(path: string, snapshot: string): Promise<void> {
-  const temporaryPath = `${path}.tmp`;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  await writeFile(temporaryPath, snapshot, { encoding: "utf8", mode: 0o600 });
-  if (process.platform !== "win32") await chmod(temporaryPath, 0o600);
-  await rename(temporaryPath, path);
+  await writePrivateSnapshot(path, snapshot);
+}
+
+async function writePrivateSnapshot(path: string, snapshot: string): Promise<void> {
+  const temporaryPath = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporaryPath, snapshot, { mode: 0o600, flag: "wx" });
+    await rename(temporaryPath, path);
+  } finally {
+    await rm(temporaryPath, { force: true });
+  }
 }
 
 async function readRuntimeHookRegistry(path: string): Promise<RuntimeHookRegistry> {

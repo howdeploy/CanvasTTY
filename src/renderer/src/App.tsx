@@ -1908,6 +1908,8 @@ export function App(): React.JSX.Element {
 
   const disposeSession = useCallback((id: string, keepEnvironmentData?: boolean): void => {
     void terminalApi.dispose(id, keepEnvironmentData === undefined ? undefined : { keepEnvironmentData }).catch(error => showToast(String(error)));
+    setCloseRequestedSessionId((current) => current === id ? null : current);
+    setFullscreenSessionId((current) => current === id ? null : current);
     if (duoWorkspace.get().reply?.state.role === "guest") return;
     setSessions((current) => current.filter((session) => session.id !== id));
     setSettings((current) => {
@@ -1917,8 +1919,6 @@ export function App(): React.JSX.Element {
     });
     setActiveSessionId((current) => current === id ? null : current);
     setRenamingSessionId((current) => current === id ? null : current);
-    setCloseRequestedSessionId((current) => current === id ? null : current);
-    setFullscreenSessionId((current) => current === id ? null : current);
   }, []);
 
   const focusSession = useCallback((session: Pick<SessionSnapshot, "id" | "position" | "size">): void => {

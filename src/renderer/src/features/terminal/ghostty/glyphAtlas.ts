@@ -244,6 +244,8 @@ export class GhosttyGlyphAtlas {
   private cursorX = GLYPH_PAD;
   private cursorY = GLYPH_PAD;
   private rowHeight = 0;
+  private dirtyMinY = 0;
+  private dirtyMaxY = ATLAS_SIZE;
 
   version = 1;
   generation = 1;
@@ -293,6 +295,8 @@ export class GhosttyGlyphAtlas {
     this.cursorX = GLYPH_PAD;
     this.cursorY = GLYPH_PAD;
     this.rowHeight = 0;
+    this.dirtyMinY = 0;
+    this.dirtyMaxY = this.canvas.height;
     this.generation += 1;
     this.version += 1;
   }
@@ -382,6 +386,8 @@ export class GhosttyGlyphAtlas {
     const dstY = this.cursorY;
     this.ctx.clearRect(dstX, dstY, boxW, boxH);
     this.ctx.drawImage(this.scratch, 0, 0, boxW, boxH, dstX, dstY, boxW, boxH);
+    this.dirtyMinY = Math.min(this.dirtyMinY, dstY);
+    this.dirtyMaxY = Math.max(this.dirtyMaxY, dstY + boxH);
 
     this.cursorX += boxW + GLYPH_PAD;
     this.rowHeight = Math.max(this.rowHeight, boxH);
@@ -397,5 +403,14 @@ export class GhosttyGlyphAtlas {
       offsetY: -padY,
       isColor,
     };
+  }
+
+  consumeDirtyBand(): { y: number; height: number } | null {
+    if (this.dirtyMaxY <= this.dirtyMinY) return null;
+    const y = Math.max(0, this.dirtyMinY);
+    const height = Math.min(this.canvas.height, this.dirtyMaxY) - y;
+    this.dirtyMinY = this.canvas.height;
+    this.dirtyMaxY = 0;
+    return height > 0 ? { y, height } : null;
   }
 }

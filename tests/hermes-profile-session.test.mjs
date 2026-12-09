@@ -62,7 +62,7 @@ test("the launched Hermes argv carries the selected profile", () => {
     provider: "hermes",
     hermesProfile: "yuta",
     profile: "normal",
-    cwd: "/tmp",
+    cwd: tmpdir(),
     position: { x: 0, y: 0 }
   });
   assert.deepEqual(calls[0].args, ["-p", "yuta"]);
@@ -74,7 +74,7 @@ test("a Hermes session without a profile launches with no profile flag", () => {
   terminals.create({
     provider: "hermes",
     profile: "normal",
-    cwd: "/tmp",
+    cwd: tmpdir(),
     position: { x: 0, y: 0 }
   });
   assert.deepEqual(calls[0].args, []);
@@ -117,7 +117,7 @@ test("a malformed profile is refused before it can become a CLI argument", () =>
         provider: "hermes",
         hermesProfile,
         profile: "normal",
-        cwd: "/tmp",
+        cwd: tmpdir(),
         position: { x: 0, y: 0 }
       }),
       /Unknown Hermes profile/u,
@@ -135,7 +135,7 @@ test("a profile set on a non-Hermes provider is ignored rather than re-homing an
     provider: "codex",
     hermesProfile: "yuta",
     profile: "normal",
-    cwd: "/tmp",
+    cwd: tmpdir(),
     position: { x: 0, y: 0 }
   });
   assert.equal("hermesProfile" in session, false);
@@ -154,7 +154,7 @@ test("restore relaunches the same profile and keeps it in the descriptor", async
       provider: "hermes",
       hermesProfile: "yuta",
       profile: "normal",
-      cwd: "/tmp",
+      cwd: tmpdir(),
       position: { x: 12, y: 34 }
     });
     await first.shutdown();

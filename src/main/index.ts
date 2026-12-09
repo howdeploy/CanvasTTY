@@ -427,7 +427,13 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     .map((profile) => profile.home);
   hermesHudService = new HermesHudService(providerClis, hermesHomeDirectory);
   recoverHermesConfigurationOnStartup(hermesHomeDirectory);
-  for (const home of hermesProfileHomes) recoverHermesConfigurationOnStartup(home);
+  for (const home of hermesProfileHomes) {
+    try {
+      recoverHermesConfigurationOnStartup(home);
+    } catch {
+      // An unreadable or read-only unused profile home must not block app startup.
+    }
+  }
   const kimiHomeDirectory = resolveKimiHomeDirectory();
   recoverKimiConfigurationOnStartup(kimiHomeDirectory);
   const userDataPath = app.getPath("userData");

@@ -37,7 +37,7 @@ test("a Hermes window's hooks are written into its own profile home", async (t) 
 
   const launch = adapters.prepare("hermes", "session-yuta", true, false, undefined, undefined, undefined, undefined, profileHome);
   const config = parseYaml(await readFile(join(profileHome, "config.yaml"), "utf8"));
-  assert.match(config.hooks.on_session_end[0].command, /'idle' 'on_session_end'/u);
+  assert.match(config.hooks.on_session_end[0].command, /'idle' 'on_session_end'|"idle" "on_session_end"/u);
   // The root home must stay untouched: writing there would put hooks in a config this session
   // never reads, since `-p yuta` re-homed the process away from it.
   await assert.rejects(readFile(join(root, "hermes", "config.yaml"), "utf8"), /ENOENT/u);
@@ -89,7 +89,7 @@ test("omitting the profile home falls back to the configured Hermes root", async
   const adapters = adaptersFor(root);
   const launch = adapters.prepare("hermes", "session-root", true);
   const config = parseYaml(await readFile(join(root, "hermes", "config.yaml"), "utf8"));
-  assert.match(config.hooks.on_session_end[0].command, /'idle' 'on_session_end'/u);
+  assert.match(config.hooks.on_session_end[0].command, /'idle' 'on_session_end'|"idle" "on_session_end"/u);
   launch.releaseConfiguration();
 });
 

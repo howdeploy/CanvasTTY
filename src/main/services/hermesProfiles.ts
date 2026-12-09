@@ -74,7 +74,13 @@ export function listHermesProfiles(
 
   const readDescription = options.readDescription ?? readProfileDescription;
   const tombstones = tombstonedProfileNames(rootDirectory);
-  for (const name of readdirSync(profilesDirectory).sort()) {
+  let entries: string[];
+  try {
+    entries = readdirSync(profilesDirectory).sort();
+  } catch {
+    return profiles;
+  }
+  for (const name of entries) {
     if (!isNamedProfileName(name) || tombstones.has(name)) continue;
     const home = join(profilesDirectory, name);
     if (!isDirectory(home) || !hasIdentity(home)) continue;
@@ -97,7 +103,11 @@ function isNamedProfileName(value: string): boolean {
 function tombstonedProfileNames(rootDirectory: string): Set<string> {
   const deletedDirectory = join(rootDirectory, "profiles", DELETED_PROFILES_DIRECTORY);
   if (!isDirectory(deletedDirectory)) return new Set();
-  return new Set(readdirSync(deletedDirectory));
+  try {
+    return new Set(readdirSync(deletedDirectory));
+  } catch {
+    return new Set();
+  }
 }
 
 function hasIdentity(profileHome: string): boolean {

@@ -352,6 +352,8 @@ export class ProviderRuntimeLaunchAdapters {
     const signature = overlaySignature(coreHooksEnabled, pluginCommands);
     let entry = this.hermesOverlays.get(home);
     if (!entry || entry.signature !== signature) {
+      const previousUsers = entry?.users ?? 0;
+      this.hermesOverlays.delete(home);
       entry?.overlay.cleanup();
       entry = {
         overlay: HermesRuntimeHooks.begin(
@@ -362,7 +364,7 @@ export class ProviderRuntimeLaunchAdapters {
           pluginCommands
         ),
         signature,
-        users: 0
+        users: previousUsers
       };
       this.hermesOverlays.set(home, entry);
     }

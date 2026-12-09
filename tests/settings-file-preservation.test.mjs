@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -100,16 +100,24 @@ test("leaves corrupt settings untouched when making their backup fails", {
   assert.deepEqual(await readdir(root), ["settings.json"]);
 });
 
-test("a failed compatible settings write rolls back memory and the queue can retry", async (t) => {
-  const { path, store } = await fixture(t);
+test("a failed compatible settings write rolls back memory and the queue can retry", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async (t) => {
+  const { root, path, store } = await fixture(t);
   await store.load();
   const before = store.get();
   const original = await readFile(path, "utf8");
-  await mkdir(`${path}.tmp`);
-  await assert.rejects(store.update({ palette: "night" }), /EISDIR|EPERM|EACCES/);
+  await chmod(root, 0o500);
+  await assert.rejects(store.update({ palette: "night" }), /EPERM|EACCES/);
   assert.deepEqual(store.get(), before);
   assert.equal(await readFile(path, "utf8"), original);
-  await rm(`${path}.tmp`, { recursive: true });
+  await chmod(root, 0o700);
   await store.update({ palette: "night" });
   assert.equal(JSON.parse(await readFile(path, "utf8")).palette, "night");
+});
+
+test("replaces a legacy settings file with owner-only permissions", { skip: process.platform === "win32" }, async (t) => {
+  const { path, store } = await fixture(t);
+  await store.load();
+  await chmod(path, 0o644);
+  await store.update({ palette: "night" });
+  assert.equal((await stat(path)).mode & 0o777, 0o600);
 });

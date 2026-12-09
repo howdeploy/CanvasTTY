@@ -117,6 +117,7 @@ interface Dependencies {
   setCanvasNavigationShortcutCapture(active: boolean): void;
   setCanvasNavigationTerminalEditFocus(contents: WebContents, active: boolean): void;
   setCanvasNavigationPointerBinding(input: CanvasNavigationPointerBindingInput): void;
+  ownsPluginWindow(sender: WebContents, pluginId: string, contributionId: string): boolean;
   openPluginWindow(pluginId: string, contributionId: string, reuse?: boolean): Promise<void>;
   closePluginWindows(pluginId: string): void;
   requestPluginLauncher(provider: ProviderId): void;
@@ -284,6 +285,7 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   setCanvasNavigationShortcutCapture,
   setCanvasNavigationTerminalEditFocus,
   setCanvasNavigationPointerBinding,
+  ownsPluginWindow,
   openPluginWindow,
   closePluginWindows,
   requestPluginLauncher,
@@ -989,13 +991,16 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     params: unknown
   ) => {
     const senderUrl = event.senderFrame?.url;
-    if (!senderUrl) throw new Error("Plugin window sender is unavailable.");
+    if (!senderUrl || event.senderFrame !== event.sender.mainFrame || !ownsPluginWindow(event.sender, pluginId, contributionId)) {
+      throw new Error("Plugin window sender is unavailable.");
+    }
     const contribution = assertPluginWindowSender(senderUrl, plugins, pluginId, contributionId);
     const values = params && typeof params === "object" && !Array.isArray(params)
       ? params as Record<string, unknown>
       : {};
     if (method === "host.getContext") {
-      const plugin = plugins.list().find((candidate) => candidate.manifest.id === pluginId)!;
+      const plugin = plugins.list().find((candidate) => candidate.manifest.id === pluginId);
+      if (!plugin) throw new Error("Plugin is no longer installed.");
       return {
         apiVersion: 1,
         plugin: {

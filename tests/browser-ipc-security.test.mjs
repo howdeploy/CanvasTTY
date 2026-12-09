@@ -485,3 +485,22 @@ test("opening a terminal link outside its project requires host confirmation", a
   await open();
   assert.deepEqual(opened, [path]);
 });
+
+test("plugin host IPC accepts only the registered contribution's main frame", async () => {
+  const { registerIpc } = await ipcModules();
+  const { window, event } = rendererIdentity();
+  const entry = "canvastty-plugin://example/panel.html";
+  window.webContents.mainFrame.url = entry;
+  const handlers = new Map();
+  registerIpc({ handle: (name, fn) => handlers.set(name, fn), on() {} }, {
+    getMainWindow: () => window, settings: { get: () => ({}) }, terminals: { configureProjectLaunch() {} },
+    ownsPluginWindow: (sender, plugin, contribution) => sender === event.sender && plugin === "example" && contribution === "panel",
+    plugins: { contribution: () => ({ kind: "window" }), entryUrl: () => entry, storageGet: () => 42 }
+  });
+  const read = (sender, contribution) => handlers.get(contracts.IPC.pluginsHostInvoke)(sender, "example", contribution, "storage.get", { key: "x" });
+  assert.equal(await read(event, "panel"), 42);
+  await assert.rejects(read(event, "other"), /sender/);
+  await assert.rejects(read({ ...event, senderFrame: { url: entry } }, "panel"), /sender/);
+  const otherFrame = { url: entry };
+  await assert.rejects(read({ sender: { mainFrame: otherFrame }, senderFrame: otherFrame }, "panel"), /sender/);
+});

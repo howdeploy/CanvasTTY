@@ -1045,6 +1045,11 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     setCanvasNavigationPointerBinding: (input) => {
       canvasNavigationInput?.updatePointerBinding(input);
     },
+    ownsPluginWindow: (sender, pluginId, contributionId) => {
+      const window = BrowserWindow.fromWebContents(sender);
+      return Boolean(window && window.webContents === sender && pluginWindows.get(window) === pluginId
+        && pluginWindowContributions.get(window) === contributionId);
+    },
     openPluginWindow,
     closePluginWindows,
     requestPluginLauncher,

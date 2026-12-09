@@ -410,3 +410,21 @@ test('a guest reads shared text from the host but cannot save it or touch its dr
     {channel:IPC.materialsReadText, args:['m1', null]}
   ]);
 });
+
+test('Duo rechecks shared media and plugin membership before sending later chunks', async () => {
+  let settings = { ...initial(), mediaPath: '/background.png', pluginCanvas: [{ pluginId: 'shared' }] };
+  const contents = 'x'.repeat(600000);
+  const doc = new DuoDocumentService({ get: () => settings }, async () => contents,
+    async () => new Response(contents), () => {}, async () => null);
+  const guest = () => true;
+  const transfers = await Promise.all([
+    doc.resource(IPC.mediaRead, ['/background.png'], guest, true),
+    doc.resource(IPC.pluginsPlaylistsWrite, ['shared'], guest, true),
+    doc.resource('protocol', ['canvastty-plugin://shared/icon.png'], guest, true)
+  ]);
+  settings = { ...settings, mediaPath: '/new.png', pluginCanvas: [] };
+  for (const { chunk, data } of transfers) {
+    await assert.rejects(doc.resource('chunk', [chunk, data.length], guest, true), /revoked/);
+    await assert.rejects(doc.resource('chunk', [chunk, data.length], guest, true), /expired/);
+  }
+});

@@ -174,7 +174,10 @@ export class DuoDocumentService implements DuoDocumentPort {
     if(channel==='chunk'){
       const [id,offset]=args as [string,number],c=this.chunks.get(id);
       if(!c||!Number.isSafeInteger(offset)||offset<0||offset>=c.text.length)throw Error('Canvas resource expired.');
-      if(!c.allowed())throw Error('Shared resource access was revoked.');
+      if (!c.allowed()) {
+        this.chunks.delete(id);
+        throw Error('Shared resource access was revoked.');
+      }
       c.at = Date.now();
       const data = c.text.slice(offset, offset + CHUNK);
       if (offset + data.length === c.text.length) this.chunks.delete(id);
@@ -211,6 +214,7 @@ export class DuoDocumentService implements DuoDocumentPort {
     }
     if(!read&&!DUO_WRITE_CHANNELS.has(channel)&&channel!=='browser-input'&&channel!=='file-upload')throw Error('This Canvas capability is not shared.');
     if(!read&&(!manage||!authorized()))throw Error('The host has not granted shared workspace control.');
+    let stillShared = () => true;
     let result:unknown;
     if(channel==='file-upload'){
       if(!this.transfers)throw Error('Duo file transfer is unavailable.');
@@ -223,8 +227,9 @@ export class DuoDocumentService implements DuoDocumentPort {
         allowed = () => connected() && this.rootReadable(url.hostname, authorized);
         if (!allowed()) throw Error('This Files folder is not shared.');
       }
-      if (url.protocol === 'canvastty-plugin:' && url.hostname !== 'host' && !isPluginShared(this.settings.get(), url.hostname)) {
-        throw Error('This plugin is not on the shared canvas.');
+      if (url.protocol === 'canvastty-plugin:' && url.hostname !== 'host') {
+        stillShared = () => isPluginShared(this.settings.get(), url.hostname);
+        if (!stillShared()) throw Error('This plugin is not on the shared canvas.');
       }
       const headers=new Headers();
       if(range!==null&&range!==undefined){
@@ -243,11 +248,16 @@ export class DuoDocumentService implements DuoDocumentPort {
     }else{
       if(channel.startsWith('plugins:')){
         const pluginId = args[0];
-        if (typeof pluginId !== 'string' || !isPluginShared(this.settings.get(), pluginId)) {
+        stillShared = () => typeof pluginId === 'string' && isPluginShared(this.settings.get(), pluginId);
+        if (!stillShared()) {
           throw Error('This plugin is not on the shared canvas.');
         }
       }
-      if(channel===IPC.mediaRead&&args[0]!==this.settings.get().mediaPath)throw Error('Only the shared background media is readable.');
+      if (channel === IPC.mediaRead) {
+        const path = args[0];
+        stillShared = () => typeof path === 'string' && path === this.settings.get().mediaPath;
+        if (!stillShared()) throw Error('Only the shared background media is readable.');
+      }
       if (register && this.fileRoots.size >= 256) throw Error('Too many shared Files folders.');
       result=await this.invoke(channel,args);
       if (register && result) {
@@ -263,7 +273,8 @@ export class DuoDocumentService implements DuoDocumentPort {
       }
       if (closingRoot) this.fileRoots.delete(args[0] as string);
     }
-    if(!allowed())throw Error('Shared resource access was revoked.');
+    const canDeliver = () => allowed() && stillShared();
+    if(!canDeliver())throw Error('Shared resource access was revoked.');
     if (result instanceof Uint8Array && (channel === IPC.authorThemesPreview || channel === IPC.pixelSkinsReadAsset)) {
       result = { base64: Buffer.from(result).toString('base64') };
     } else if (channel === IPC.wallpapersRead && result) {
@@ -275,7 +286,7 @@ export class DuoDocumentService implements DuoDocumentPort {
     const text=JSON.stringify(result??null);if(text.length>maxChars)throw Error('Canvas resource is too large.');
     if(text.length<=CHUNK)return {value:result??null};
     if (this.chunks.size >= DUO_RESOURCE_TRANSFER_LIMIT) throw Error("Too many active shared resource transfers.");
-    const id=randomUUID();this.chunks.set(id,{text,at:Date.now(),allowed});
+    const id=randomUUID();this.chunks.set(id,{text,at:Date.now(),allowed:canDeliver});
     return {chunk:id,total:text.length,offset:0,data:text.slice(0,CHUNK)};
   }
   revokeControl(): void {

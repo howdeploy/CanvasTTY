@@ -9,6 +9,7 @@ interface TerminalLinkDialogProps {
   onClose(): void;
   onOpenCanvas(url: string): void;
   onOpenExternal(url: string): void;
+  onCopyLink(url: string): void;
 }
 
 export function TerminalLinkDialog({
@@ -16,7 +17,8 @@ export function TerminalLinkDialog({
   url,
   onClose,
   onOpenCanvas,
-  onOpenExternal
+  onOpenExternal,
+  onCopyLink
 }: TerminalLinkDialogProps): React.JSX.Element | null {
   const canvasButton = useRef<HTMLButtonElement>(null);
 
@@ -54,6 +56,10 @@ export function TerminalLinkDialog({
           <button type="button" onClick={() => onOpenExternal(url)}>
             <UiIcon name="browser" size={19} />
             {t(locale, "terminalLinkExternal")}
+          </button>
+          <button className="terminal-link-dialog__copy-link" type="button" onClick={() => onCopyLink(url)}>
+            <UiIcon name="copy" size={19} />
+            {t(locale, "terminalLinkCopy")}
           </button>
         </div>
       </section>

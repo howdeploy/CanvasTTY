@@ -308,7 +308,10 @@ const HOOK_CASES = [
   { label: "Codex answer capture, a hexadecimal expiry", provider: "codex", state: "idle", event: "Stop", grant: true, env: { [CAPTURE_ANSWER_ENV]: "1", [CAPTURE_ANSWER_EXPIRES_AT_ENV]: "0x1fffffffffffff" }, input: { last_assistant_message: "answer" } },
   { label: "Claude never asks for the answer grant", provider: "claude", state: "idle", event: "Stop", grant: true, env: { [CAPTURE_ANSWER_ENV]: "1", [CAPTURE_ANSWER_EXPIRES_AT_ENV]: String(Date.now() + 600_000) }, input: { last_assistant_message: "answer" } },
   { label: "a gateway that never acknowledges", state: "idle", event: "Stop", silent: true, input: {} },
-  { label: "no identity", state: "idle", event: "Stop", noIdentity: true, input: {} }
+  { label: "no identity", state: "idle", event: "Stop", noIdentity: true, input: {} },
+  { label: "Antigravity conversationId from stdin", provider: "antigravity", state: "working", event: "PreInvocation", input: { conversationId: "0F8FAD5B-D9CB-469F-A165-70867728950E" }, expectedThreadId: "0f8fad5b-d9cb-469f-a165-70867728950e" },
+  { label: "Antigravity falls back to ANTIGRAVITY_CONVERSATION_ID", provider: "antigravity", state: "idle", event: "Stop", env: { ANTIGRAVITY_CONVERSATION_ID: "0F8FAD5B-D9CB-469F-A165-70867728950E" }, input: {}, expectedThreadId: "0f8fad5b-d9cb-469f-a165-70867728950e" },
+  { label: "Claude ignores ANTIGRAVITY_CONVERSATION_ID", provider: "claude", state: "idle", event: "Stop", env: { ANTIGRAVITY_CONVERSATION_ID: "0F8FAD5B-D9CB-469F-A165-70867728950E" }, input: {}, expectedThreadId: null }
 ];
 
 test("lifecycle hook: both implementations send the same lines and exit the same way", OPTIONS, async () => {
@@ -331,12 +334,16 @@ test("lifecycle hook: both implementations send the same lines and exit the same
       });
       await gateway.close();
     }
-    return { label: entry.label, results };
+    return { label: entry.label, expectedThreadId: entry.expectedThreadId, results };
   });
-  for (const { label, results } of await limited(jobs, 3)) {
+  for (const { label, expectedThreadId, results } of await limited(jobs, 3)) {
     const reference = assertSame(results, label);
     assert.equal(reference.code, 0, label);
     assert.equal(reference.stdout, "", label);
+    if (expectedThreadId !== undefined) {
+      const sent = JSON.parse(reference.received[0][0]);
+      assert.equal(sent.threadId ?? null, expectedThreadId, label);
+    }
   }
 });
 

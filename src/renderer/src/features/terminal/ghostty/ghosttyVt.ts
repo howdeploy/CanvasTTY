@@ -124,6 +124,20 @@ const SELECTION_LIST_CAP = 256;
 // Bound offscreen reads when hovering over an unbroken stream of terminal output.
 const MAX_LINK_CONTEXT = 4096;
 const linkSeparator = /[\s<>"'`)\]]/;
+const CODE_TO_ASCII: Record<string, number> = {
+  Backquote: 96,
+  Minus: 45,
+  Equal: 61,
+  BracketLeft: 91,
+  BracketRight: 93,
+  Backslash: 92,
+  Semicolon: 59,
+  Quote: 39,
+  Comma: 44,
+  Period: 46,
+  Slash: 47,
+  Space: 32,
+};
 
 function parseHexColor(hex: string, fallback: RgbColor): { rgb: RgbColor; alpha: number } {
   const clean = hex.trim().replace(/^#/, "");
@@ -195,10 +209,13 @@ export class GhosttyTerminalEngine {
   private cachedRows: GhosttyRowRenderData[] = [];
   private activeSelectionPresent = false;
   private searchNeedle = "";
+  private searchDirty = false;
   private themeColors: GhosttyThemeColors;
   private cachedMemoryBuffer: ArrayBuffer | null = null;
   private cachedDv: DataView | null = null;
   private cachedU8: Uint8Array | null = null;
+  private readonly palette = new Uint8Array(768);
+  private readonly macosOptionAsAlt: boolean;
 
   constructor(
     exports: GhosttyWasmExports,
@@ -214,6 +231,7 @@ export class GhosttyTerminalEngine {
     this.cols = Math.max(2, options.cols);
     this.rows = Math.max(1, options.rows);
     this.themeColors = options.theme;
+    this.macosOptionAsAlt = Boolean(options.macosOptionAsAlt);
 
     this.opaqueSlot = this.ex.ghostty_wasm_alloc_opaque();
     this.rowIterSlot = this.ex.ghostty_wasm_alloc_opaque();
@@ -260,7 +278,7 @@ export class GhosttyTerminalEngine {
     this.setDefaultCursorStyle(GhosttyCursorStyle.BLOCK, true);
     this.setThemeColors(options.theme);
     if (options.macosOptionAsAlt !== undefined) {
-      this.u8()[this.scratchPtr] = options.macosOptionAsAlt ? 1 : 0;
+      this.dv().setInt32(this.scratchPtr, options.macosOptionAsAlt ? 1 : 0, true);
       this.ex.ghostty_key_encoder_set(this.keyEncoder, GhosttyKeyEncoderOption.MACOS_OPTION_AS_ALT, this.scratchPtr);
     }
   }
@@ -434,6 +452,7 @@ export class GhosttyTerminalEngine {
       this.u8().set(part, this.ioPtr);
       this.ex.ghostty_terminal_vt_write(this.term, this.ioPtr, part.length);
     }
+    if (this.searchNeedle) this.searchDirty = true;
   }
 
   resize(cols: number, rows: number, cellWidthPx: number, cellHeightPx: number): void {
@@ -451,6 +470,7 @@ export class GhosttyTerminalEngine {
       Math.max(1, Math.round(cellHeightPx))
     );
     this.cachedRows = [];
+    if (this.searchNeedle) this.searchDirty = true;
     this.markFullDirty();
   }
 
@@ -460,6 +480,7 @@ export class GhosttyTerminalEngine {
     this.queryTail = "";
     this.cachedRows = [];
     this.activeSelectionPresent = false;
+    if (this.searchNeedle) this.searchDirty = true;
     this.markFullDirty();
   }
 
@@ -618,11 +639,8 @@ export class GhosttyTerminalEngine {
         }
       : this.themeColors.cursor;
 
-    // Copy 256-color palette locally (offset 14, 768 bytes)
-    const palette = new Uint8Array(768);
-    palette.set(colU8.subarray(this.scratchPtr + 14, this.scratchPtr + 14 + 768));
-
     if (dirty !== GhosttyRenderStateDirty.FALSE || this.cachedRows.length !== rows) {
+      this.palette.set(colU8.subarray(this.scratchPtr + 14, this.scratchPtr + 14 + 768));
       const rebuildAll = dirty === GhosttyRenderStateDirty.FULL || this.cachedRows.length !== rows;
       if (this.cachedRows.length !== rows) {
         this.cachedRows = new Array<GhosttyRowRenderData>(rows);
@@ -649,7 +667,7 @@ export class GhosttyTerminalEngine {
             if (this.ex.ghostty_render_state_row_get(this.rowIter, GhosttyRenderStateRowData.CELLS, this.cellsSlot) === GHOSTTY_SUCCESS) {
               let col = 0;
               while (this.ex.ghostty_render_state_row_cells_next(this.cellsHandle) && col < cols) {
-                const cell = this.readCurrentCell(col, fgDefault, bgDefault, palette);
+                const cell = this.readCurrentCell(col, fgDefault, bgDefault, this.palette);
                 cells.push(cell);
                 if (cell.wide !== GhosttyCellWide.SPACER_TAIL && cell.wide !== GhosttyCellWide.SPACER_HEAD) {
                   plainText += cell.text || " ";
@@ -870,7 +888,13 @@ export class GhosttyTerminalEngine {
     }
 
     const strPtr = this.scratchPtr + 16; // GhosttyString { ptr: u32, len: u32 }
-    if (isPrintable && !event.ctrlKey && !event.metaKey) {
+    const physicalAsciiCp =
+      event.code.startsWith("Key") && event.code.length === 4
+        ? event.code.charCodeAt(3) + 32
+        : event.code.startsWith("Digit") && event.code.length === 6
+          ? event.code.charCodeAt(5)
+          : (CODE_TO_ASCII[event.code] ?? 0);
+    if (isPrintable && !event.ctrlKey && !event.metaKey && !(this.macosOptionAsAlt && event.altKey && physicalAsciiCp !== 0)) {
       const utf8 = textEncoder.encode(event.key);
       if (utf8.length <= UTF8_BUF_SIZE) {
         this.u8().set(utf8, this.utf8Ptr);
@@ -890,27 +914,31 @@ export class GhosttyTerminalEngine {
       if (event.getModifierState?.("CapsLock")) consumedMods |= GhosttyMods.CAPS_LOCK;
       this.ex.ghostty_key_event_set_consumed_mods(this.keyEvent, consumedMods);
     } else {
-      this.dv().setUint32(strPtr, 0, true);
-      this.dv().setUint32(strPtr + 4, 0, true);
-      this.ex.ghostty_key_event_set_utf8(this.keyEvent, strPtr);
-      this.ex.ghostty_key_event_set_consumed_mods(this.keyEvent, 0);
-      if (event.code.startsWith("Key") && event.code.length === 4) {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, event.code.charCodeAt(3) + 32);
-      } else if (event.code.startsWith("Digit") && event.code.length === 6) {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, event.code.charCodeAt(5));
-      } else if (event.code === "BracketLeft") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 91);
-      } else if (event.code === "BracketRight") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 93);
-      } else if (event.code === "Backslash") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 92);
-      } else if (event.code === "Slash") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 47);
-      } else if (event.code === "Minus") {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 45);
+      let consumedMods = 0;
+      if (
+        event.ctrlKey &&
+        event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        (event.key === "_" || event.key === "^")
+      ) {
+        const utf8 = textEncoder.encode(event.key);
+        if (utf8.length <= UTF8_BUF_SIZE) {
+          this.u8().set(utf8, this.utf8Ptr);
+          this.dv().setUint32(strPtr, this.utf8Ptr, true);
+          this.dv().setUint32(strPtr + 4, utf8.length, true);
+          consumedMods = GhosttyMods.SHIFT;
+        } else {
+          this.dv().setUint32(strPtr, 0, true);
+          this.dv().setUint32(strPtr + 4, 0, true);
+        }
       } else {
-        this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, 0);
+        this.dv().setUint32(strPtr, 0, true);
+        this.dv().setUint32(strPtr + 4, 0, true);
       }
+      this.ex.ghostty_key_event_set_utf8(this.keyEvent, strPtr);
+      this.ex.ghostty_key_event_set_consumed_mods(this.keyEvent, consumedMods);
+      this.ex.ghostty_key_event_set_unshifted_codepoint(this.keyEvent, physicalAsciiCp);
     }
 
     const outLenPtr = this.scratchPtr;
@@ -1226,6 +1254,21 @@ export class GhosttyTerminalEngine {
     return this.cachedRows[y]?.plainText ?? "";
   }
 
+  getViewportRowSlice(y: number, startCol: number, endCol: number): { isWrapped: boolean; text: string } | null {
+    const row = this.cachedRows[y];
+    if (!row) return null;
+    let text = "";
+    const from = Math.max(0, startCol);
+    const to = Math.min(row.cells.length, endCol);
+    for (let c = from; c < to; c += 1) {
+      const cell = row.cells[c];
+      if (cell.wide !== GhosttyCellWide.SPACER_TAIL && cell.wide !== GhosttyCellWide.SPACER_HEAD) {
+        text += cell.text || " ";
+      }
+    }
+    return { isWrapped: row.wrapped, text };
+  }
+
   /** Map the hovered row's columns to UTF-16 offsets in its wrapped text. */
   getLinkLineAtViewport(x: number, y: number): { text: string; offsets: number[] } | null {
     const row = this.cachedRows[y];
@@ -1303,6 +1346,7 @@ export class GhosttyTerminalEngine {
     } else {
       this.ex.ghostty_search_run(this.searchHandle);
     }
+    this.searchDirty = false;
 
     if (direction === "next") {
       this.ex.ghostty_search_select_next(this.searchHandle);
@@ -1316,6 +1360,7 @@ export class GhosttyTerminalEngine {
   clearSearch(): void {
     if (this.disposed) return;
     this.searchNeedle = "";
+    this.searchDirty = false;
     this.dv().setUint32(this.scratchPtr, 0, true);
     this.dv().setUint32(this.scratchPtr + 4, 0, true);
     this.ex.ghostty_search_set(this.searchHandle, GhosttySearchOption.NEEDLE, this.scratchPtr);
@@ -1323,6 +1368,10 @@ export class GhosttyTerminalEngine {
 
   readSearchResults(): { current: number; total: number; matches: GhosttySearchViewportMatch[] } {
     if (this.disposed || !this.searchNeedle) return { current: 0, total: 0, matches: [] };
+    if (this.searchDirty) {
+      this.searchDirty = false;
+      this.ex.ghostty_search_run(this.searchHandle);
+    }
 
     this.ex.ghostty_search_get(this.searchHandle, GhosttySearchData.TOTAL_MATCHES, this.scratchPtr);
     const total = this.dv().getUint32(this.scratchPtr, true);

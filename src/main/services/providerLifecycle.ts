@@ -32,12 +32,19 @@ export function initialSessionStatus(provider: ProviderId): SessionStatus {
   return provider === "terminal" ? "idle" : "unavailable";
 }
 
+const OSC7501_APPS: Readonly<Partial<Record<ProviderId, string>>> = {
+  claude: "claude-code",
+  codex: "codex",
+  antigravity: "antigravity"
+};
+
 export function createProviderLifecycleParser(provider: ProviderId, cwd = ""): ProviderLifecycleParser | null {
-  if (provider !== "claude" && provider !== "qwen" && provider !== "codex") return null;
+  const app = OSC7501_APPS[provider] ?? null;
+  if (!app && provider !== "qwen") return null;
   const project = basename(cwd);
   return new OscTitleLifecycleParser(provider === "qwen" && project ? `Qwen - ${project}` : null,
     provider === "claude" ? CLAUDE_TITLES : provider === "qwen" ? QWEN_TITLES : null,
-    provider === "claude" ? "claude-code" : provider === "codex" ? "codex" : null);
+    app);
 }
 
 class OscTitleLifecycleParser implements ProviderLifecycleParser {

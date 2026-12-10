@@ -14,23 +14,35 @@ const appStylesPath = new URL("../src/renderer/src/styles/app.css", import.meta.
 const terminalManagerPath = new URL("../src/main/services/TerminalManager.ts", import.meta.url);
 const contractsPath = new URL("../src/shared/contracts.ts", import.meta.url);
 
+function extractTerminalKeyHandlerBody(source) {
+  return source.match(/const handleTerminalKeyEvent = \([\s\S]*?\): boolean => \{([\s\S]*?)^    \};/m)?.[1];
+}
+
 function terminalKeyHandler(body, scope) {
+  const baseTerminal = { hasSelection: () => false, isNormalBuffer: () => true, isMounted: () => true };
+  const terminal = scope.terminal
+    ? {
+      ...baseTerminal,
+      ...scope.terminal,
+      isMounted: scope.terminal.isMounted ?? (() => (scope.terminalRef ? scope.terminalRef.current === scope.terminal : true))
+    }
+    : baseTerminal;
   const values = {
     ...terminalShortcuts, matchesShortcut,
     nativeEditorRef: { current: null },
     shortcutsRef: { current: keyboardPresetShortcuts("macos") },
     sessionExited: { current: false },
     terminalHost: { current: null },
-    terminal: { hasSelection: () => false },
-    ...scope
+    ...scope,
+    terminal
   };
-  values.terminalRuntime=scope.terminalRuntime ?? scope.window?.canvasTTY.terminal;
+  values.terminalRuntime = scope.terminalRuntime ?? scope.window?.canvasTTY.terminal;
   return new Function(...Object.keys(values), `return (event) => {${body}}`)(...Object.values(values));
 }
 
 test("actual Codex handler preserves Enter modifiers before xterm can collapse them", async () => {
   const source = await readFile(terminalCardPath, "utf8");
-  const body = source.match(/terminal\.attachCustomKeyEventHandler\(\(event\) => \{([\s\S]*?)^    \}\);/m)?.[1];
+  const body = extractTerminalKeyHandlerBody(source);
   assert.ok(body);
   const writes = [];
   const window = { canvasTTY: {
@@ -62,7 +74,7 @@ test("actual Codex handler preserves Enter modifiers before xterm can collapse t
 
 test("Command+A forwards Codex bytes without claiming stock draft selection and leaves other providers alone", async () => {
   const source = await readFile(terminalCardPath, "utf8");
-  const body = source.match(/terminal\.attachCustomKeyEventHandler\(\(event\) => \{([\s\S]*?)^    \}\);/m)?.[1];
+  const body = extractTerminalKeyHandlerBody(source);
   assert.ok(body, "the terminal's actual keyboard handler must be located");
   const calls = [];
   const terminal = { clearSelection: () => calls.push("clear"), hasSelection: () => false };
@@ -94,7 +106,7 @@ test("Command+A forwards Codex bytes without claiming stock draft selection and 
 
 test("the actual editor routing uses launch transports, preserves bundled keys and yields freed chords to search", async () => {
   const source = await readFile(terminalCardPath, "utf8");
-  const body = source.match(/terminal\.attachCustomKeyEventHandler\(\(event\) => \{([\s\S]*?)^    \}\);/m)?.[1];
+  const body = extractTerminalKeyHandlerBody(source);
   assert.ok(body);
   const stock = {
     submit: "F5", submitAlternate: "Ctrl+Enter", submitSuper: "Meta+Enter", newline: "F6", selectAll: "",
@@ -152,7 +164,7 @@ test("the actual editor routing uses launch transports, preserves bundled keys a
 
 test("clipboard replies cannot paste into a restarted or exited session while normal text and image paste stay intact", async () => {
   const source = await readFile(terminalCardPath, "utf8");
-  const body = source.match(/terminal\.attachCustomKeyEventHandler\(\(event\) => \{([\s\S]*?)^    \}\);/m)?.[1];
+  const body = extractTerminalKeyHandlerBody(source);
   assert.ok(body, "exercise the terminal's actual keyboard handler");
   const event = {
     type: "keydown", key: "м", code: "KeyV", metaKey: true,

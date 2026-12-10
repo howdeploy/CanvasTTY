@@ -121,6 +121,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "devices", subtab: "canvasLink", label: "devices" },
   { section: "devices", subtab: "canvasLink", label: "canvasLink" },
   { section: "devices", subtab: "canvasLink", rawLabel: { ru: "Доступ с Android", en: "Android access" } },
+  { section: "devices", subtab: "canvasLink", rawLabel: { ru: "Установить на Android", en: "Install on Android" } },
+  { section: "devices", subtab: "canvasLink", rawLabel: { ru: "Управление с планшета", en: "Tablet controls" } },
   { section: "devices", subtab: "canvasLink", label: "webCompanionUsbCardTitle", description: "webCompanionUsbCardDescription" },
   { section: "devices", subtab: "evenG2", label: "devicesTabEvenG2", description: "evenG2ReadResponsesSpeakToAn" },
   { section: "devices", subtab: "evenG2", label: "evenG2LocalNetwork", description: "evenG2CanvasTTYChoosesALocalNetwork" },

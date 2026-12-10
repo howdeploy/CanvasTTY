@@ -479,6 +479,18 @@ test("Kimi, Hermes, and Grok restore only their temporary hook configuration", a
   await assert.rejects(readFile(grokPath, "utf8"), /ENOENT/u);
 });
 
+test("Antigravity runtime overlay installs PreInvocation and Stop without SessionStart", async (t) => {
+  const root = await fixture(t);
+  const launch = adaptersFor(root).prepare("antigravity", "session-antigravity");
+  const hooksPath = join(root, "antigravity", "plugins", "canvastty-runtime", "hooks.json");
+  const hooks = JSON.parse(await readFile(hooksPath, "utf8"))["canvastty-runtime"];
+  assert.equal("SessionStart" in hooks, false);
+  assert.match(hooks.PreInvocation[0].command, /working.*PreInvocation/u);
+  assert.match(hooks.Stop[0].command, /idle.*Stop/u);
+  launch.releaseConfiguration();
+  await assert.rejects(readFile(hooksPath, "utf8"), /ENOENT/u);
+});
+
 function adaptersFor(root, qwenSystemSettingsPath, pluginHooks) {
   return new ProviderRuntimeLaunchAdapters(runtimeOptionsFor(root, qwenSystemSettingsPath, pluginHooks));
 }
@@ -491,6 +503,7 @@ function runtimeOptionsFor(root, qwenSystemSettingsPath, pluginHooks) {
     kimiHomeDirectory: join(root, "kimi"),
     hermesHomeDirectory: join(root, "hermes"),
     grokHomeDirectory: join(root, "grok"),
+    antigravityConfigDirectory: join(root, "antigravity"),
     ...(qwenSystemSettingsPath ? { qwenSystemSettingsPath } : {}),
     ...(pluginHooks ? { pluginHooks } : {}),
     platform: "linux",

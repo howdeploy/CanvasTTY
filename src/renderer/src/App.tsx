@@ -2759,6 +2759,11 @@ export function App(): React.JSX.Element {
               showToast(error instanceof Error ? error.message : t(settings.locale, "browserActionFailed"));
             });
           }}
+          onCopyLink={(url) => {
+            setPendingTerminalUrl(null);
+            window.canvasTTY.clipboard.writeText(url);
+            showToast(t(settings.locale, "terminalLinkCopied"));
+          }}
         />
         <SettingsPanel
           openTarget={settingsTarget}

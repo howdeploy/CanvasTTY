@@ -127,10 +127,11 @@ export class DuoDocumentService implements DuoDocumentPort {
     private browserResource:(channel:string,args:unknown[],authorized:()=>boolean)=>Promise<unknown>,private transfers?:DuoFileTransferService){}
   private isSharedFolderCard(card: FileCard): boolean {
     const root = card.root;
-    return root?.rootType === 'folder'
-      && typeof root.folderPath === 'string'
-      && this.isPathAllowed(root.folderPath) !== null
-      && (card.folderPath == null || this.isPathAllowed(card.folderPath) !== null);
+    if (root?.rootType !== 'folder') return false;
+    const path = root.folderPath ?? card.folderPath;
+    return typeof path === 'string'
+      && this.isPathAllowed(path) !== null
+      && (card.folderPath == null || card.folderPath === path || this.isPathAllowed(card.folderPath) !== null);
   }
   async snapshot():Promise<DuoDocument>{
     const [materials,plugins,browser]=await Promise.all([

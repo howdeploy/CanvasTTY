@@ -3,7 +3,7 @@ import type { FileCard, FileRootDescriptor, FileRootReference } from "../../../.
 /**
  * Pure restore helpers for persisted Files cards. These map the settings shape to
  * the root reference main needs to re-register and decide whether a restored
- * root is usable, without touching IPC or the filesystem.
+ * root is usable. Scoped initialization registers through its supplied Files API.
  */
 
 /**
@@ -31,4 +31,21 @@ export function isFileRootUsable(
   descriptor: FileRootDescriptor | null
 ): descriptor is FileRootDescriptor {
   return descriptor !== null && descriptor.available !== false;
+}
+
+/** Register the host's shared folder before saving the first guest card edit. */
+export async function registerSharedFolderForFileCard(
+  folderPath: string,
+  files: {
+    registerRoot(reference: FileRootReference): Promise<FileRootDescriptor | null>;
+    closeRoot(rootId: string): Promise<unknown>;
+  },
+  stillShared: () => boolean
+): Promise<(FileRootDescriptor & { folderPath: string }) | null> {
+  const descriptor = await files.registerRoot({ rootType: "folder", folderPath });
+  if (stillShared() && isFileRootUsable(descriptor) && descriptor.rootType === "folder" && descriptor.folderPath) {
+    return { ...descriptor, folderPath: descriptor.folderPath };
+  }
+  if (descriptor) await files.closeRoot(descriptor.rootId).catch(() => undefined);
+  return null;
 }

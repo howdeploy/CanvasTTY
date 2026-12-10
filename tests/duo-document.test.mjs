@@ -446,18 +446,20 @@ test('Duo folder sharing scopes both card paths and edits only visible cards', a
   t.after(() => rm(shared, {recursive:true, force:true}));
   p.doc.setSharedFolders([shared]);
   const visible = {id:'visible', root:{rootType:'folder', folderPath:shared}, folderPath:null};
+  const cardPathOnly = {id:'card-folder', root:{rootType:'folder'}, folderPath:shared};
   const hidden = {id:'hidden', root:{rootType:'folder', folderPath:tmpdir()}, folderPath:shared};
   const hiddenDisplay = {...visible, id:'hidden-display', folderPath:tmpdir()};
-  p.set({fileCards:[visible, hidden, hiddenDisplay]});
+  p.set({fileCards:[visible, cardPathOnly, hidden, hiddenDisplay]});
   const snapshot = (await p.doc.snapshot()).settings;
-  assert.deepEqual(snapshot.fileCards, [visible]);
+  assert.deepEqual(snapshot.fileCards, [visible, cardPathOnly]);
   const edit = ops => p.doc.edit(ops, () => true);
   await assert.rejects(edit([{key:'fileCards', id:hidden.id, before:hidden, after:null}]), /outside/);
   const mixed = {...hidden, id:'mixed'};
-  await assert.rejects(edit(duoSettingsOps(snapshot, {fileCards:[visible, mixed]})), /outside/);
-  const renamed = {...visible, label:'Project'};
-  await edit(duoSettingsOps(snapshot, {fileCards:[renamed]}));
-  assert.deepEqual(p.get().fileCards, [renamed, hidden, hiddenDisplay]);
+  await assert.rejects(edit(duoSettingsOps(snapshot, {fileCards:[visible, cardPathOnly, mixed]})), /outside/);
+  const renamed = {...cardPathOnly, label:'Project'};
+  const initialized = {...cardPathOnly, id:'guest-registered', label:'Guest folder'};
+  await edit(duoSettingsOps(snapshot, {fileCards:[visible, renamed, initialized]}));
+  assert.deepEqual(p.get().fileCards, [visible, renamed, hidden, hiddenDisplay, initialized]);
 });
 
 test('Duo lists only registered and currently readable Files roots', async () => {

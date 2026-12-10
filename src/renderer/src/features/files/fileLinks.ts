@@ -27,5 +27,5 @@ export function isOpenableLink(href: string | null | undefined): boolean {
  */
 export function isEmbeddedImageSource(src: string | null | undefined): boolean {
   if (typeof src !== "string" || src.length === 0) return false;
-  return /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon)(?:;[^,]*)?,/i.test(src);
+  return /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;[^,]*)?,/i.test(src);
 }

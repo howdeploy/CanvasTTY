@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import type { ProviderId, SessionIsolation } from "../../../shared/contracts.ts";
 import { autoKind, PROFILE_RANK, type LaunchProfile } from "../../../shared/autoMode.ts";
 import { LaunchRefusal } from "../launchRefusal.ts";
@@ -321,8 +321,8 @@ function hasWritableSymlink(path: string, cwd: string, writable: readonly string
   for (let current = absolute.replace(/\/+$/u, ""); current !== dirname(current); current = dirname(current)) {
     if (!lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
     for (const parent of spellings(dirname(current))) {
-      const entry = join(parent, basename(current));
-      if (writable.some(root => entry === root || entry.startsWith(root.replace(/\/+$/u, "") + "/"))) return true;
+      // A write grant rooted at the symlink only covers its directory contents, not the name in this parent.
+      if (writable.some(root => parent === root || parent.startsWith(root.replace(/\/+$/u, "") + "/"))) return true;
     }
   }
   return false;

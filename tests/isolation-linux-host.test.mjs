@@ -185,6 +185,20 @@ test("bubblewrap: a configured hooks symlink in a writable directory is refused"
   assert.throws(() => wrapIn(linux(w), w, "codex"), /Git hooks path not to use a symlink/u);
 });
 
+test("bubblewrap: a configured hooks directory beneath a writable cache alias keeps its protection", posixHost, async (t) => {
+  const w = await freshHome(t);
+  const target = join(w.home, "cache");
+  const hooks = join(target, "git-hooks");
+  await mkdir(hooks, { recursive: true });
+  await symlink(target, join(w.home, ".npm"));
+  configGit(w, "core.hooksPath", join(w.home, ".npm", "git-hooks"));
+  const wrapped = wrapIn(linux(w), w, "codex");
+  t.after(wrapped.cleanup);
+  assert.equal(mountFor(wrapped.args, target)?.mode, "bind");
+  assert.equal(mountFor(wrapped.args, hooks)?.mode, "ro");
+  assert.equal(mountFor(wrapped.args, w.home)?.mode, "ro");
+});
+
 test("bubblewrap refuses a launch whose missing protected file it could not protect (fail closed)", posixHost, async (t) => {
   const w = await freshHome(t);
   await mkdir(join(w.home, ".codex"));

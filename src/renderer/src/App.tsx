@@ -72,7 +72,7 @@ import {
   EMPTY_FILE_CARD_RUNTIME,
   type FileCardRuntimeState
 } from "./features/files/fileCardRuntime";
-import { fileCardToRootReference, isFileRootUsable } from "./features/files/fileCardRestore";
+import { fileCardToRootReference, isFileRootUsable, registerSharedFolderForFileCard } from "./features/files/fileCardRestore";
 import { matchQuickOpen } from "./features/files/fileTree";
 import { GitRiskNotice } from "./features/terminal/GitRiskNotice";
 import { UsageHistoryPanel } from "./features/usage/UsageHistoryPanel";
@@ -1716,37 +1716,67 @@ export function App(): React.JSX.Element {
   const openFilesCard = useCallback((position?: Point): void => {
     const id = crypto.randomUUID();
     const size = { width: 780, height: 520 };
-    const index = settingsRef.current.fileCards.length;
     const homeSize = homeGridPixelSize(settings.homeGridSize);
-    const card: FileCard = {
-      id,
-      root: { rootType: "folder" },
-      label: null,
-      folderPath: null,
-      activeFile: null,
-      expandedFolders: [],
-      position: position
-        ? centeredWindowPosition(position, size)
-        : { x: homeSize.width + 160 + (index % 2) * 820, y: Math.floor(index / 2) * 560 + 20 },
-      size
+    const addCard = (folder?: FileRootDescriptor & { folderPath: string }): void => {
+      const current = settingsRef.current.fileCards;
+      const index = current.length;
+      const card: FileCard = {
+        id,
+        root: { rootType: "folder" },
+        label: folder?.label ?? null,
+        folderPath: folder?.folderPath ?? null,
+        activeFile: null,
+        expandedFolders: [],
+        position: position
+          ? centeredWindowPosition(position, size)
+          : { x: homeSize.width + 160 + (index % 2) * 820, y: Math.floor(index / 2) * 560 + 20 },
+        size
+      };
+      writeFileCards([...current, card]);
+      if (folder) {
+        const request = Symbol();
+        fileRootRequests.current[id] = request;
+        void loadFileRoot(id, folder, request);
+      } else {
+        setFileCardRuntime((previous) => ({ ...previous, [id]: EMPTY_FILE_CARD_RUNTIME }));
+      }
+      setActiveSessionId(null);
+      setBrowserSelected(false);
+      isHomeCamera.current = false;
+      setCamera(focusCamera(card.position, card.size, FILE_CARD_FOCUS_ZOOM));
     };
-    writeFileCards([...settingsRef.current.fileCards, card]);
-    setFileCardRuntime((current) => ({ ...current, [id]: EMPTY_FILE_CARD_RUNTIME }));
+
     const duoState = duoWorkspace.get().reply?.state;
     if (duoState && duoState.role !== "idle" && (duoState.role === "guest" || duoState.demo) && duoState.sharedFolders !== undefined) {
       const firstShared = duoState.sharedFolders[0];
-      if (firstShared) navigateFileFolder(id, firstShared.path);
-    } else {
-      void window.canvasTTY.files.locations().then(locations => {
-        const home = locations.find(place => place.kind === "home") ?? locations[0];
-        if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path, true);
-      }).catch(error => updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) })));
+      if (!firstShared) {
+        showToast(settingsRef.current.locale === "ru" ? "Хост не открыл ни одной папки" : "No host folders shared");
+        return;
+      }
+      const stillShared = (): boolean => {
+        const current = duoWorkspace.get().reply?.state;
+        return current?.workspaceId === duoState.workspaceId && current?.role === duoState.role
+          && current.demo === duoState.demo && current.manage === duoState.manage
+          && current.sharedFolders?.some(folder => folder.path === firstShared.path) === true;
+      };
+      void registerSharedFolderForFileCard(firstShared.path, window.canvasTTY.files, stillShared).then(folder => {
+        if (!stillShared()) {
+          if (folder) void window.canvasTTY.files.closeRoot(folder.rootId).catch(() => undefined);
+          return;
+        }
+        if (folder) addCard(folder);
+        else showToast(settingsRef.current.locale === "ru" ? "Не удалось открыть общую папку." : "Cannot open the shared folder.");
+      }).catch(error => {
+        if (stillShared()) showToast(fileErrorMessage(error));
+      });
+      return;
     }
-    setActiveSessionId(null);
-    setBrowserSelected(false);
-    isHomeCamera.current = false;
-    setCamera(focusCamera(card.position, card.size, FILE_CARD_FOCUS_ZOOM));
-  }, [settings.homeGridSize, writeFileCards, navigateFileFolder, updateFileCardRuntime]);
+    addCard();
+    void window.canvasTTY.files.locations().then(locations => {
+      const home = locations.find(place => place.kind === "home") ?? locations[0];
+      if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path, true);
+    }).catch(error => updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) })));
+  }, [settings.homeGridSize, writeFileCards, loadFileRoot, navigateFileFolder, updateFileCardRuntime, showToast]);
 
   const disposePluginCanvas = useCallback((id: string): void => {
     void saveSettings({ pluginCanvas: settingsRef.current.pluginCanvas.filter((instance) => instance.id !== id) });

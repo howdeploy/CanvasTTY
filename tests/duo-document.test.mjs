@@ -459,3 +459,19 @@ test('Duo folder sharing scopes both card paths and edits only visible cards', a
   await edit(duoSettingsOps(snapshot, {fileCards:[renamed]}));
   assert.deepEqual(p.get().fileCards, [renamed, hidden, hiddenDisplay]);
 });
+
+test('Duo lists only registered and currently readable Files roots', async () => {
+  const local = {rootId:'host-only', folderPath:'/local'};
+  const shared = {rootId:'duo-folder', folderPath:'/shared'};
+  const settings = initial();
+  const doc = new DuoDocumentService({get:() => settings}, async channel => {
+    if (channel === IPC.filesRegisterRoot) return shared;
+    if (channel === IPC.filesListRoots) return [local, shared];
+  }, async () => new Response(), () => {}, async () => null);
+  const request = (channel, args = []) => doc.resource(channel, args, () => true, true);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, []);
+  await request(IPC.filesRegisterRoot, [{rootType:'folder', folderPath:shared.folderPath}]);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, [shared]);
+  doc.setSharedFolders([]);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, []);
+});

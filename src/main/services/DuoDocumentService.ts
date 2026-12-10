@@ -258,6 +258,11 @@ export class DuoDocumentService implements DuoDocumentPort {
       }
       if (register && this.fileRoots.size >= 256) throw Error('Too many shared Files folders.');
       result=await this.invoke(channel,args);
+      if (channel === IPC.filesListRoots) {
+        const visibleRoots = (result as FileRootDescriptor[]).filter(root => this.rootReadable(root.rootId, authorized));
+        stillShared = () => visibleRoots.every(root => this.rootReadable(root.rootId, authorized));
+        result = visibleRoots;
+      }
       if (register && result) {
         const { rootId, folderPath } = result as FileRootDescriptor;
         const pathPermitted = this.sharedFolders === null

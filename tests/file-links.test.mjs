@@ -24,6 +24,8 @@ test("isOpenableLink rejects non-http(s) and non-absolute links", () => {
 
 test("isEmbeddedImageSource accepts only data:image sources", () => {
   assert.equal(isEmbeddedImageSource("data:image/png;base64,AAAA"), true);
+  assert.equal(isEmbeddedImageSource("data:image/jpeg;base64,AAAA"), true);
+  assert.equal(isEmbeddedImageSource("data:image/jpg;base64,AAAA"), true);
   assert.equal(isEmbeddedImageSource("https://example.com/x.png"), false);
   assert.equal(isEmbeddedImageSource("relative/x.png"), false);
   assert.equal(isEmbeddedImageSource("data:image/svg+xml;base64,AAAA"), false);

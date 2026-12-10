@@ -431,6 +431,7 @@ export function App(): React.JSX.Element {
   const inFlightSettingsSavesRef = useRef(0);
   const skippedSavedSettingsRef = useRef<{ sequence: number; settings: AppSettings } | null>(null);
   const latestSettingsSaveFailedRef = useRef(false);
+  const dispatchingSettingsUpdateRef = useRef(false);
   const [limits, setLimits] = useState<LimitsSnapshot | null>(null);
   const [limitsLoadState, setLimitsLoadState] = useState<LimitsLoadState>("loading");
   const [limitsRevision, setLimitsRevision] = useState(0);
@@ -713,16 +714,18 @@ export function App(): React.JSX.Element {
 
     const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
       if (!active) return;
+      if (dispatchingSettingsUpdateRef.current) {
+        setSettings(next);
+        return;
+      }
       if (
         inFlightSettingsSavesRef.current > 0
         && settingsSaveSequenceRef.current > minFallbackSettingsSequenceRef.current
       ) {
-        if (
-          skippedSavedSettingsRef.current === null
-          || skippedSavedSettingsRef.current.sequence === minFallbackSettingsSequenceRef.current
-        ) {
-          skippedSavedSettingsRef.current = { sequence: minFallbackSettingsSequenceRef.current, settings: next };
-        }
+        skippedSavedSettingsRef.current = {
+          sequence: skippedSavedSettingsRef.current?.sequence ?? minFallbackSettingsSequenceRef.current,
+          settings: next
+        };
         return;
       }
       minFallbackSettingsSequenceRef.current = settingsSaveSequenceRef.current;
@@ -882,28 +885,26 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener("resize", recenterHome);
   }, [settings.homeGridSize]);
 
-  const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
+  const runSequencedSettingsOp = useCallback(async <T,>(
+    run: (apply: (updated: AppSettings) => void) => Promise<T>
+  ): Promise<T> => {
     const sequence = ++settingsSaveSequenceRef.current;
     inFlightSettingsSavesRef.current += 1;
     latestSettingsSaveFailedRef.current = false;
     try {
-      await persistSettingsUpdate(
-        (nextPatch) => window.canvasTTY.settings.update(nextPatch),
-        (updated) => {
-          if (sequence === settingsSaveSequenceRef.current) {
-            minFallbackSettingsSequenceRef.current = sequence;
-            skippedSavedSettingsRef.current = null;
-            latestSettingsSaveFailedRef.current = false;
-            setSettings(updated);
-          } else if (
-            sequence > minFallbackSettingsSequenceRef.current
-            && (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence)
-          ) {
-            skippedSavedSettingsRef.current = { sequence, settings: updated };
-          }
-        },
-        patch
-      );
+      return await run((updated) => {
+        if (sequence === settingsSaveSequenceRef.current) {
+          minFallbackSettingsSequenceRef.current = sequence;
+          skippedSavedSettingsRef.current = null;
+          latestSettingsSaveFailedRef.current = false;
+          setSettings(updated);
+        } else if (
+          sequence > minFallbackSettingsSequenceRef.current
+          && (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence)
+        ) {
+          skippedSavedSettingsRef.current = { sequence, settings: updated };
+        }
+      });
     } catch (error) {
       if (sequence === settingsSaveSequenceRef.current) {
         latestSettingsSaveFailedRef.current = true;
@@ -923,6 +924,22 @@ export function App(): React.JSX.Element {
       }
     }
   }, []);
+
+  const persistSettings = useCallback((patch: Partial<AppSettings>): Promise<void> =>
+    runSequencedSettingsOp((apply) =>
+      persistSettingsUpdate(
+        (nextPatch) => {
+          dispatchingSettingsUpdateRef.current = true;
+          try {
+            return window.canvasTTY.settings.update(nextPatch);
+          } finally {
+            dispatchingSettingsUpdateRef.current = false;
+          }
+        },
+        apply,
+        patch
+      )
+    ), [runSequencedSettingsOp]);
 
   const saveSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     try {
@@ -933,46 +950,16 @@ export function App(): React.JSX.Element {
   }, [persistSettings, settings.locale, showToast]);
 
   const recheckAgentClis = useCallback(async (): Promise<void> => {
-    const sequence = ++settingsSaveSequenceRef.current;
-    inFlightSettingsSavesRef.current += 1;
-    latestSettingsSaveFailedRef.current = false;
-    let result: Awaited<ReturnType<typeof window.canvasTTY.agents.recheck>>;
-    try {
-      result = await window.canvasTTY.agents.recheck();
-      if (sequence === settingsSaveSequenceRef.current) {
-        minFallbackSettingsSequenceRef.current = sequence;
-        skippedSavedSettingsRef.current = null;
-        latestSettingsSaveFailedRef.current = false;
-        setSettings(result.settings);
-      } else if (
-        sequence > minFallbackSettingsSequenceRef.current
-        && (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence)
-      ) {
-        skippedSavedSettingsRef.current = { sequence, settings: result.settings };
-      }
-    } catch (error) {
-      if (sequence === settingsSaveSequenceRef.current) {
-        latestSettingsSaveFailedRef.current = true;
-      }
-      throw error;
-    } finally {
-      inFlightSettingsSavesRef.current -= 1;
-      if (inFlightSettingsSavesRef.current === 0) {
-        const fallback = latestSettingsSaveFailedRef.current
-          ? skippedSavedSettingsRef.current?.settings ?? null
-          : null;
-        skippedSavedSettingsRef.current = null;
-        latestSettingsSaveFailedRef.current = false;
-        if (fallback !== null) {
-          setSettings(fallback);
-        }
-      }
-    }
+    const result = await runSequencedSettingsOp(async (apply) => {
+      const next = await window.canvasTTY.agents.recheck();
+      apply(next.settings);
+      return next;
+    });
     setAgentAvailability(result.availability);
     setLimits(null);
     setLimitsLoadState("loading");
     setLimitsRevision((current) => current + 1);
-  }, []);
+  }, [runSequencedSettingsOp]);
 
   const createSession = useCallback(async (
     provider: ProviderId,

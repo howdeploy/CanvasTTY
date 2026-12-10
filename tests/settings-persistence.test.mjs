@@ -33,15 +33,21 @@ function deferred() {
 
 async function createAppSettingsHandlers(update, recheck = async () => ({ availability: null, settings: {} })) {
   const source = await readFile(new URL("../src/renderer/src/App.tsx", import.meta.url), "utf8");
-  const persistStart = source.indexOf("  const persistSettings =");
-  const persistEnd = source.indexOf("  const saveSettings =", persistStart);
-  const recheckStart = source.indexOf("  const recheckAgentClis =", persistEnd);
+  const onChangedStart = source.indexOf("    const unsubscribeSettings = window.canvasTTY.settings.onChanged(");
+  const onChangedEnd = source.indexOf("    void loadCriticalSnapshot(", onChangedStart);
+  const sequencedStart = source.indexOf("  const runSequencedSettingsOp =");
+  const sequencedEnd = source.indexOf("  const saveSettings =", sequencedStart);
+  const recheckStart = source.indexOf("  const recheckAgentClis =", sequencedEnd);
   const recheckEnd = source.indexOf("  const createSession =", recheckStart);
+  assert.ok(onChangedStart >= 0 && onChangedEnd > onChangedStart, "expected settings.onChanged listener in App.tsx");
+  assert.ok(sequencedStart >= 0 && sequencedEnd > sequencedStart, "expected runSequencedSettingsOp and persistSettings in App.tsx");
+  assert.ok(recheckStart >= 0 && recheckEnd > recheckStart, "expected recheckAgentClis in App.tsx");
   const code = transformSync(
-    `${source.slice(persistStart, persistEnd)}\n${source.slice(recheckStart, recheckEnd)}`,
+    `const active = true;\n${source.slice(onChangedStart, onChangedEnd)}\n${source.slice(sequencedStart, sequencedEnd)}\n${source.slice(recheckStart, recheckEnd)}`,
     { loader: "ts", target: "esnext" }
   ).code;
   const applied = [];
+  let settingsChangedListener = null;
   const handlers = new Function(
     "useCallback",
     "settingsSaveSequenceRef",
@@ -49,6 +55,7 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
     "inFlightSettingsSavesRef",
     "skippedSavedSettingsRef",
     "latestSettingsSaveFailedRef",
+    "dispatchingSettingsUpdateRef",
     "persistSettingsUpdate",
     "window",
     "setSettings",
@@ -64,15 +71,28 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
     { current: 0 },
     { current: null },
     { current: false },
+    { current: false },
     persistSettingsUpdate,
-    { canvasTTY: { settings: { update }, agents: { recheck } } },
+    {
+      canvasTTY: {
+        settings: {
+          update,
+          onChanged: (listener) => {
+            settingsChangedListener = listener;
+            return () => {};
+          }
+        },
+        agents: { recheck }
+      }
+    },
     (next) => applied.push(next),
     () => {},
     () => {},
     () => {},
     () => {}
   );
-  return { ...handlers, applied };
+  assert.equal(typeof settingsChangedListener, "function", "expected settings.onChanged subscription");
+  return { ...handlers, applied, emitSettingsChanged: (next) => settingsChangedListener(next) };
 }
 
 test("persistSettings applies the newest confirmed snapshot when the latest save fails while older saves are still in flight", async () => {
@@ -168,4 +188,96 @@ test("persistSettings applies the newest confirmed snapshot when the latest save
   s1.resolve(snapProfile);
   await pProfile;
   assert.deepEqual(applied, [snapProfile], "newer settings save still applies after earlier recheck finishes");
+});
+
+test("settings.onChanged defers broadcasts during in-flight saves, preserves Duo rollback and sync projection", async () => {
+  const queue = [];
+  let syncBroadcastOnNextUpdate = null;
+  const { persistSettings, applied, emitSettingsChanged } = await createAppSettingsHandlers(() => {
+    if (syncBroadcastOnNextUpdate !== null) {
+      const next = syncBroadcastOnNextUpdate;
+      syncBroadcastOnNextUpdate = null;
+      emitSettingsChanged(next);
+    }
+    return queue.shift().promise;
+  });
+
+  // 1. An older external broadcast during an in-flight save does not overwrite optimistic state before confirmation.
+  const s1 = deferred();
+  queue.push(s1);
+  const staleBroadcast = { locale: "en" };
+  const confirmedS1 = { locale: "ru" };
+  const pS1 = persistSettings({ locale: "ru" });
+  emitSettingsChanged(staleBroadcast);
+  assert.deepEqual(applied, [], "broadcast while save is in flight must not immediately overwrite UI");
+  s1.resolve(confirmedS1);
+  await pS1;
+  assert.deepEqual(applied, [confirmedS1], "confirmed save applies cleanly and drops deferred broadcast");
+
+  // 2. A newer Duo host update / rollback broadcast after save A confirmed is preserved if save B fails.
+  applied.length = 0;
+  const a = deferred();
+  const b = deferred();
+  queue.push(a, b);
+  const snapA = { locale: "ru", stickyNotes: [{ id: "a" }] };
+  const snapHostRollback = { locale: "ru", stickyNotes: [{ id: "a" }, { id: "host" }] };
+  const pA = persistSettings({ stickyNotes: [{ id: "a" }] });
+  const pB = persistSettings({ stickyNotes: [{ id: "a" }, { id: "b" }] });
+  a.resolve(snapA);
+  await pA;
+  assert.deepEqual(applied, []);
+  emitSettingsChanged(snapHostRollback);
+  assert.deepEqual(applied, [], "broadcast remains deferred while save B is still in flight");
+  b.reject(new Error("duo edit rejected"));
+  await assert.rejects(pB, /duo edit rejected/);
+  assert.deepEqual(applied, [snapHostRollback], "rollback broadcast with host changes wins over earlier snapA on failure");
+
+  // 3. Once the newest save has confirmed, a broadcast applies immediately even if an older save is still in flight.
+  applied.length = 0;
+  const oldSave = deferred();
+  const newSave = deferred();
+  queue.push(oldSave, newSave);
+  const snapOld = { locale: "en" };
+  const snapNew = { locale: "ru" };
+  const snapExternal = { locale: "ru", zoomSensitivity: "fast" };
+  const pOld = persistSettings({ locale: "en" });
+  const pNew = persistSettings({ locale: "ru" });
+  newSave.resolve(snapNew);
+  await pNew;
+  assert.deepEqual(applied, [snapNew]);
+  emitSettingsChanged(snapExternal);
+  assert.deepEqual(applied, [snapNew, snapExternal], "broadcast applies immediately after newest save confirmed");
+  oldSave.resolve(snapOld);
+  await pOld;
+  assert.deepEqual(applied, [snapNew, snapExternal], "stale earlier save does not overwrite newer broadcast");
+
+  // 4. Synchronous optimistic broadcast inside settings.update (Duo guest) applies immediately without polluting fallback.
+  applied.length = 0;
+  const duoSaveNoRollback = deferred();
+  queue.push(duoSaveNoRollback);
+  const optimisticDuo = { locale: "ru", browserCanvas: { position: { x: 1, y: 2 }, size: { width: 800, height: 600 } } };
+  const rollbackDuo = { locale: "ru", browserCanvas: null };
+  syncBroadcastOnNextUpdate = optimisticDuo;
+  const pDuoNoRollback = persistSettings({ browserCanvas: optimisticDuo.browserCanvas });
+  assert.deepEqual(applied, [optimisticDuo], "synchronous Duo optimistic projection applies immediately");
+  duoSaveNoRollback.reject(new Error("private patch failed"));
+  await assert.rejects(pDuoNoRollback, /private patch failed/);
+  assert.deepEqual(applied, [optimisticDuo], "synchronous optimistic broadcast must not be re-applied as a confirmed fallback");
+
+  applied.length = 0;
+  const duoSave = deferred();
+  queue.push(duoSave);
+  syncBroadcastOnNextUpdate = optimisticDuo;
+  const pDuo = persistSettings({ browserCanvas: optimisticDuo.browserCanvas });
+  assert.deepEqual(applied, [optimisticDuo], "synchronous Duo optimistic projection applies immediately");
+  emitSettingsChanged(rollbackDuo);
+  duoSave.reject(new Error("host disconnected"));
+  await assert.rejects(pDuo, /host disconnected/);
+  assert.deepEqual(applied, [optimisticDuo, rollbackDuo], "async rollback broadcast restores confirmed state on failure");
+
+  // 5. When no saves are in flight, external broadcasts apply immediately.
+  applied.length = 0;
+  const idleExternal = { locale: "en" };
+  emitSettingsChanged(idleExternal);
+  assert.deepEqual(applied, [idleExternal]);
 });

@@ -925,8 +925,8 @@ export function App(): React.JSX.Element {
     }
   }, []);
 
-  const persistSettings = useCallback((patch: Partial<AppSettings>): Promise<void> =>
-    runSequencedSettingsOp((apply) =>
+  const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
+    await runSequencedSettingsOp((apply) =>
       persistSettingsUpdate(
         (nextPatch) => {
           dispatchingSettingsUpdateRef.current = true;
@@ -939,7 +939,8 @@ export function App(): React.JSX.Element {
         apply,
         patch
       )
-    ), [runSequencedSettingsOp]);
+    );
+  }, [runSequencedSettingsOp]);
 
   const saveSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     try {

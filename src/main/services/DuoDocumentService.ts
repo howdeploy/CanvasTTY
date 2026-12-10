@@ -125,6 +125,13 @@ export class DuoDocumentService implements DuoDocumentPort {
     private protocol:(request:Request)=>Promise<Response>,
     private changed:(settings:AppSettings)=>void,
     private browserResource:(channel:string,args:unknown[],authorized:()=>boolean)=>Promise<unknown>,private transfers?:DuoFileTransferService){}
+  private isSharedFolderCard(card: FileCard): boolean {
+    const root = card.root;
+    return root?.rootType === 'folder'
+      && typeof root.folderPath === 'string'
+      && this.isPathAllowed(root.folderPath) !== null
+      && (card.folderPath == null || this.isPathAllowed(card.folderPath) !== null);
+  }
   async snapshot():Promise<DuoDocument>{
     const [materials,plugins,browser]=await Promise.all([
       this.invoke(IPC.materialsSnapshot,[]),this.invoke(IPC.pluginsList,[]),this.invoke(IPC.browserGetState,[])
@@ -132,32 +139,23 @@ export class DuoDocumentService implements DuoDocumentPort {
     const settings = this.settings.get();
     const picked = pickDuoSettings(settings);
     if (this.sharedFolders !== null) {
-      picked.fileCards = (picked.fileCards ?? []).filter((card: FileCard) => {
-        if (card.root.rootType !== 'folder') return false;
-        const folderPath = card.folderPath ?? card.root.folderPath;
-        if (!folderPath) return true;
-        return this.isPathAllowed(folderPath) !== null;
-      });
+      picked.fileCards = (picked.fileCards ?? []).filter(card => this.isSharedFolderCard(card));
     }
     return {settings:picked,materials,plugins,browser,storageEvents:[...this.storage.values()].filter(e=>isPluginShared(settings,e.pluginId))};
   }
   edit(ops:DuoDocumentOp[],authorized:()=>boolean):Promise<void>{
     const task=this.edits.catch(()=>undefined).then(async()=>{
       if(!authorized())throw Error('Shared workspace control was revoked.');
-      if (this.sharedFolders !== null) {
-        for (const op of ops) {
-          if (op.key !== 'fileCards' || op.after === null || !op.after || typeof op.after !== 'object') continue;
-          const card = op.after as Partial<FileCard>;
-          if (card.root && card.root.rootType !== 'folder') {
-            throw Error('Only shared host folders can be opened in Duo.');
-          }
-          const targetPath = card.folderPath ?? (card.root?.rootType === 'folder' ? card.root.folderPath : undefined);
-          if (targetPath && !this.isPathAllowed(targetPath)) {
-            throw Error('This folder is outside the host\'s shared folders.');
+      const current = this.settings.get();
+      const patch = applyDuoSettingsOps(current, ops);
+      if (this.sharedFolders !== null && patch.fileCards) {
+        const editedIds = new Set(ops.filter(op => op.key === 'fileCards').map(op => op.id));
+        for (const cards of [current.fileCards, patch.fileCards]) {
+          if (cards.some(card => editedIds.has(card.id) && !this.isSharedFolderCard(card))) {
+            throw Error("This folder is outside the host's shared folders.");
           }
         }
       }
-      const patch=applyDuoSettingsOps(this.settings.get(),ops);
       if(!authorized())throw Error('Shared workspace control was revoked.');
       const next=await this.settings.update(patch);this.changed(next);
     });this.edits=task;return task;

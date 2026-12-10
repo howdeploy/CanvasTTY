@@ -439,3 +439,23 @@ test('only the originating Duo participant can consume or abandon a transfer', a
   const last = await request('chunk', [first.chunk, first.data.length], 'host');
   assert.equal(first.data.length + last.data.length, first.total);
 });
+
+test('Duo folder sharing scopes both card paths and edits only visible cards', async t => {
+  const p = pair(t);
+  const shared = await mkdtemp(join(tmpdir(), 'duo-shared-'));
+  t.after(() => rm(shared, {recursive:true, force:true}));
+  p.doc.setSharedFolders([shared]);
+  const visible = {id:'visible', root:{rootType:'folder', folderPath:shared}, folderPath:null};
+  const hidden = {id:'hidden', root:{rootType:'folder', folderPath:tmpdir()}, folderPath:shared};
+  const hiddenDisplay = {...visible, id:'hidden-display', folderPath:tmpdir()};
+  p.set({fileCards:[visible, hidden, hiddenDisplay]});
+  const snapshot = (await p.doc.snapshot()).settings;
+  assert.deepEqual(snapshot.fileCards, [visible]);
+  const edit = ops => p.doc.edit(ops, () => true);
+  await assert.rejects(edit([{key:'fileCards', id:hidden.id, before:hidden, after:null}]), /outside/);
+  const mixed = {...hidden, id:'mixed'};
+  await assert.rejects(edit(duoSettingsOps(snapshot, {fileCards:[visible, mixed]})), /outside/);
+  const renamed = {...visible, label:'Project'};
+  await edit(duoSettingsOps(snapshot, {fileCards:[renamed]}));
+  assert.deepEqual(p.get().fileCards, [renamed, hidden, hiddenDisplay]);
+});

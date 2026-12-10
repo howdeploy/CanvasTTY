@@ -95,6 +95,7 @@ export function PluginCanvasCard({
   const mascotDragState = useRef<DragState | null>(null);
   const resizeState = useRef<ResizeState | null>(null);
   const isMascot = plugin.sourceUrl.startsWith("mascot:");
+  const [backgroundAlpha, setBackgroundAlpha] = useState(1);
   const mascotAspectRatio = contribution.defaultSize.width / contribution.defaultSize.height;
   const initialBounds = isMascot
     ? fitMascotBounds({ position: instance.position, size: instance.size }, mascotAspectRatio)
@@ -261,7 +262,7 @@ export function PluginCanvasCard({
 
   return (
     <article
-      className={`plugin-canvas-card ${isMascot ? "plugin-canvas-card--mascot" : ""} ${summaryMode ? "plugin-canvas-card--summary" : ""} ${groupSelected ? "plugin-canvas-card--selected" : ""}`}
+      className={`plugin-canvas-card ${isMascot ? "plugin-canvas-card--mascot" : ""} ${summaryMode ? "plugin-canvas-card--summary" : ""} ${groupSelected ? "plugin-canvas-card--selected" : ""} ${backgroundAlpha < 1 ? "plugin-canvas-card--translucent" : ""}`}
       data-interactive="true"
       data-canvas-layer-id={`plugin:${instance.id}`}
       data-canvas-widget-id={pluginCanvasWidgetId(instance.id)}
@@ -273,7 +274,8 @@ export function PluginCanvasCard({
         height: size.height,
         zIndex: stackIndex,
         transform: `translate(${position.x}px, ${position.y}px)`,
-        "--summary-scale": summaryScale
+        "--summary-scale": summaryScale,
+        "--plugin-background-alpha": backgroundAlpha
       } as React.CSSProperties}
     >
       <header
@@ -306,6 +308,7 @@ export function PluginCanvasCard({
         onOpenLauncher={onOpenLauncher}
         onError={onError}
         onMascotDrag={isMascot ? dragMascot : undefined}
+        onCanvasBackgroundAlpha={isMascot ? undefined : setBackgroundAlpha}
         suspended={!surfaceIsLive(lifecycle)}
         nativeSurface={nativeSurface}
       />

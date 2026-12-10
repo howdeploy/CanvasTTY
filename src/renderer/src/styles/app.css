@@ -810,6 +810,15 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 .plugin-canvas-card--summary .plugin-canvas-card__frame { visibility: hidden; }
 .plugin-canvas-card--summary .plugin-canvas-card__summary { display: flex; }
 
+/* Paint header and body once, without fading foreground or stacking two translucent fills. */
+.plugin-canvas-card--translucent {
+  background: linear-gradient(to bottom,
+    color-mix(in srgb, var(--surface-soft) calc(var(--plugin-background-alpha) * 100%), transparent) 0 var(--card-header-height),
+    color-mix(in srgb, var(--surface) calc(var(--plugin-background-alpha) * 100%), transparent) var(--card-header-height) 100%);
+}
+.plugin-canvas-card--translucent > .plugin-canvas-card__header,
+.plugin-canvas-card--translucent > .plugin-canvas-card__summary { background: transparent; }
+
 .browser-card { --card-header-height: calc(54px * var(--ui-scale, 1)); position: absolute; left: 0; top: 0; width: 920px; height: 620px; overflow: hidden; border: 1px solid rgba(255,255,255,.12); border-radius: 17px; color: white; background: #272934; box-shadow: var(--shadow-lg); transition: box-shadow .15s ease; }
 /* Auto-sort: sorted windows glide to their new place, without motion when reduced motion is requested. The Browser
    card jumps: its native page view is placed from the card's measured rect and would stay at the start of a glide. */

@@ -15,6 +15,7 @@ import {
   type PluginCanvasWheelInput
 } from "./pluginInputBridge";
 import { createFrameReplyGate } from "./frameReplies";
+import { setPluginCanvasAppearance } from "./canvasAppearance";
 import { pluginVisibilityMessage } from "../../../../shared/pluginVisibility";
 import { isProviderId } from "../../../../shared/providerCatalog.ts";
 import { useDesktopWindow } from "./useDesktopWindow";
@@ -38,6 +39,7 @@ interface PluginFrameProps {
   onHoverChange(active: boolean): void;
   onOpenLauncher(provider: ProviderId): void;
   onError(message: string): void;
+  onCanvasBackgroundAlpha?(alpha: number): void;
   onMascotDrag?(event: { phase: "start" | "move" | "end"; x: number; y: number; pointerId: number }): void;
   /**
    * Nobody can see the frame (summary, HOME editing, off-screen, minimized). The document stays loaded;
@@ -76,6 +78,7 @@ export function PluginFrame({
   onOpenLauncher,
   onError,
   onMascotDrag,
+  onCanvasBackgroundAlpha,
   suspended = false,
   nativeSurface
 }: PluginFrameProps): React.JSX.Element {
@@ -108,8 +111,9 @@ export function PluginFrame({
       kind: contribution.kind,
       title: contribution.title
     },
-    appearance: { locale, palette }
-  }), [contribution.id, contribution.kind, contribution.title, locale, palette, plugin.manifest]);
+    appearance: { locale, palette },
+    capabilities: { canvasAppearance: Boolean(canvasInstanceId && contribution.kind === "canvas-app" && onCanvasBackgroundAlpha) }
+  }), [canvasInstanceId, contribution.id, contribution.kind, contribution.title, locale, palette, onCanvasBackgroundAlpha, plugin.manifest]);
 
   useEffect(() => {
     const receive = (event: MessageEvent): void => {
@@ -174,6 +178,8 @@ export function PluginFrame({
         sessions,
         limits,
         canvasInstanceId,
+        contributionKind: contribution.kind,
+        onCanvasBackgroundAlpha,
         onOpenLauncher
       });
       void request.then((value) => {
@@ -203,7 +209,7 @@ export function PluginFrame({
     };
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
-  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onMascotDrag, plugin, replies, sessions]);
+  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, contribution.kind, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onMascotDrag, onCanvasBackgroundAlpha, plugin, replies, sessions]);
 
   useEffect(() => {
     postToFrame(frame.current, { source: "canvastty-host", type: "context", value: context });
@@ -263,6 +269,8 @@ async function handleRequest({
   sessions,
   limits,
   canvasInstanceId,
+  contributionKind,
+  onCanvasBackgroundAlpha,
   onOpenLauncher
 }: {
   plugin: InstalledPlugin;
@@ -272,10 +280,15 @@ async function handleRequest({
   sessions: readonly SessionSnapshot[];
   limits: LimitsSnapshot | null;
   canvasInstanceId?: string;
+  contributionKind: string;
+  onCanvasBackgroundAlpha?(alpha: number): void;
   onOpenLauncher(provider: ProviderId): void;
 }): Promise<unknown> {
   const pluginId = plugin.manifest.id;
   if (method === "host.getContext") return context;
+  if (method === "canvas.setAppearance") {
+    return setPluginCanvasAppearance(params, canvasInstanceId, contributionKind, onCanvasBackgroundAlpha);
+  }
   if (method === "storage.get") {
     requirePermission(plugin, "storage");
     return window.canvasTTY.plugins.storageGet(pluginId, stringParam(params.key, "key"));

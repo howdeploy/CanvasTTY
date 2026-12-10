@@ -411,12 +411,12 @@ export class SettingsStore {
       persistedValue.zoomOverApplications = value.canvasWheelCaptureMode === "always";
     }
     const snapshot = JSON.stringify(persistedValue, null, 2);
-    const temporaryPath = `${this.filePath}.tmp`;
+    const temporaryPath = `${this.filePath}.${randomUUID()}.tmp`;
 
     return (async () => {
       await mkdir(dirname(this.filePath), { recursive: true });
       try {
-        await writeFile(temporaryPath, snapshot, "utf8");
+        await writeFile(temporaryPath, snapshot, { mode: 0o600, flag: "wx" });
         const publish = () => rename(temporaryPath, this.filePath);
         if (commitWith) await commitWith(publish);
         else await publish();

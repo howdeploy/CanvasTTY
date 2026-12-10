@@ -87,12 +87,18 @@ export class LinuxHostPaths {
         }
       }
       const writable = paths.writable.filter((path) => this.fs.kind(path) === "directory");
-      // A missing agent directory must stay empty: an empty build.md would replace the CLI's default agent.
+      // Missing protected directories (such as agent definitions and configured Git hooks) must stay empty.
       for (const path of paths.protectedDirectories ?? []) {
-        if (this.held.has(path)) { take(path, "folder"); continue; }
-        if (this.fs.kind(path) || !creatableInside(path, writable, (candidate) => this.fs.kind(candidate))) continue;
+        const held = this.held.has(path);
+        if (!held && (this.fs.kind(path) || !creatableInside(path, writable, (candidate) => this.fs.kind(candidate)))) continue;
         const parents: string[] = [];
-        for (let current = dirname(path); !this.fs.kind(current); current = dirname(current)) parents.push(current);
+        let current = dirname(path);
+        for (; !this.fs.kind(current); current = dirname(current)) parents.push(current);
+        // If another launch created the directory or any parent, don't remove it while this one still needs it.
+        const retained: string[] = [];
+        for (; this.held.get(current)?.kind === "folder"; current = dirname(current)) retained.push(current);
+        for (const parent of retained.reverse()) take(parent, "folder");
+        if (held) { take(path, "folder"); continue; }
         for (const parent of parents.reverse()) {
           this.fs.mkdir(parent);
           take(parent, "folder");

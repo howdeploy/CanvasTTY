@@ -1,3 +1,4 @@
+import { isPathInside } from "../../agent-runtime/path-inside.mjs";
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -19,4 +20,11 @@ export async function resolveTerminalFilePath(reference: unknown, cwd: string): 
   const path = await realpath(resolve(cwd, expanded));
   if (!(await stat(path)).isFile()) throw new Error("The link must point to an existing file.");
   return path;
+}
+
+
+/** The target is already canonicalized by resolveTerminalFilePath. */
+export async function isTerminalProjectFile(path: string, cwd: string): Promise<boolean> {
+  const root = await realpath(cwd).catch(() => undefined);
+  return Boolean(root && isPathInside(root, path));
 }

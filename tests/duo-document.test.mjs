@@ -410,3 +410,70 @@ test('a guest reads shared text from the host but cannot save it or touch its dr
     {channel:IPC.materialsReadText, args:['m1', null]}
   ]);
 });
+
+test('Duo rechecks shared media and plugin membership before sending later chunks', async () => {
+  let settings = { ...initial(), mediaPath: '/background.png', pluginCanvas: [{ pluginId: 'shared' }] };
+  const contents = 'x'.repeat(600000);
+  const doc = new DuoDocumentService({ get: () => settings }, async () => contents,
+    async () => new Response(contents), () => {}, async () => null);
+  const guest = () => true;
+  const transfers = await Promise.all([
+    doc.resource(IPC.mediaRead, ['/background.png'], guest, true),
+    doc.resource(IPC.pluginsPlaylistsWrite, ['shared'], guest, true),
+    doc.resource('protocol', ['canvastty-plugin://shared/icon.png'], guest, true)
+  ]);
+  settings = { ...settings, mediaPath: '/new.png', pluginCanvas: [] };
+  for (const { chunk, data } of transfers) {
+    await assert.rejects(doc.resource('chunk', [chunk, data.length], guest, true), /revoked/);
+    await assert.rejects(doc.resource('chunk', [chunk, data.length], guest, true), /expired/);
+  }
+});
+
+test('only the originating Duo participant can consume or abandon a transfer', async () => {
+  const doc = new DuoDocumentService({ get: () => ({ ...initial(), mediaPath: '/shared.png' }) },
+    async () => 'x'.repeat(600000), async () => new Response(''), () => {}, async () => null);
+  const request = (channel, args, owner) => doc.resource(channel, args, () => true, true, () => true, owner);
+  const first = await request(IPC.mediaRead, ['/shared.png'], 'host');
+  await request('chunk-abandon', [first.chunk], 'guest:1:2');
+  await assert.rejects(request('chunk', [first.chunk, first.data.length], 'guest:1:2'), /expired/);
+  const last = await request('chunk', [first.chunk, first.data.length], 'host');
+  assert.equal(first.data.length + last.data.length, first.total);
+});
+
+test('Duo folder sharing scopes both card paths and edits only visible cards', async t => {
+  const p = pair(t);
+  const shared = await mkdtemp(join(tmpdir(), 'duo-shared-'));
+  t.after(() => rm(shared, {recursive:true, force:true}));
+  p.doc.setSharedFolders([shared]);
+  const visible = {id:'visible', root:{rootType:'folder', folderPath:shared}, folderPath:null};
+  const cardPathOnly = {id:'card-folder', root:{rootType:'folder'}, folderPath:shared};
+  const hidden = {id:'hidden', root:{rootType:'folder', folderPath:tmpdir()}, folderPath:shared};
+  const hiddenDisplay = {...visible, id:'hidden-display', folderPath:tmpdir()};
+  p.set({fileCards:[visible, cardPathOnly, hidden, hiddenDisplay]});
+  const snapshot = (await p.doc.snapshot()).settings;
+  assert.deepEqual(snapshot.fileCards, [visible, cardPathOnly]);
+  const edit = ops => p.doc.edit(ops, () => true);
+  await assert.rejects(edit([{key:'fileCards', id:hidden.id, before:hidden, after:null}]), /outside/);
+  const mixed = {...hidden, id:'mixed'};
+  await assert.rejects(edit(duoSettingsOps(snapshot, {fileCards:[visible, cardPathOnly, mixed]})), /outside/);
+  const renamed = {...cardPathOnly, label:'Project'};
+  const initialized = {...cardPathOnly, id:'guest-registered', label:'Guest folder'};
+  await edit(duoSettingsOps(snapshot, {fileCards:[visible, renamed, initialized]}));
+  assert.deepEqual(p.get().fileCards, [visible, renamed, hidden, hiddenDisplay, initialized]);
+});
+
+test('Duo lists only registered and currently readable Files roots', async () => {
+  const local = {rootId:'host-only', folderPath:'/local'};
+  const shared = {rootId:'duo-folder', folderPath:'/shared'};
+  const settings = initial();
+  const doc = new DuoDocumentService({get:() => settings}, async channel => {
+    if (channel === IPC.filesRegisterRoot) return shared;
+    if (channel === IPC.filesListRoots) return [local, shared];
+  }, async () => new Response(), () => {}, async () => null);
+  const request = (channel, args = []) => doc.resource(channel, args, () => true, true);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, []);
+  await request(IPC.filesRegisterRoot, [{rootType:'folder', folderPath:shared.folderPath}]);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, [shared]);
+  doc.setSharedFolders([]);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, []);
+});

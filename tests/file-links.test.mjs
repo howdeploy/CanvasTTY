@@ -24,8 +24,14 @@ test("isOpenableLink rejects non-http(s) and non-absolute links", () => {
 
 test("isEmbeddedImageSource accepts only data:image sources", () => {
   assert.equal(isEmbeddedImageSource("data:image/png;base64,AAAA"), true);
+  assert.equal(isEmbeddedImageSource("data:image/jpeg;base64,AAAA"), true);
+  assert.equal(isEmbeddedImageSource("data:image/jpg;base64,AAAA"), true);
+  assert.equal(isEmbeddedImageSource("data:image/x-icon;base64,AAAA"), true);
+  assert.equal(isEmbeddedImageSource("data:image/vnd.microsoft.icon;base64,AAAA"), true);
   assert.equal(isEmbeddedImageSource("https://example.com/x.png"), false);
   assert.equal(isEmbeddedImageSource("relative/x.png"), false);
+  assert.equal(isEmbeddedImageSource("data:image/svg+xml;base64,AAAA"), false);
+  assert.equal(isEmbeddedImageSource("data:image/png-extra,AAAA"), false);
   assert.equal(isEmbeddedImageSource(""), false);
   assert.equal(isEmbeddedImageSource(null), false);
 });

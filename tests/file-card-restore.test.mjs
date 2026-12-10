@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   fileCardToRootReference,
-  isFileRootUsable
+  isFileRootUsable,
+  registerSharedFolderForFileCard
 } from "../src/renderer/src/features/files/fileCardRestore.ts";
 
 test("maps a persisted session card to a session root reference", () => {
@@ -46,4 +47,39 @@ test("only a non-null, explicitly available descriptor is usable", () => {
     isFileRootUsable({ rootId: "r", label: "root", available: true, rootType: "session" }),
     true
   );
+});
+
+test("initial guest card uses the canonical folder only after host registration", async () => {
+  const descriptor = {rootId: "shared-root", rootType: "folder", folderPath: "/shared/canonical", label: "Project", available: true};
+  let finish;
+  const calls = [];
+  const files = {
+    registerRoot: async (reference) => {
+      calls.push(reference);
+      return new Promise(resolve => { finish = resolve; });
+    },
+    closeRoot: async (id) => assert.fail(`unexpected close: ${id}`)
+  };
+  const writes = [];
+  const opened = registerSharedFolderForFileCard("/shared/selection", files, () => true).then(root => {
+    if (root) writes.push({root: {rootType: "folder"}, folderPath: root.folderPath});
+  });
+  assert.deepEqual(calls, [{rootType: "folder", folderPath: "/shared/selection"}]);
+  assert.deepEqual(writes, [], "no placeholder edit reaches the guest settings router");
+  finish(descriptor);
+  await opened;
+  assert.deepEqual(writes, [{root: {rootType: "folder"}, folderPath: "/shared/canonical"}]);
+});
+
+test("guest initialization drops unavailable or no-longer-shared registrations", async () => {
+  const descriptor = {rootId: "shared-root", rootType: "folder", folderPath: "/shared", label: "Project", available: true};
+  const closed = [];
+  const files = (root) => ({
+    registerRoot: async () => root,
+    closeRoot: async (id) => { closed.push(id); }
+  });
+  assert.equal(await registerSharedFolderForFileCard("/shared", files(null), () => true), null);
+  assert.equal(await registerSharedFolderForFileCard("/shared", files({...descriptor, folderPath: null}), () => true), null);
+  assert.equal(await registerSharedFolderForFileCard("/shared", files(descriptor), () => false), null);
+  assert.deepEqual(closed, ["shared-root", "shared-root"]);
 });

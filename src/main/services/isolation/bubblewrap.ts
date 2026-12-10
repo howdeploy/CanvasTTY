@@ -16,14 +16,15 @@ function within(path: string, folder: string): boolean {
  * /dev/null over such files), its own PID namespace (it cannot signal the person's processes) and the person's user
  * runtime folder hidden (the systemd user manager, D-Bus session bus, SSH agent and Podman sockets live there).
  *
- * Linux cannot filter which Unix sockets a process connects to, so a socket outside those hidden folders (a system
- * Docker socket the person's account may use) stays reachable; docs/installing-and-security.md says so. `exists`
+ * Linux cannot filter which Unix sockets a process connects to, so a socket outside those hidden folders (a custom
+ * daemon socket) stays reachable; docs/installing-and-security.md says so. `exists`
  * decides what is bound: bubblewrap refuses to bind a missing path.
  */
 export function bubblewrapArguments(
   paths: IsolationPaths,
   launch: { command: string; args: readonly string[]; cwd: string; runtimeDir?: string },
-  exists: (path: string) => "file" | "directory" | null
+  exists: (path: string) => "file" | "directory" | "socket" | null,
+  canonicalPath: (path: string) => string = path => path
 ): string[] {
   const args = [
     "--die-with-parent",
@@ -87,12 +88,18 @@ export function bubblewrapArguments(
   for (const path of paths.socketFolders) {
     if (exists(path) === "directory" && !seen.has(path)) args.push("--bind", path, path);
   }
+  // Last so that a gateway folder bind cannot expose the system container sockets again.
+  const containerSockets = new Set<string>();
+  for (const path of ["/run/docker.sock", "/var/run/docker.sock", "/run/podman/podman.sock", "/var/run/podman/podman.sock"]) {
+    if (exists(path) === "socket") containerSockets.add(canonicalPath(path));
+  }
+  for (const path of containerSockets) args.push("--ro-bind", "/dev/null", path);
   args.push("--chdir", launch.cwd, "--", launch.command, ...launch.args);
   return args;
 }
 
 /** A missing `path` whose nearest existing ancestor is one of the writable folders (or inside one). */
-export function creatableInside(path: string, writable: readonly string[], exists: (path: string) => "file" | "directory" | null): boolean {
+export function creatableInside(path: string, writable: readonly string[], exists: (path: string) => "file" | "directory" | "socket" | null): boolean {
   let current = dirname(path);
   for (let i = 0; i < 128 && !exists(current); i++) {
     const parent = dirname(current);

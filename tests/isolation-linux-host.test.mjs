@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { AgentIsolation } from "../src/main/services/isolation/AgentIsolation.ts";
+import { AgentIsolation, probeBubblewrap } from "../src/main/services/isolation/AgentIsolation.ts";
 import { bubblewrapArguments } from "../src/main/services/isolation/bubblewrap.ts";
 import { isolationPaths } from "../src/main/services/isolation/isolationPaths.ts";
 import { LinuxHostPaths } from "../src/main/services/isolation/linuxHostPaths.ts";
@@ -27,7 +28,7 @@ async function freshHome(t) {
 }
 
 const linux = (w, hostPaths) => new AgentIsolation({ userDataPath: w.userData, enabled: () => true, platform: "linux", bubblewrapPath: BWRAP, bubblewrapProbe: () => null,
-  tempRoot: w.temp, ...(hostPaths ? { linuxHostPaths: hostPaths } : {}) });
+  hostEnvironment: w.env, tempRoot: w.temp, ...(hostPaths ? { linuxHostPaths: hostPaths } : {}) });
 const wrapIn = (isolation, w, provider, extra = {}) => isolation.wrap({ sessionId: "s1", provider, cwd: w.project, command: "/bin/sh",
   args: ["-c", "true"], env: { ...w.env, ...extra } });
 
@@ -123,6 +124,81 @@ test("bubblewrap: placeholders and created folders are shared by concurrent laun
   assert.equal(await readFile(config, "utf8"), 'model = "mine"\n', "an edit by the person is never removed");
 });
 
+test("bubblewrap: two launches reuse the temporary Git mounts in a non-repository folder", posixHost, async (t) => {
+  const w = await freshHome(t);
+  const layer = linux(w);
+  const gitDir = join(w.project, ".git");
+  const hooks = join(gitDir, "hooks");
+  const info = join(gitDir, "info");
+  const first = wrapIn(layer, w, "codex");
+  t.after(first.cleanup);
+  assert.equal(mountFor(first.args, hooks)?.mode, "tmpfs");
+  // Mirror the empty destination directories bubblewrap creates on the host, not the contents inside its namespace.
+  await mkdir(hooks, { recursive: true });
+  await mkdir(info);
+  const second = wrapIn(layer, w, "codex");
+  t.after(second.cleanup);
+  assert.equal(mountFor(second.args, hooks)?.mode, "ro");
+  assert.equal(mountFor(second.args, info)?.mode, "ro");
+  first.cleanup();
+  assert.equal(existsSync(hooks), true, "the second launch still uses these mount destinations");
+  second.cleanup();
+  assert.equal(existsSync(gitDir), false, "nothing is left in the non-repository folder");
+});
+
+test("bubblewrap: an unowned incomplete repository is not treated as a temporary mount", posixHost, async (t) => {
+  const w = await freshHome(t);
+  await mkdir(join(w.project, ".git", "hooks"), { recursive: true });
+  assert.throws(() => wrapIn(linux(w), w, "codex"), /Could not resolve the repository's Git hooks path/u);
+});
+
+function configGit(w, key, value) {
+  for (const args of [["init", "-q"], ["config", key, value]]) {
+    const result = spawnSync("git", args, { cwd: w.project, env: w.env, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+  }
+}
+
+test("bubblewrap: a missing configured Git hooks directory is prepared read-only", posixHost, async (t) => {
+  const w = await freshHome(t);
+  configGit(w, "core.hooksPath", "tooling/hooks");
+  const layer = linux(w);
+  const hooks = join(w.project, "tooling", "hooks");
+  const first = wrapIn(layer, w, "codex");
+  t.after(first.cleanup);
+  const second = wrapIn(layer, w, "codex");
+  t.after(second.cleanup);
+  assert.equal(mountFor(first.args, hooks)?.mode, "ro");
+  assert.equal(mountFor(second.args, hooks)?.mode, "ro");
+  first.cleanup();
+  assert.equal(existsSync(hooks), true, "this directory is still needed by the second launch");
+  second.cleanup();
+  assert.equal(existsSync(join(w.project, "tooling")), false, "temporary parents are removed too");
+});
+
+test("bubblewrap: a configured hooks symlink in a writable directory is refused", posixHost, async (t) => {
+  const w = await freshHome(t);
+  const target = join(w.project, "hook-scripts");
+  await mkdir(target);
+  await symlink(target, join(w.project, "hooks-alias"));
+  configGit(w, "core.hooksPath", "hooks-alias");
+  assert.throws(() => wrapIn(linux(w), w, "codex"), /Git hooks path not to use a symlink/u);
+});
+
+test("bubblewrap: a configured hooks directory beneath a writable cache alias keeps its protection", posixHost, async (t) => {
+  const w = await freshHome(t);
+  const target = join(w.home, "cache");
+  const hooks = join(target, "git-hooks");
+  await mkdir(hooks, { recursive: true });
+  await symlink(target, join(w.home, ".npm"));
+  configGit(w, "core.hooksPath", join(w.home, ".npm", "git-hooks"));
+  const wrapped = wrapIn(linux(w), w, "codex");
+  t.after(wrapped.cleanup);
+  assert.equal(mountFor(wrapped.args, target)?.mode, "bind");
+  assert.equal(mountFor(wrapped.args, hooks)?.mode, "ro");
+  assert.equal(mountFor(wrapped.args, w.home)?.mode, "ro");
+});
+
 test("bubblewrap refuses a launch whose missing protected file it could not protect (fail closed)", posixHost, async (t) => {
   const w = await freshHome(t);
   await mkdir(join(w.home, ".codex"));
@@ -143,6 +219,46 @@ test("bubblewrap refuses a launch whose missing protected file it could not prot
 const bwrapProbe = process.platform === "linux" && existsSync(BWRAP)
   ? spawnSync(BWRAP, ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"], { encoding: "utf8", timeout: 10_000 })
   : null;
+test("bubblewrap (real): two isolated commands can run in the same non-repository folder", async (t) => {
+  const unsupported = bwrapProbe?.status !== 0 || (process.platform === "linux" && probeBubblewrap(BWRAP) !== null);
+  if (unsupported) {
+    assert.notEqual(process.env.CANVASTTY_REQUIRE_BWRAP, "1");
+    t.skip("no working bubblewrap on this machine");
+    return;
+  }
+  const w = await freshHome(t);
+  const layer = new AgentIsolation({ userDataPath: w.userData, enabled: () => true, bubblewrapPath: BWRAP,
+    hostEnvironment: w.env, tempRoot: w.temp });
+  const launch = { provider: "codex", cwd: w.project, command: "/bin/sh", env: w.env };
+  const first = layer.wrap({ ...launch, sessionId: "s1", args: ["-c", "echo ready; read -r done"] });
+  t.after(first.cleanup);
+  const running = spawn(first.command, first.args, { env: first.env, stdio: ["pipe", "pipe", "pipe"] });
+  const exited = once(running, "exit");
+  let diagnostic = "";
+  running.stderr.on("data", chunk => { diagnostic += String(chunk); });
+  try {
+    const started = await Promise.race([once(running.stdout, "data", { signal: AbortSignal.timeout(5_000) }), exited]);
+    assert.equal(String(started[0]).trim(), "ready", diagnostic);
+    assert.equal(existsSync(join(w.project, ".git", "hooks")), true, "the first command prepared its mount destination");
+    const second = layer.wrap({ ...launch, sessionId: "s2", args: ["-c", "echo second"] });
+    try {
+      const result = spawnSync(second.command, second.args, { env: second.env, encoding: "utf8", timeout: 5_000 });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout.trim(), "second");
+    } finally {
+      second.cleanup();
+    }
+    assert.equal(running.exitCode, null, "the first command was still running");
+    running.stdin.end("done\n");
+    assert.deepEqual(await exited, [0, null], diagnostic);
+  } finally {
+    if (running.exitCode === null && running.signalCode === null) running.kill();
+    await exited;
+    first.cleanup();
+  }
+  assert.equal(existsSync(join(w.project, ".git")), false);
+});
+
 test("bubblewrap (real): the agent cannot create the CLI's permission file but can write its own state", async (t) => {
   if (bwrapProbe?.status !== 0) {
     t.diagnostic(`UNSUPPORTED: real Linux isolation was not exercised (${process.platform}; ${bwrapProbe?.error?.message ?? bwrapProbe?.stderr?.trim() ?? "bubblewrap unavailable"}).`);

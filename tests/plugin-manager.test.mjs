@@ -1454,7 +1454,7 @@ test("updatePlugin restores the previous package when metadata persistence fails
     await manager.install((await manager.previewInstall("https://github.com/example/rollback")).token);
     version = "2.0.0";
     await writeFixture();
-    await mkdir(join(userData, "plugin-versions.json.tmp"));
+    await mkdir(join(userData, "plugin-versions.json"));
 
     await assert.rejects(() => manager.updatePlugin("com.example.rollback"));
     assert.equal(manager.list()[0].manifest.version, "1.0.0");
@@ -1959,6 +1959,7 @@ test("plugin storage that cannot be read is not replaced by the next write", { s
     const path = join(userData, "plugin-storage", `${id}.json`);
     await manager.storageSet(id, "a", 1);
     await manager.storageSet(id, "b", 2);
+    assert.equal((await stat(path)).mode & 0o777, 0o600);
 
     // A read error (permissions, a locked file) refuses the write instead of saving only the new key.
     const { chmod, readdir } = await import("node:fs/promises");

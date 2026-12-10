@@ -167,11 +167,12 @@ export class ProviderLaunchAdapters {
     orchestration?: boolean;
     orchestrationTools?: readonly string[];
     browser?: boolean;
+    providerCli?: AvailableProviderCli;
     accountHome?: string;
     /** The card's own (already filtered) environment; the launch reads the person's OpenCode inline config from it. */
     environment?: Readonly<Record<string, string | undefined>>;
   }): PreparedProviderLaunch {
-    const providerCli = this.providerClis.get(provider);
+    const providerCli = options?.providerCli ?? this.providerClis.get(provider);
     if (providerCli.state === "unavailable") throw new Error(providerCli.diagnostic);
     const orchestrationHelper = orchestrationHelperFor(this.options, options);
     if (orchestrationHelper) validateStdioHelperLaunch(orchestrationHelper);

@@ -17,6 +17,11 @@ export function useState(initial) {
   if (!(index in slots)) slots[index] = typeof initial === "function" ? initial() : initial;
   return [slots[index], (update) => { queue.push([index, update]); }];
 }
+export function useId() {
+  const index = cursor++;
+  if (!(index in slots)) slots[index] = "fake-id-" + index;
+  return slots[index];
+}
 export function useRef(initial) {
   const index = cursor++;
   if (!(index in slots)) slots[index] = { current: initial };
@@ -60,7 +65,7 @@ export function __unmount() {
   slots = []; cursor = 0; queue.length = 0;
 }
 export function __reset() { slots = []; cursor = 0; queue.length = 0; pendingEffects = []; }
-export default { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useSyncExternalStore, memo };
+export default { useState, useId, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useSyncExternalStore, memo };
 `;
 
 const root = fileURLToPath(new URL("../..", import.meta.url));

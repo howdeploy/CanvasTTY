@@ -1,3 +1,4 @@
+import { accountProfileCli } from "../services/agentAccountProfiles";
 import { readDuoResource } from '../../shared/readDuoResource';
 import { historyPathIdentity, projectEnvironmentKey } from '../../shared/projectHistory';
 import { projectHistoryEnvironment, recordProjectLaunch } from '../services/projectHistory';
@@ -89,13 +90,14 @@ interface CriticalDependencies {
 }
 
 interface Dependencies {
+  providerClis: ProviderCliRegistry;
   pixelSkinPacks: PixelSkinPackRegistry;
   wallpapers: WallpaperRegistry;
   duoDiagnostic?:(event:import("../../shared/duoDiagnostics").DuoDiagnosticEvent)=>void;
   materials:MaterialService;
   mascots: MascotManager;
   settings: SettingsStore;
-  recheckProviderClis(): Promise<{ availability: AgentCliAvailability; settings: AppSettings }>;
+  recheckProviderClis(options?: { profilesOnly?: boolean }): Promise<{ availability: AgentCliAvailability; settings: AppSettings }>;
   terminals: TerminalManager;
   agentChatHistory: AgentChatHistoryService;
   limits: LimitsService;
@@ -257,6 +259,7 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
 }
 
 export function registerIpc(ipcMain: IpcRegistrar, {
+  providerClis,
   pixelSkinPacks,
   wallpapers,
   duoDiagnostic,
@@ -344,8 +347,34 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     throw Error('Unsupported Canvas resource.');
   },next=>getMainWindow()?.webContents.send(IPC.settingsChanged,next),async(channel,args,allowed)=>browser.duoDocumentResource(channel,args,allowed),transfers);
   setDuoStorageReceiver((id,key,value)=>document.storageChanged(id,key,value));
+  // Explicit CLI resolution is cached with the default registry entry and connection settings.
+  const accountCliCache = new Map<string, { base: ReturnType<ProviderCliRegistry["get"]>; key: string; identity: string | null }>();
   const duo = new CanvasDuoService(terminals,{onDiagnostic:duoDiagnostic,cwd:settings.get().lastDirectory || app.getPath('home'),surface:new DuoCanvasSurface(getMainWindow,browser),document,
     availableProviders: () => settings.get().homeLauncherProviders,
+    accountProfiles: () => settings.get().agentAccountProfiles ?? [],
+    accountCliIdentity: profile => {
+      const base = providerClis.get(profile.provider);
+      const key = JSON.stringify([profile.provider, profile.homePath, profile.binaryPath]);
+      const cached = accountCliCache.get(profile.id);
+      if (cached && cached.base === base && cached.key === key) return cached.identity;
+      let identity: string | null = null;
+      try {
+        const cli = accountProfileCli(providerClis, profile);
+        if (cli.state === "available") identity = JSON.stringify([cli.executable, cli.launcher, cli.commandPrompt]);
+      } catch { /* The picker reports unavailable; launch keeps the strict resolver. */ }
+      accountCliCache.set(profile.id, { base, key, identity });
+      return identity;
+    },
+    accountLimits: () => {
+      const current = settings.get();
+      const providers = current.homeLayout.some(placement => placement.widgetId === "core.limits") ? current.homeLimitProviders : [];
+      const rows = providers.flatMap(provider => {
+        const profiles = current.agentAccountProfiles.filter(profile => profile.provider === provider);
+        if (!profiles.length) return limits.peekForAccount()?.providers.filter(row => row.provider === provider) ?? [];
+        return profiles.filter(profile => profile.limitsEnabled).flatMap(profile => limits.peekForAccount(profile)?.providers.filter(row => row.provider === provider) ?? []);
+      });
+      return { providers, snapshot: { fetchedAt: Date.now(), providers: rows } };
+    },
     files:{
       canOpen:async(id,reference)=>{const session=terminals.getMetadata(id);if(!session||!await canOpenTerminalFile(reference,session.cwd))return false;const resolved=await resolveTerminalFilePath(reference,session.cwd).catch(()=>null);return Boolean(resolved&&document.isPathAllowed(resolved));},
       open:async(id,reference,authorized)=>{
@@ -537,8 +566,9 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     const { projectHistory: _projectHistory, ...safePatch } = patch;
     let next = await settings.update(safePatch);
-    if (safePatch && "providerCliOverrides" in safePatch) {
-      const refreshed = await recheckProviderClis();
+    if (safePatch && ("providerCliOverrides" in safePatch || "agentAccountProfiles" in safePatch)) {
+      accountCliCache.clear();
+      const refreshed = await recheckProviderClis({ profilesOnly: !("providerCliOverrides" in safePatch) });
       next = refreshed.settings;
     }
     agentChatHistory.settingsChanged();

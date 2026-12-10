@@ -1,4 +1,5 @@
 import type {
+  AgentAccountProfile,
   LimitUnavailableReason,
   LimitProviderId,
   LimitWindow,
@@ -27,6 +28,8 @@ export interface HomeLimitBucket {
 }
 
 export interface HomeLimitRow {
+  accountProfileId?: string;
+  accountProfileName?: string;
   provider: LimitProviderId;
   state: "loading" | "available" | "stale" | "unavailable" | "error";
   window: HomeLimitWindow | null;
@@ -51,7 +54,8 @@ export function selectHomeModel(
   limits: LimitsSnapshot | null,
   limitsLoadState: LimitsLoadState,
   currentTime = Date.now(),
-  limitProviders: readonly LimitProviderId[] = DEFAULT_LIMIT_PROVIDERS
+  limitProviders: readonly LimitProviderId[] = DEFAULT_LIMIT_PROVIDERS,
+  accountProfiles: readonly Pick<AgentAccountProfile, "id" | "provider" | "name" | "limitsEnabled">[] = []
 ): HomeModel {
   const newestFirst = [...sessions].sort((left, right) => right.startedAt - left.startedAt);
   const selectedLimitProviders = new Set(limitProviders);
@@ -59,7 +63,14 @@ export function selectHomeModel(
   return {
     limitRows: DEFAULT_LIMIT_PROVIDERS
       .filter((provider) => selectedLimitProviders.has(provider))
-      .map((provider) => selectProviderLimit(provider, limits, limitsLoadState, currentTime)),
+      .flatMap((provider) => {
+        const profiles = accountProfiles.filter((p) => p.provider === provider);
+        if (profiles.length > 0) return profiles.filter((p) => p.limitsEnabled).map((p) => ({
+          ...selectProviderLimit(provider, limits, limitsLoadState, currentTime, p.id),
+          accountProfileId: p.id, accountProfileName: p.name
+        }));
+        return [selectProviderLimit(provider, limits, limitsLoadState, currentTime)];
+      }),
     sessionRows: newestFirst
   };
 }
@@ -100,7 +111,8 @@ function selectProviderLimit(
   provider: LimitProviderId,
   snapshot: LimitsSnapshot | null,
   loadState: LimitsLoadState,
-  currentTime: number
+  currentTime: number,
+  accountProfileId?: string
 ): HomeLimitRow {
   if (!snapshot) {
     return {
@@ -111,7 +123,7 @@ function selectProviderLimit(
     };
   }
 
-  const providerSnapshot = snapshot.providers.find((entry) => entry.provider === provider);
+  const providerSnapshot = snapshot.providers.find((entry) => entry.provider === provider && entry.accountProfileId === accountProfileId);
   if (!providerSnapshot) {
     return {
       provider,

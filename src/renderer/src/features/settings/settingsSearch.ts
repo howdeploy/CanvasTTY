@@ -97,6 +97,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "agents", subtab: "launch", label: "orchestrationMaxSubagents", description: "orchestrationMaxSubagentsDescription" },
   { section: "agents", subtab: "launch", label: "agentControlEnabled", description: "agentControlEnabledDescription" },
 
+  { section: "agents", subtab: "launchers", label: "accountProfiles", description: "accountProfilesDescription" },
   { section: "agents", subtab: "launchers", label: "canvasLauncherItems", description: "canvasLauncherItemsDescription" },
   { section: "agents", subtab: "launchers", label: "quickLauncher", description: "quickLauncherDescription" },
   { section: "agents", subtab: "launchers", label: "homeLauncherAgents", description: "homeLauncherAgentsDescription" },

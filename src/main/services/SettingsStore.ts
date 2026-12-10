@@ -1,3 +1,4 @@
+import { normalizeAgentAccountProfiles } from "../../shared/agentAccountProfiles.ts";
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
 import { normalizeProjectHistory } from "./projectHistory.ts";
 import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shared/canvasDuo.ts";
@@ -231,6 +232,7 @@ export class SettingsStore {
         || !("agentChatHistorySearchSessions" in source)
         || !("agentControlEnabled" in source)
         || !("defaultLaunchProfiles" in source)
+        || !("agentAccountProfiles" in source)
         || !("providerCliOverrides" in source)
         || !("sessionRestoreMode" in source)
         || !("terminalEngine" in source)
@@ -369,7 +371,7 @@ export class SettingsStore {
         ? { ...updatePatch, canvasWheelOverride: defaultCanvasWheelBinding(this.platform) }
         : updatePatch;
       const nextValue = filterUnavailableProviders(
-        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform),
+        activateAccountProfileSelections(this.value, normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform), nextPatch),
         this.availableProviders
       );
 
@@ -561,6 +563,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     orchestrationMaxSubagents: DEFAULT_ORCHESTRATION_MAX_SUBAGENTS,
     defaultLaunchProfile: "auto",
     defaultLaunchProfiles: {},
+    agentAccountProfiles: [],
     providerCliOverrides: {}
   };
 }
@@ -968,6 +971,7 @@ export function normalizeSettings(
       ? source.defaultLaunchProfile
       : isDefaultLaunchProfile(fallback.defaultLaunchProfile) ? fallback.defaultLaunchProfile : "auto",
     defaultLaunchProfiles,
+    agentAccountProfiles: normalizeAgentAccountProfiles(source.agentAccountProfiles ?? fallback.agentAccountProfiles),
     providerCliOverrides
   };
 }
@@ -1076,6 +1080,8 @@ function normalizeAgentProviderSelection(
 }
 
 function filterUnavailableProviders(settings: AppSettings, available: ReadonlySet<AgentProviderId>): AppSettings {
+  // Saved profiles may supply an executable outside the default CLI search paths.
+  available = new Set([...available, ...settings.agentAccountProfiles.filter(p => p.binaryPath).map(p => p.provider)]);
   return {
     ...settings,
     homeLauncherProviders: settings.homeLauncherProviders.filter((provider) => available.has(provider)),
@@ -1498,4 +1504,20 @@ function clamp(value: number, min: number, max: number): number {
 
 function isMissingFile(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
+}
+
+/** Derive activation from the latest queued state; explicit visibility choices always win. */
+function activateAccountProfileSelections(before: AppSettings, next: AppSettings, patch: Partial<AppSettings>): AppSettings {
+  if (patch.agentAccountProfiles === undefined) return next;
+  for (const profile of next.agentAccountProfiles) {
+    const previous = before.agentAccountProfiles.find(candidate => candidate.id === profile.id && candidate.provider === profile.provider);
+    if (profile.launcherEnabled && !previous?.launcherEnabled) {
+      if (patch.homeLauncherProviders === undefined) next.homeLauncherProviders = AGENT_PROVIDERS.filter(id => id === profile.provider || next.homeLauncherProviders.includes(id));
+      if (patch.canvasLauncherItems === undefined) next.canvasLauncherItems = CANVAS_LAUNCHER_ITEMS.filter(id => id === profile.provider || next.canvasLauncherItems.includes(id));
+    }
+    if (profile.limitsEnabled && !previous?.limitsEnabled && patch.homeLimitProviders === undefined) {
+      next.homeLimitProviders = LIMIT_PROVIDERS.filter(id => id === profile.provider || next.homeLimitProviders.includes(id));
+    }
+  }
+  return next;
 }

@@ -39,7 +39,7 @@ async function ipcModules({ platform = process.platform, shell = {}, dialog = {}
     "../../shared/canvasNavigation", "../windowState", "../services/SkinRegistry",
     "../services/PixelSkinPackRegistry", "../services/AuthorThemeService", "../services/providerCliRegistry", "../services/LimitsService",
     "../services/browser/PluginBrowserOpenPolicy", "../../shared/externalUrl", "../services/homeMedia",
-    "../services/terminalFileEditor", "../services/materials/materialClipboard.ts", "../services/materials/materialState.ts"
+    "../services/agentAccountProfiles", "../services/terminalFileEditor", "../services/materials/materialClipboard.ts", "../services/materials/materialState.ts"
   ];
   const imports = Object.fromEntries(unusedImports.map((name) => [name, {}]));
   Object.assign(imports, {

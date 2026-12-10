@@ -109,10 +109,10 @@ test("the setting is exposed in Settings → Agents, honoured by the main proces
   // Launch dialog: an explicit role choice, the endpoint-off hint, and an explicit enable button; nothing silent.
   assert.match(dialog, /onLaunch\(provider, profile, cwd, role[,)]/);
   assert.match(dialog, /const endpointMissing = role === "orchestrator" && !settings\.agentControlEnabled/);
-  assert.match(dialog, /disabled=\{busy \|\| endpointMissing(?:\s*\|\|\s*hostFolderMissing)?\}/);
+  assert.match(dialog, /disabled=\{busy \|\| endpointMissing(?:\s*\|\|\s*hostFolderMissing)?(?:\s*\|\|\s*accountSelectionInvalid)?\}/);
   assert.match(dialog, /onClick=\{\(\) => void enableEndpoint\(\)\}/);
   assert.doesNotMatch(dialog, /canvasTTY\.settings\.update/, "the dialog persists nothing itself; only the explicit prop does");
-  assert.match(dialog, /if \(endpointMissing(?:\s*\|\|\s*hostFolderMissing)?\) return;/);
+  assert.match(dialog, /if \(endpointMissing(?:\s*\|\|\s*hostFolderMissing)?(?:\s*\|\|\s*accountSelectionInvalid)?\) return;/);
 
   // Card badge.
   assert.match(card, /session\.role === "orchestrator" && \(/);

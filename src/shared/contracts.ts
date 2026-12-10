@@ -544,7 +544,20 @@ export type AuthorThemeWallpaperSlot = "canvas" | "avatar" | "clock";
 export type SystemWindowPosition = "center" | "left" | "right";
 export type TerminalPadding = "none" | "comfortable" | "spacious" | "custom";
 
+export interface AgentAccountProfile {
+  id: string;
+  name: string;
+  provider: AgentProviderId;
+  homePath: string;
+  /** Omitted uses the provider's normally resolved executable. */
+  binaryPath?: string;
+  launcherEnabled: boolean;
+  limitsEnabled: boolean;
+}
+
 export interface AppSettings {
+  /** Named local CLI accounts. These are independent of Auto/Manual launch modes. */
+  agentAccountProfiles: AgentAccountProfile[];
   appearanceFont?: "default" | "mono" | "serif";
   locale: LocaleId;
   sessionRestoreMode: SessionRestoreMode;
@@ -710,6 +723,10 @@ export interface SessionIsolation {
 }
 
 export interface CreateSessionRequest {
+  /** A person-configured local account; omitted uses the CLI's existing default. */
+  accountProfileId?: string;
+  /** Host-issued selection revision, consumed by the Duo transport only. */
+  accountProfileRevision?: string;
   provider: ProviderId;
   cwd: string;
   profile: LaunchProfileId;
@@ -783,6 +800,10 @@ export type AgentChatHistoryResumeResult =
   | { error: { code: "invalid-id" | "cli-unavailable" | "conversation-missing" | "cwd-unknown" | "cwd-unavailable" | "resume-failed"; message: string } };
 
 export interface SessionMetadata {
+  /** Launch-time account snapshot, retained on restart even after its settings change. */
+  accountProfile?: AgentAccountProfile;
+  /** Safe account label received from a Duo host, without its connection settings. */
+  accountProfileBadge?: Pick<AgentAccountProfile, "id" | "name" | "provider">;
   id: string;
   revision: number;
   provider: ProviderId;
@@ -1984,6 +2005,8 @@ export interface LimitWindow {
 
 export type ProviderLimitsSnapshot =
   | {
+    accountProfileId?: string;
+    accountProfileName?: string;
     provider: AgentProviderId;
     state: "available";
     source: LimitSource;
@@ -1995,6 +2018,8 @@ export type ProviderLimitsSnapshot =
   | {
     provider: AgentProviderId;
     state: "stale";
+    accountProfileId?: string;
+    accountProfileName?: string;
     source: LimitSource;
     fetchedAt: number;
     failedAt: number;
@@ -2006,6 +2031,8 @@ export type ProviderLimitsSnapshot =
   | {
     provider: AgentProviderId;
     state: "unavailable";
+    accountProfileId?: string;
+    accountProfileName?: string;
     source: LimitSource;
     checkedAt: number;
     reason: LimitUnavailableReason;

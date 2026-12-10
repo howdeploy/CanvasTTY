@@ -1,3 +1,4 @@
+import { accountProfileAvailability, accountProfileHome, accountProfileCli } from "./services/agentAccountProfiles.ts";
 import { acceptDuoInvitation } from "./services/DuoInvitation";
 import { WallpaperRegistry } from "./services/WallpaperRegistry";
 import "./stdio";
@@ -740,6 +741,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       notifications.forget(payload.id);
     }
   }, providerClis, agentBrowserBridge ?? undefined, agentRuntimeBridge ?? undefined, settings.get().agentLifecycleHooksEnabled);
+  terminalManager.configureAccountProfiles(() => settings.get().agentAccountProfiles);
   if (process.platform === "linux") {
     terminalManager.configureCodexSessionLauncher({
       command: process.execPath,
@@ -753,7 +755,11 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   terminalManager.setKeyboardShortcuts(settings.get().shortcuts);
   // The operating-system isolation layer (Settings → Agents → Agent isolation) and YOLO only where the person
   // acknowledged it: both decided here, in the main process, for every launch whoever asks for it.
-  terminalManager.configureIsolation(new AgentIsolation({ userDataPath, enabled: () => settings.get().agentIsolation === "on" }));
+  terminalManager.configureIsolation(new AgentIsolation({ userDataPath, enabled: () => settings.get().agentIsolation === "on",
+    accountHomes: () => [...settings.get().agentAccountProfiles, ...terminalManager!.accountProfilesForIsolation()].flatMap(profile => {
+      try { return [accountProfileHome(profile)]; } catch { return []; }
+    })
+  }));
   terminalManager.configureYoloAcknowledgement((provider) => settings.get().acknowledgedDangerousProfiles.includes(provider as AgentProviderId));
   // OpenCode's auto profile runs shell commands without asking only while base protection guards them.
   terminalManager.configureBaseProtection(() => settings.get().baseProtectionEnabled);
@@ -797,10 +803,11 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // OpenCode with a model it does not list fails with only "Unexpected server error": refuse it up front.
   terminalManager.configureModelCheck((provider, model) => provider === "terminal" ? null : providerModels.unknownModelCached(provider, model));
   const providerDirectorySources: ProviderDirectorySources = {
-    cli: (provider) => providerClis?.get(provider).state ?? null,
+    cli: (provider, account) => account?.provider === provider
+      ? accountProfileCli(providerClis!, account).state : providerClis?.get(provider).state ?? null,
     models: (provider) => providerModels.peek(provider),
     checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
-    limits: () => limitsService?.peek() ?? null,
+    limits: (account) => limitsService?.peekForAccount(account) ?? null,
     launchContributors: () => pluginManager?.launchContributors() ?? [],
     containment: () => terminalManager?.containment() === true
   };
@@ -867,8 +874,8 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.settingsChanged, updated);
       },
       // The CLI's create takes no plugin launch options, so none are listed.
-      providers: () => listProviderDirectory({ cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
-        models: providerDirectorySources.models }),
+      providers: (account) => listProviderDirectory({ cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
+        models: providerDirectorySources.models }, [], account),
       checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
       spawnSubagent: (request) => agentControlService.spawn({ parentSessionId: request.parentSessionId, provider: request.provider,
         cwd: request.cwd, ...(request.title !== undefined ? { title: request.title } : {}),
@@ -908,6 +915,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     await terminalManager.restorePersistedSessions();
   }
   limitsService = new LimitsService(providerClis, app.getVersion(), {
+    accountProfiles: () => settings.get().agentAccountProfiles,
     ...(process.platform === "win32"
       ? { resolveCodexProxy: (url: string) => session.defaultSession.resolveProxy(url) }
       : {})
@@ -925,7 +933,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
           return Promise.resolve({ fetchedAt: Date.now(), providers: [] });
         }
         const enabled = new Set(currentSettings.homeLimitProviders);
-        return limitsService!.getProviders(providers.filter((provider) => enabled.has(provider)));
+        return limitsService!.getDefaultProviders(providers.filter((provider) => enabled.has(provider)));
       }
     },
     createCollector: (state) => new LocalUsageCollector(homedir(), state, process.env)
@@ -977,20 +985,23 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     getMainWindow: () => mainWindow
   });
   registerIpc(ipc, {
+    providerClis,
     pixelSkinPacks,
     wallpapers,
     duoDiagnostic:event=>diagnostics.record(event.code ? "warn":"info","duo",event.stage,event),
     materials:materialService,
     mascots: mascotManager,
     settings,
-    recheckProviderClis: async () => {
-      providerClis!.setOverrides(settings.get().providerCliOverrides);
-      agentBrowserBridge?.providerClisRefreshed();
-      void agentBrowserBridge?.warmProviderProbes().catch(() => undefined);
-      await limitsService!.providerClisRefreshed();
-      const availability = providerCliAvailability(providerClis!);
+    recheckProviderClis: async (options) => {
+      if (!options?.profilesOnly) {
+        providerClis!.setOverrides(settings.get().providerCliOverrides);
+        agentBrowserBridge?.providerClisRefreshed();
+        void agentBrowserBridge?.warmProviderProbes().catch(() => undefined);
+        await limitsService!.providerClisRefreshed();
+      }
+      const availability = accountProfileAvailability(providerClis!, settings.get().agentAccountProfiles);
       const updatedSettings = await settings.setAvailableProviders(availability);
-      return { availability, settings: updatedSettings };
+      return { availability: providerCliAvailability(providerClis!), settings: updatedSettings };
     },
     terminals: terminalManager,
     limits: limitsService,
@@ -1067,7 +1078,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     mobileRoot: app.isPackaged ? join(process.resourcesPath, "mobile-web") : join(app.getAppPath(), "integrations/mobile/dist"),
     providerAvailability: () => providerCliAvailability(providerClis!),
     speechWorker: app.isPackaged ? join(process.resourcesPath,"companion/asr_worker.py") : join(app.getAppPath(),"src/main/services/companion/asr_worker.py"),
-    limits: async () => withoutAccountScope(await limitsService!.get()), openBrowser: showCompanionBrowser
+    limits: async () => withoutAccountScope(await limitsService!.getDefault()), openBrowser: showCompanionBrowser
   });
   await evenG2.load();
   const assertCompanionSender = (event: Electron.IpcMainInvokeEvent):void => {

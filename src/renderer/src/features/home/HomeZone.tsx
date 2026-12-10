@@ -1,3 +1,4 @@
+import type { AgentAccountProfile } from "../../../../shared/contracts";
 import type { SettingsDestination } from "../settings/settingsNavigation";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -61,6 +62,7 @@ interface HomeZoneProps {
   mediaData: string | null;
   sessions: SessionSnapshot[];
   limits: LimitsSnapshot | null;
+  limitAccountProfiles?: readonly Pick<AgentAccountProfile, "id" | "provider" | "name" | "limitsEnabled">[];
   limitsLoadState: LimitsLoadState;
   plugins: InstalledPlugin[];
   editing: boolean;
@@ -107,6 +109,7 @@ export function HomeZone({
   sessions,
   limits,
   limitsLoadState,
+  limitAccountProfiles = settings.agentAccountProfiles,
   plugins,
   editing,
   onOpenSettings,
@@ -132,8 +135,8 @@ export function HomeZone({
   const limitProviders = resolveHomeLimitProviders(settings);
   const [now, setNow] = useState(() => new Date());
   const home = useMemo(
-    () => selectHomeModel(sessions, limits, limitsLoadState, now.getTime(), limitProviders),
-    [sessions, limits, limitsLoadState, now, settings.homeLimitProviders]
+    () => selectHomeModel(sessions, limits, limitsLoadState, now.getTime(), limitProviders, limitAccountProfiles ?? []),
+    [sessions, limits, limitsLoadState, now, settings.homeLimitProviders, limitAccountProfiles]
   );
   const homeElement = useRef<HTMLElement>(null);
   const layoutPointer = useRef<LayoutPointerState | null>(null);
@@ -281,8 +284,10 @@ export function HomeZone({
     if (widgetId === "core.limits") {
       return (
         <section
-          className={`tile agent-overview limits-list ${home.limitRows.length >= 4 ? "limits-list--dense" : ""}`}
+          className={`tile agent-overview limits-list ${home.limitRows.length >= 4 ? "limits-list--dense" : ""}${home.limitRows.some(row => row.accountProfileId) ? " limits-list--accounts" : ""}`}
           aria-label={t(locale, "modelLimits")}
+          data-wheel-owner="local"
+          data-canvas-wheel-priority="local"
           style={{ "--limit-rows": Math.max(home.limitRows.length, 1) } as React.CSSProperties}
         >
           {home.limitRows.length === 0 ? (
@@ -291,7 +296,7 @@ export function HomeZone({
               {t(locale, "noVisibleLimits")}
             </button>
           ) : home.limitRows.map((row) => (
-            <LimitRow onOpenSettings={onOpenSettings} key={row.provider} row={row} locale={locale} now={now.getTime()} />
+            <LimitRow onOpenSettings={onOpenSettings} key={`${row.provider}:${row.accountProfileId ?? "default"}`} row={row} locale={locale} now={now.getTime()} />
           ))}
         </section>
       );
@@ -479,6 +484,7 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
           : limitReasonLabel(row.reason, locale);
   const accessibleLabel = [
     providerLabel,
+    row.accountProfileName,
     meta,
     stateLabel !== meta ? stateLabel : null
   ]
@@ -488,10 +494,11 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
   const multiBuckets = row.buckets && row.buckets.length > 1 ? row.buckets : null;
 
   return (
-    <article className={`limit-row limit-row--${row.state}${multiBuckets ? " limit-row--multi" : ""}`} aria-label={accessibleLabel} title={accessibleLabel}>
+    <article className={`limit-row limit-row--${row.state}${multiBuckets ? " limit-row--multi" : ""}${row.accountProfileName ? " limit-row--account" : ""}`} aria-label={accessibleLabel} title={accessibleLabel}>
       <ProviderIcon provider={row.provider} size="medium" />
       {multiBuckets ? (
         <span className="limit-row__buckets">
+          {row.accountProfileName && <span className="limit-row__account-label">{row.accountProfileName}</span>}
           {multiBuckets.map((bucket) => (
             <span className="limit-row__bucket" key={bucket.id}>
               <span className="limit-row__bucket-head">
@@ -511,6 +518,7 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
         </span>
       ) : row.window ? (
         <span className="limit-row__metric">
+          {row.accountProfileName && <span className="limit-row__account-label">{row.accountProfileName}</span>}
           <span className="limit-row__summary">
             <span className="limit-row__share">
               <strong>{formatPercent(row.window.usedPercent, locale)}</strong>
@@ -522,7 +530,7 @@ function LimitRow({ row, locale, now, onOpenSettings }: { row: HomeLimitRow; loc
             <i className="limit-row__fill" style={{ width: `${row.window.usedPercent}%` }} />
           </span>
         </span>
-      ) : <span className="limit-row__empty">{stateLabel}
+      ) : <span className="limit-row__empty">{row.accountProfileName && <span className="limit-row__account-label">{row.accountProfileName}</span>}{stateLabel}
         {row.state !== "loading" && <button type="button" className="limits-settings-link"
           onClick={() => onOpenSettings({ section: "agents", label: "homeLimitProviders" })}>
           {t(locale, "limitsSettingsPath")}

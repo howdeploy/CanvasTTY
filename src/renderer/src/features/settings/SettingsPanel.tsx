@@ -88,6 +88,7 @@ import {
   AGENT_PROVIDERS,
   LIMIT_PROVIDERS,
   PROVIDERS,
+  hasConfiguredAccountCli,
   resolveHomeLimitProviders,
   resolveHomeLauncherProviders,
   setHomeLimitProviderEnabled,
@@ -115,6 +116,7 @@ import { AgentHooksSettings } from "./AgentHooksSettings";
 import { PluginServicesSettings } from "./PluginServicesSettings";
 import { ProviderSecretsSettings } from "./ProviderSecretsSettings";
 import { ApiProfilesSettings } from "./ApiProfilesSettings";
+import { AgentAccountProfilesSettings } from "./AgentAccountProfilesSettings";
 import { AboutSettings } from "./AboutSettings";
 import { setCanvasLauncherItemEnabled } from "../launcher/canvasLauncher";
 import { itemLabel } from "../launcher/QuickRadialMenu";
@@ -209,6 +211,8 @@ interface SettingsPanelProps {
   onClose(): void;
   onPresenceChange?(present: boolean): void;
   onChange(patch: Partial<AppSettings>): Promise<void>;
+  /** Explicit profile saves keep their form open when persistence fails. */
+  onPersist?(patch: Partial<AppSettings>): Promise<void>;
   onPreviewPlugin(sourceUrl: string): Promise<PluginInstallPreview>;
   onInstallPlugin(token: string, selectedModules: string[]): Promise<void>;
   onSearchPlugins(query: string): Promise<GithubPluginSearchResult[]>;
@@ -254,6 +258,7 @@ export function SettingsPanel({
   onClose,
   onPresenceChange,
   onChange,
+  onPersist,
   onPreviewPlugin,
   onInstallPlugin,
   onSearchPlugins,
@@ -307,7 +312,7 @@ export function SettingsPanel({
     } else if (targetSection === "agents") {
       if (subtab && ["launch", "launchers", "integrations"].includes(subtab)) {
         setAgentsTab(subtab as AgentsSubtab);
-      } else if (label === "homeLimitProviders" || label === "homeLauncherAgents" || label === "canvasLauncherItems" || label === "quickLauncher") {
+      } else if (label === "accountProfiles" || label === "homeLimitProviders" || label === "homeLauncherAgents" || label === "canvasLauncherItems" || label === "quickLauncher") {
         setAgentsTab("launchers");
       }
     } else if (targetSection === "devices" && subtab && ["canvasLink", "evenG2", "webCompanion"].includes(subtab)) {
@@ -1617,6 +1622,9 @@ export function SettingsPanel({
 
               {agentsTab === "launchers" && (
                 <>
+                  <SettingGroup layout="stacked" label={t(locale, "accountProfiles")} description={t(locale, "accountProfilesDescription")}>
+                    <AgentAccountProfilesSettings settings={settings} availability={agentAvailability} onChange={onPersist ?? onChange} />
+                  </SettingGroup>
                   <SettingGroup
                     layout="stacked"
                     label={t(locale, "homeZoneAgentsAndLimits")}
@@ -1630,7 +1638,10 @@ export function SettingsPanel({
                         <span>{t(locale, "homeLimitsColumn")}</span>
                       </div>
                       {AGENT_PROVIDERS.map((provider) => {
-                        if (!agentAvailability?.[provider]) return missingAgentRow(provider);
+                        const defaultCliAvailable = Boolean(agentAvailability?.[provider]);
+                        const launcherAvailable = defaultCliAvailable || hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "launcher");
+                        const limitsAvailable = defaultCliAvailable || hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "limits");
+                        if (!launcherAvailable && !limitsAvailable) return missingAgentRow(provider);
                         const launcherEnabled = homeLauncherProviders.includes(provider);
                         const supportsLimits = (LIMIT_PROVIDERS as readonly string[]).includes(provider);
                         const limitProvider = provider as LimitProviderId;
@@ -1640,9 +1651,11 @@ export function SettingsPanel({
                             <span className="agent-launcher-settings__identity">
                               <ProviderIcon provider={provider} size="small" />
                               <strong>{PROVIDERS[provider].label}</strong>
+                              {!defaultCliAvailable && <small>{t(locale, "accountProfileConfiguredCli")}</small>}
                             </span>
                             <SlToggleSwitch
                               checked={launcherEnabled}
+                              disabled={!launcherAvailable}
                               ariaLabel={`${PROVIDERS[provider].label} — ${t(locale, "homeLauncherColumn")}`}
                               title={launcherEnabled ? t(locale, "on") : t(locale, "off")}
                               onChange={(next) => void onChange({
@@ -1661,6 +1674,7 @@ export function SettingsPanel({
                             {supportsLimits ? (
                               <SlToggleSwitch
                                 checked={limitsEnabled}
+                                disabled={!limitsAvailable}
                                 ariaLabel={`${PROVIDERS[provider].limitsLabel ?? PROVIDERS[provider].label} — ${t(locale, "homeLimitsColumn")}`}
                                 title={limitsEnabled ? t(locale, "on") : t(locale, "off")}
                                 onChange={(next) => void onChange({
@@ -1694,7 +1708,7 @@ export function SettingsPanel({
                     <div className="canvas-menu canvas-launcher-settings-menu">
                       <CanvasMenuLabel>{t(locale, "quickLauncherCount").replace("{count}", String(settings.radialLauncherItems.length))}</CanvasMenuLabel>
                       {RADIAL_LAUNCHER_ITEMS.map((item: RadialLauncherItemId) => {
-                        if (item !== "terminal" && item !== "note" && item !== "browser" && item !== "settings" && !agentAvailability?.[item]) {
+                        if (item !== "terminal" && item !== "note" && item !== "browser" && item !== "settings" && !agentAvailability?.[item] && !hasConfiguredAccountCli(settings.agentAccountProfiles, item, "launcher")) {
                           return missingAgentRow(item);
                         }
                         const enabled = settings.radialLauncherItems.includes(item);

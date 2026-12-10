@@ -788,7 +788,7 @@ test("usage history is exposed only to the trusted main renderer and wired into 
   assert.ok(initialize.indexOf("usageHistory.start()") > loaded);
   assert.match(initialize, /const userDataPath = app\.getPath\("userData"\)/);
   assert.match(initialize, /usageHistory\.start\(\)/);
-  assert.match(initialize, /limits: async \(\) => withoutAccountScope\(await limitsService!\.get\(\)\)/);
+  assert.match(initialize, /limits: async \(\) => withoutAccountScope\(await limitsService!\.getDefault\(\)\)/);
   const shutdown = main.slice(main.indexOf("async function shutdownServices"), main.indexOf("async function openPluginWindow"));
   assert.ok(shutdown.indexOf("usageHistory?.dispose()") >= 0);
   assert.ok(shutdown.indexOf("usageHistory?.dispose()") < shutdown.indexOf("limitsService?.dispose()"));

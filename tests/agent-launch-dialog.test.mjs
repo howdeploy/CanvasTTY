@@ -145,3 +145,146 @@ test("project selection keeps the launch settings and favorites use shared state
   assert.equal(launches[0][2], "/a/same");
   assert.equal(launches[0][3], "agent");
 });
+
+function mountAccountDialog(t) {
+  const previousWindow = globalThis.window, previousDocument = globalThis.document;
+  globalThis.document = { activeElement: null, body: {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, canvasTTY: {
+    window: { platform: "linux" },
+    settings: { projectEnvironmentKey: async choice => JSON.stringify(choice), setProjectFavorite: async () => {} },
+    files: { registerRoot: async () => ({ available: false }) }
+  } };
+  t.after(() => { __unmount(); globalThis.window = previousWindow; globalThis.document = previousDocument; });
+  __reset();
+  const settings = new SettingsStore(tmpdir(), "en", "linux").get();
+  settings.lastDirectory = tmpdir();
+  const account = (id, provider, launcherEnabled = true) => ({ id, name: id, provider, homePath: `/accounts/${id}`, launcherEnabled, limitsEnabled: true });
+  settings.agentAccountProfiles = [
+    account("codex-one", "codex"), account("codex-two", "codex"),
+    account("codex-hidden", "codex", false), account("claude-work", "claude")
+  ];
+  const launches = [];
+  const props = { provider: "codex", settings, projectsAvailable: true, onClose() {}, onAcknowledge: async () => {},
+    onEnableAgentControl: async () => {}, onLaunch: async (...args) => launches.push(args) };
+  let tree;
+  const render = () => { __flush(); tree = __render(AgentLaunchDialog, props); return tree; };
+  render(); render();
+  return {
+    props, launches, render,
+    get tree() { return tree; },
+    select() { return findAll(tree, node => node.type?.name === "AccountProfilePicker")[0]; },
+    choose(id) { this.select().props.onChange(id); render(); },
+    submit() { findAll(tree, node => node.type === "button" && node.props.className === "launch-submit")[0].props.onClick(); },
+    environment(choice) { findAll(tree, node => typeof node.props?.onEnvironmentChange === "function")[0].props.onEnvironmentChange(choice); render(); render(); }
+  };
+}
+
+test("account picker offers matching enabled accounts and forwards the selected profile to launch", async (t) => {
+  const dialog = mountAccountDialog(t);
+  assert.deepEqual(dialog.select().props.profiles.map(profile => profile.id), ["codex-one", "codex-two"]);
+  dialog.choose("codex-two");
+  dialog.submit();
+  await tick();
+  assert.equal(dialog.launches.length, 1);
+  assert.equal(dialog.launches[0][0], "codex");
+  assert.equal(dialog.launches[0][6], "codex-two");
+});
+
+test("the launcher backdrop leaves the first dismissal to an open account menu", (t) => {
+  const dialog = mountAccountDialog(t);
+  let closed = 0, menuOpen = true;
+  dialog.props.onClose = () => { closed++; };
+  const backdrop = { querySelector: () => menuOpen ? {} : null };
+  dialog.render().props.onMouseDown({ target: backdrop, currentTarget: backdrop });
+  assert.equal(closed, 0, "an open popup owns the first backdrop click");
+  menuOpen = false;
+  dialog.render().props.onMouseDown({ target: backdrop, currentTarget: backdrop });
+  assert.equal(closed, 1, "a later backdrop click still closes the launcher");
+});
+
+test("local account choice clears for plugin environments and is not restored implicitly", async (t) => {
+  const dialog = mountAccountDialog(t);
+  dialog.choose("codex-two");
+  const environment = { pluginId: "remote-example", kind: "container", options: {} };
+  dialog.environment(environment);
+  assert.equal(dialog.select().props.disabled, true);
+  assert.equal(dialog.select().props.value, "");
+  dialog.submit();
+  await tick();
+  assert.deepEqual(dialog.launches[0][5], environment);
+  assert.equal(dialog.launches[0][6], undefined, "host account paths are never forwarded to another runtime");
+  dialog.environment(null);
+  assert.equal(dialog.select().props.disabled, false);
+  assert.equal(dialog.select().props.value, "", "returning to local runtime requires an explicit account choice");
+});
+
+test("changing account owner keeps the stale selection until an explicit choice", async (t) => {
+  const dialog = mountAccountDialog(t);
+  dialog.choose("codex-one");
+  dialog.props.duoAccounts = { workspaceId: "host-room", canManage: true,
+    catalog: { profiles: [{ id: "codex-one", name: "Host one", provider: "codex", launcherEnabled: true, limitsEnabled: true, available: true, revision: "host-revision" }], limitProviders: [], limits: null } };
+  dialog.render(); dialog.render();
+  assert.equal(dialog.select().props.value, "codex-one");
+  assert.match(dialog.select().props.unavailableReason, /changed/);
+  dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 0);
+  dialog.choose("codex-one");
+  dialog.submit(); await tick();
+  assert.equal(dialog.launches[0][6], "codex-one");
+  assert.equal(dialog.launches[0][7], "host-revision");
+});
+
+test("switching agent resets the account picker to that CLI's default", (t) => {
+  const dialog = mountAccountDialog(t);
+  dialog.choose("codex-two");
+  dialog.props.provider = "claude";
+  dialog.render(); dialog.render();
+  assert.equal(dialog.select().props.value, "");
+  assert.deepEqual(dialog.select().props.profiles.map(profile => profile.id), ["claude-work"]);
+});
+
+test("host profile replacement, removal, disablement and workspace changes require explicit reselection", async t => {
+  const dialog = mountAccountDialog(t);
+  const hostProfile = { id: "codex-one", name: "Host A", provider: "codex", launcherEnabled: true, limitsEnabled: true, available: true, revision: "r1" };
+  dialog.props.duoAccounts = { workspaceId: "room", canManage: true, catalog: { profiles: [hostProfile], limitProviders: [], limits: null } };
+  dialog.render(); dialog.choose("codex-one");
+  hostProfile.name = "Renamed host";
+  dialog.render();
+  assert.equal(dialog.select().props.profiles[0].name, "Renamed host");
+  assert.equal(dialog.select().props.unavailableReason, undefined);
+  for (const change of [() => { hostProfile.revision = "r2"; }, () => { hostProfile.launcherEnabled = false; },
+    () => { dialog.props.duoAccounts.catalog.profiles = []; }, () => { dialog.props.duoAccounts.workspaceId = "other-room"; }]) {
+    change(); dialog.render(); dialog.submit(); await tick();
+    assert.equal(dialog.launches.length, 0);
+    assert.equal(dialog.select().props.value, "codex-one");
+  }
+  dialog.choose(""); dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 1);
+  assert.equal(dialog.launches[0][6], undefined);
+});
+
+test("older Duo hosts never offer guest-local accounts and show an explicit unsupported message", t => {
+  const dialog = mountAccountDialog(t);
+  dialog.props.duoAccounts = { workspaceId: "old-room", canManage: true };
+  dialog.render();
+  assert.deepEqual(dialog.select().props.profiles, []);
+  assert.equal(dialog.select().props.disabled, true);
+  assert.match(dialog.select().props.unavailableReason, /does not support/);
+});
+
+test("a redundant environment-section null notification cannot clear a stale account after leaving Duo", async t => {
+  const dialog = mountAccountDialog(t);
+  dialog.props.duoAccounts = { workspaceId: "host-room", canManage: true,
+    catalog: { profiles: [{ id: "codex-one", name: "Host one", provider: "codex", launcherEnabled: true, limitsEnabled: true, available: true, revision: "host-revision" }], limitProviders: [], limits: null } };
+  dialog.render(); dialog.choose("codex-one");
+  delete dialog.props.duoAccounts;
+  dialog.render();
+  dialog.environment(null); // LaunchOptionsSection's real mount notification.
+  assert.equal(dialog.select().props.value, "codex-one");
+  assert.match(dialog.select().props.unavailableReason, /changed/);
+  dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 0);
+  dialog.choose(""); dialog.submit(); await tick();
+  assert.equal(dialog.launches.length, 1);
+  assert.equal(dialog.launches[0][6], undefined);
+});

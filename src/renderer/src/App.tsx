@@ -713,11 +713,21 @@ export function App(): React.JSX.Element {
 
     const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
       if (!active) return;
+      if (
+        inFlightSettingsSavesRef.current > 0
+        && settingsSaveSequenceRef.current > minFallbackSettingsSequenceRef.current
+      ) {
+        if (
+          skippedSavedSettingsRef.current === null
+          || skippedSavedSettingsRef.current.sequence === minFallbackSettingsSequenceRef.current
+        ) {
+          skippedSavedSettingsRef.current = { sequence: minFallbackSettingsSequenceRef.current, settings: next };
+        }
+        return;
+      }
+      minFallbackSettingsSequenceRef.current = settingsSaveSequenceRef.current;
       skippedSavedSettingsRef.current = null;
       latestSettingsSaveFailedRef.current = false;
-      if (inFlightSettingsSavesRef.current === 0) {
-        minFallbackSettingsSequenceRef.current = settingsSaveSequenceRef.current;
-      }
       setSettings(next);
     });
     void loadCriticalSnapshot(window.canvasTTY)

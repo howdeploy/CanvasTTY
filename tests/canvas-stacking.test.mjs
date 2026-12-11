@@ -15,7 +15,12 @@ import {
   snapTargetGetters,
   reconcileCanvasLayerOrder
 } from "../src/renderer/src/features/workspace/canvasStacking.ts";
-import { canvasWorldRect } from "../src/renderer/src/features/workspace/canvasSelectionGesture.ts";
+import {
+  CANVAS_GROUP_DRAG_POINTER_ATTR,
+  boundsChanged,
+  canvasWorldRect,
+  isGroupDragCapture
+} from "../src/renderer/src/features/workspace/canvasSelectionGesture.ts";
 import { MAX_BROWSER_CARD_OCCLUSIONS } from "../src/shared/browserViewportCoverage.ts";
 
 const bounds = (x, y, width = 200, height = 120) => ({
@@ -134,27 +139,104 @@ test("per-session canvas state forgets closed sessions and keeps its identity wh
   assert.match(source, /setMasterPixelSkinSessionIds\(\(current\) => keepLiveIds\(current, liveSessionIds\)\)/u);
 });
 
-test("a drag or resize cancelled by lost pointer capture snaps the card back to its saved bounds", async () => {
+test("a drag or resize interrupted by lost pointer capture commits moved bounds and reverts only on group-drag takeover", async () => {
   const read = (path) => readFile(new URL(`../src/renderer/src/features/${path}`, import.meta.url), "utf8");
   const card = await read("terminal/TerminalCard.tsx");
   for (const name of ["cancelDrag", "cancelResize"]) {
     const body = card.slice(card.indexOf(`const ${name} = `), card.indexOf("};", card.indexOf(`const ${name} = `)));
-    const state = { current: { pointerId: 1 } };
     const saved = bounds(10, 20);
+    const moved = bounds(80, 90);
+    const state = { current: { pointerId: 1, startBounds: saved } };
+    const liveBounds = { current: moved };
     const applied = [];
-    const cancel = new Function("dragState", "resizeState", "session", "applyLiveBounds", "stopDuoDragStream",
-      `${stripTypeScriptTypes(`${body}};`)} return ${name};`)(state, state, saved, value => applied.push(value), () => {});
+    const committed = [];
+    const cancel = new Function(
+      "dragState", "resizeState", "deferredBounds", "liveBounds", "session", "applyLiveBounds", "stopDuoDragStream",
+      "onBoundsChange", "boundsChanged", "isGroupDragCapture",
+      `${stripTypeScriptTypes(`${body}};`)} return ${name};`
+    )(
+      state, state, { current: null }, liveBounds, { id: "s1", ...saved }, value => applied.push(value), () => {},
+      (id, next) => committed.push({ id, bounds: next }), boundsChanged, isGroupDragCapture
+    );
     cancel({ pointerId: 2 });
-    assert.deepEqual(applied, [], `${name}: another pointer cannot cancel`);
+    assert.deepEqual(committed, [], `${name}: another pointer cannot end the gesture`);
     cancel({ pointerId: 1 });
-    assert.deepEqual(applied, [saved], `${name}: restore saved bounds`);
+    assert.deepEqual(committed, [{ id: "s1", bounds: moved }], `${name}: commits moved bounds`);
+    assert.deepEqual(applied, []);
     assert.equal(state.current, null);
     cancel();
-    assert.deepEqual(applied, [saved], `${name}: an ended gesture is untouched`);
+    assert.deepEqual(committed, [{ id: "s1", bounds: moved }], `${name}: an ended gesture is untouched`);
+
+    if (name === "cancelDrag") {
+      state.current = { pointerId: 1, startBounds: saved };
+      liveBounds.current = moved;
+      cancel({
+        pointerId: 1,
+        currentTarget: {
+          closest: (selector) => selector === `[${CANVAS_GROUP_DRAG_POINTER_ATTR}]`
+            ? { getAttribute: (attr) => attr === CANVAS_GROUP_DRAG_POINTER_ATTR ? "1" : null }
+            : null
+        }
+      });
+      assert.deepEqual(applied, [saved], "cancelDrag: group-drag takeover restores startBounds");
+      assert.equal(committed.length, 1, "cancelDrag: group-drag takeover does not commit separately");
+    }
   }
   const region = await read("workspace/CanvasRegionCard.tsx");
   const cancelDrag = region.slice(region.indexOf("const cancelDrag = "), region.indexOf("};", region.indexOf("const cancelDrag = ")));
-  assert.match(cancelDrag, /applyBounds\(\{ position: region\.position, size: region\.size \}\)/u);
+  assert.match(cancelDrag, /boundsChanged\(state\.startBounds, liveBounds\.current\)/u);
+  assert.match(cancelDrag, /onBoundsChange\(region\.id, liveBounds\.current, "move"\)/u);
+  assert.match(cancelDrag, /onMovePreview\(region\.id, null\)/u);
+});
+
+test("Duo drag previews yield to session bounds regardless of commit order", async () => {
+  const source = (await readFile(new URL("../src/renderer/src/features/terminal/TerminalCard.tsx", import.meta.url), "utf8")).replaceAll("\r\n", "\n");
+  const start = source.indexOf("const remoteDragging = ");
+  const effects = source.slice(start, source.indexOf("  useEffect(() => {\n    return () => {", start));
+  const render = new Function(
+    "session", "remoteDrag", "useEffect", "remoteDragMotion", "liveBounds", "card", "setPosition", "setSize",
+    "requestAnimationFrame", "cancelAnimationFrame",
+    `const dragState = {}, resizeState = {}, deferredBounds = {}, fullscreen = false;
+     ${stripTypeScriptTypes(effects)}`
+  );
+  const initial = bounds(10, 20);
+  const preview = { x: 120, y: 150 };
+  for (const order of ["before", "together", "after", "return"]) {
+    const saved = order === "return" ? initial : bounds(90, 80, 320, 240);
+    const live = { current: initial };
+    const motion = { current: {} };
+    const card = { current: { style: {} } };
+    const state = { ...initial };
+    const dependencies = [];
+    let frame;
+    function update(session, drag) {
+      let index = 0;
+      function useEffect(effect, deps) {
+        const previous = dependencies[index];
+        dependencies[index++] = deps;
+        if (!previous || deps.some((value, i) => value !== previous[i])) effect();
+      }
+      render(session, drag, useEffect, motion, live, card,
+        position => { state.position = position; }, size => { state.size = size; },
+        tick => { frame = tick; return 1; }, () => { frame = null; });
+    }
+    update(initial, preview);
+    frame(performance.now() + 16);
+    assert.match(card.current.style.transform, /^translate3d\(/u);
+    if (order === "before") update(saved, preview);
+    assert.deepEqual(live.current, initial);
+    const atEnd = order === "after" ? initial : saved;
+    update(atEnd, undefined);
+    assert.equal(frame, null);
+    assert.equal(card.current.style.transform, `translate(${atEnd.position.x}px, ${atEnd.position.y}px)`, order);
+    if (order === "after") {
+      assert.deepEqual(live.current, initial);
+      assert.deepEqual(state, initial);
+      update(saved, undefined);
+    }
+    assert.deepEqual(live.current, saved, order);
+    assert.deepEqual(state, saved, order);
+  }
 });
 
 test("snap targets are built only when a card's drag starts, from the layout of that moment", async () => {

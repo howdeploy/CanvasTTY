@@ -1,4 +1,5 @@
 import type { CameraState, Point, SessionBounds } from "../../../../shared/contracts";
+import { boundsEqual } from "./canvasStacking.ts";
 
 /** Client pixels a gesture must travel before it counts as a drag, not a click. */
 export const CANVAS_DRAG_THRESHOLD = 3;
@@ -165,6 +166,23 @@ export function advanceCanvasGroupDrag(
   if (drag.pointerId !== pointer.pointerId || drag.active) return drag;
   if (!pastCanvasDragThreshold(drag.startClient, { x: pointer.clientX, y: pointer.clientY })) return drag;
   return { ...drag, active: true };
+}
+
+/** Attribute on the canvas viewport naming the pointer currently owned by a group drag. */
+export const CANVAS_GROUP_DRAG_POINTER_ATTR = "data-canvas-group-drag-pointer-id";
+
+/** Returns true when a workspace group drag owns this pointer and took over capture from a card. */
+export function isGroupDragCapture(
+  event?: { pointerId: number; currentTarget?: { closest?: (selector: string) => Element | null } | null }
+): boolean {
+  if (!event) return false;
+  const host = event.currentTarget?.closest?.(`[${CANVAS_GROUP_DRAG_POINTER_ATTR}]`);
+  return host?.getAttribute?.(CANVAS_GROUP_DRAG_POINTER_ATTR) === String(event.pointerId);
+}
+
+/** True when position or size changed between two bounds snapshots. */
+export function boundsChanged(before: SessionBounds, after: SessionBounds): boolean {
+  return !boundsEqual(before, after);
 }
 
 /**

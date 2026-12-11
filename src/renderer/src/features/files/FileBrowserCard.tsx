@@ -11,7 +11,7 @@ import { FILE_CARD_MIN_SIZE, FILE_CARD_MAX_SIZE } from "../../../../shared/contr
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
-import { filesLayerId } from "../workspace/canvasSelectionGesture";
+import { boundsChanged, filesLayerId, isGroupDragCapture } from "../workspace/canvasSelectionGesture";
 import { filesCanvasWidgetId } from "../workspace/canvasWidgetFocus";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
 import { buildFileTree, flattenFileTree, type FileTreeNode } from "./fileTree";
@@ -244,6 +244,7 @@ export function FileBrowserCard({
   const [position, setPosition] = useState(initialBounds.position);
   const [size, setSize] = useState(initialBounds.size);
   const liveBounds = useRef<SessionBounds>(initialBounds);
+  const deferredBounds = useRef<SessionBounds | null>(null);
   const summaryMode = zoom < 0.5;
   const summaryScale = summaryMode ? Math.min(2.5, Math.max(1, 0.5 / zoom)) : 1;
 
@@ -276,6 +277,11 @@ export function FileBrowserCard({
 
   useEffect(() => {
     const next = constrainFileBrowserResize({ position: bounds.position, size: bounds.size }, "se");
+    if (dragState.current || resizeState.current) {
+      deferredBounds.current = next;
+      return;
+    }
+    deferredBounds.current = null;
     liveBounds.current = next;
     setPosition(next.position);
     setSize(next.size);
@@ -291,9 +297,27 @@ export function FileBrowserCard({
     setSize(next.size);
   };
 
+  const reconcileDeferredBounds = (): void => {
+    if (dragState.current || resizeState.current || !deferredBounds.current) return;
+    const next = deferredBounds.current;
+    deferredBounds.current = null;
+    applyBounds(next);
+  };
+
+  const finishGesture = (startBounds: SessionBounds): void => {
+    if (boundsChanged(startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onChangeBounds(liveBounds.current);
+    } else if (deferredBounds.current) {
+      reconcileDeferredBounds();
+    } else {
+      onChangeBounds(liveBounds.current);
+    }
+  };
+
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, [data-file-action]")) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -321,35 +345,52 @@ export function FileBrowserCard({
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (dragState.current?.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.type === "pointercancel") {
       cancelDrag(event);
       return;
     }
     drag(event, true);
     dragState.current = null;
-    onChangeBounds(liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
     const state = dragState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
-    applyBounds(state.startBounds);
+    if (isGroupDragCapture(event)) {
+      const restore = deferredBounds.current ?? state.startBounds;
+      deferredBounds.current = null;
+      applyBounds(restore);
+      return;
+    }
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onChangeBounds(liveBounds.current);
+      return;
+    }
+    reconcileDeferredBounds();
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
     const state = resizeState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
-    applyBounds(state.startBounds);
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onChangeBounds(liveBounds.current);
+      return;
+    }
+    reconcileDeferredBounds();
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,
@@ -392,7 +433,8 @@ export function FileBrowserCard({
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (resizeState.current?.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type === "pointercancel") {
@@ -401,7 +443,7 @@ export function FileBrowserCard({
     }
     resize(event, true);
     resizeState.current = null;
-    onChangeBounds(liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const effectiveError = pathError ?? error;

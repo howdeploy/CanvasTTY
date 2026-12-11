@@ -4,6 +4,7 @@ import type { LocaleId, Point, SessionBounds, StickyNote } from "../../../../sha
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 import { snapMove, snapResize, type ResizeDirection } from "../workspace/snap";
+import { boundsChanged, isGroupDragCapture } from "../workspace/canvasSelectionGesture";
 import {
   constrainStickyNoteResize,
   MAX_STICKY_NOTE_SIZE,
@@ -66,14 +67,19 @@ export function StickyNoteCard({
   const onTextChangeRef = useRef(onTextChange);
   const initialBounds = { position: note.position, size: note.size };
   const liveBounds = useRef<SessionBounds>(initialBounds);
+  const deferredBounds = useRef<SessionBounds | null>(null);
   const [position, setPosition] = useState(note.position);
   const [size, setSize] = useState(note.size);
   const [text, setText] = useState(note.text);
   onTextChangeRef.current = onTextChange;
 
   useEffect(() => {
-    if (dragState.current || resizeState.current) return;
     const bounds = { position: note.position, size: note.size };
+    if (dragState.current || resizeState.current) {
+      deferredBounds.current = bounds;
+      return;
+    }
+    deferredBounds.current = null;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
@@ -129,11 +135,29 @@ export function StickyNoteCard({
     setSize(bounds.size);
   };
 
+  const reconcileDeferredBounds = (): void => {
+    if (dragState.current || resizeState.current || !deferredBounds.current) return;
+    const next = deferredBounds.current;
+    deferredBounds.current = null;
+    applyBounds(next);
+  };
+
+  const finishGesture = (startBounds: SessionBounds): void => {
+    if (boundsChanged(startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(note.id, liveBounds.current);
+    } else if (deferredBounds.current) {
+      reconcileDeferredBounds();
+    } else {
+      onBoundsChange(note.id, liveBounds.current);
+    }
+  };
+
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
     if (event.button !== 0 || (event.target as HTMLElement).closest("button, input, textarea")) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
@@ -158,7 +182,8 @@ export function StickyNoteCard({
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (dragState.current?.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type === "pointercancel") {
@@ -167,30 +192,47 @@ export function StickyNoteCard({
     }
     drag(event, true);
     dragState.current = null;
-    onBoundsChange(note.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
-  // A group drag takes pointer capture without a pointerup; drop local state so a
-  // later hover cannot act on it.
+  // A group drag takes pointer capture without a pointerup; drop local state and restore
+  // the pre-drag bounds so the group preview is not doubled. Other capture losses or
+  // pointercancel commit the last valid live bounds instead of reverting the move.
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
     const state = dragState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
-    applyBounds(state.startBounds);
+    if (isGroupDragCapture(event)) {
+      const restore = deferredBounds.current ?? state.startBounds;
+      deferredBounds.current = null;
+      applyBounds(restore);
+      return;
+    }
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(note.id, liveBounds.current);
+      return;
+    }
+    reconcileDeferredBounds();
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
     const state = resizeState.current;
     if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
-    applyBounds(state.startBounds);
+    if (boundsChanged(state.startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(note.id, liveBounds.current);
+      return;
+    }
+    reconcileDeferredBounds();
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,
@@ -232,7 +274,8 @@ export function StickyNoteCard({
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (resizeState.current?.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     event.preventDefault();
     event.stopPropagation();
     if (event.type === "pointercancel") {
@@ -241,7 +284,7 @@ export function StickyNoteCard({
     }
     resize(event, true);
     resizeState.current = null;
-    onBoundsChange(note.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const wheelAttributes = stickyNoteWheelAttributes(note.id);

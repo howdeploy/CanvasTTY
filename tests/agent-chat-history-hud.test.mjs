@@ -25,7 +25,7 @@ const { outputFiles } = await build({
     contents: 'export { AgentChatHistoryHud } from "./src/renderer/src/features/workspace/AgentChatHistoryHud.tsx"; export { reset, render } from "react";',
     resolveDir: process.cwd(), loader: "ts"
   },
-  jsx: "automatic", bundle: true, platform: "node", format: "esm", write: false, loader: { ".svg": "text" },
+  jsx: "automatic", bundle: true, platform: "node", format: "esm", write: false, loader: { ".svg": "text", ".png": "text", ".ico": "text" },
   plugins: [{ name: "hud-react", setup(builder) {
     builder.onResolve({ filter: /^react(\/jsx-runtime)?$/ }, () => ({ path: "react", namespace: "hud-react" }));
     builder.onLoad({ filter: /.*/, namespace: "hud-react" }, () => ({ contents: react, loader: "js" }));

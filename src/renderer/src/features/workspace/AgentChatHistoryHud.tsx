@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AgentChatHistoryItem, AgentChatHistoryPage, AgentChatHistoryProviderId, AppSettings, SessionSnapshot } from "../../../../shared/contracts";
 import { PROVIDER_LABELS } from "../../../../shared/providerCatalog";
+import { ProviderIcon } from "../../components/ProviderIcon";
 import { UiIcon } from "../../components/UiIcon";
 import { t } from "../../lib/i18n";
 
@@ -26,9 +27,27 @@ const ACTIVITY_WINDOWS: Record<Exclude<ActivityFilter, "all">, number> = {
   week: 7 * 24 * 60 * 60 * 1000
 };
 
+const ACTIVITY_OPTIONS: { value: ActivityFilter; labelKey: "agentChatHistoryActivityDay" | "agentChatHistoryActivityWeek" | "agentChatHistoryActivityAll" }[] = [
+  { value: "day", labelKey: "agentChatHistoryActivityDay" },
+  { value: "week", labelKey: "agentChatHistoryActivityWeek" },
+  { value: "all", labelKey: "agentChatHistoryActivityAll" }
+];
+
 function projectLabel(cwd: string | null, unknownLabel: string): string {
   if (!cwd) return unknownLabel;
   return cwd.split(/[/\\]/).filter(Boolean).at(-1) ?? cwd;
+}
+
+function formatActivityTime(timestamp: number, locale: string): string {
+  const date = new Date(timestamp);
+  const now = new Date();
+  if (date.getFullYear() === now.getFullYear() && date.getMonth() === now.getMonth() && date.getDate() === now.getDate()) {
+    return date.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" });
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return date.toLocaleString(locale, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  }
+  return date.toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" });
 }
 
 export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResume }: AgentChatHistoryHudProps): React.JSX.Element {
@@ -193,8 +212,10 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
     }
   };
 
+  const visibleCount = useMemo(() => groups.reduce((total, group) => total + group.items.length, 0), [groups]);
+
   return (
-    <section className="agent-chat-history" aria-label={t(locale, "agentChatHistory")}
+    <section className={`agent-chat-history${collapsed ? " agent-chat-history--collapsed" : ""}`} aria-label={t(locale, "agentChatHistory")}
       data-canvas-widget-id="agent-chat-history" data-canvas-widget-focusable="false"
       onPointerEnter={() => { if (settings.agentChatHistoryExpandMode === "hover") setCollapsed(false); }}
       onClick={(event) => {
@@ -204,83 +225,120 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
       <header className="agent-chat-history__header">
         <button className="agent-chat-history__title" type="button" onClick={() => setCollapsed((current) => !current)}
           aria-expanded={!collapsed} aria-controls="agent-chat-history-body">
+          <span className={`agent-chat-history__chevron${collapsed ? " agent-chat-history__chevron--collapsed" : ""}`}>
+            <UiIcon name="chevron" size="1em" />
+          </span>
           <strong>{t(locale, "agentChatHistory")}</strong>
+          {visibleCount > 0 && <span className="agent-chat-history__count">{visibleCount}</span>}
         </button>
         <div className="agent-chat-history__actions">
           <button type="button" disabled={refreshing || resuming !== null} onClick={() => void refresh()}
             title={t(locale, "agentChatHistoryRefresh")} aria-label={t(locale, "agentChatHistoryRefresh")}>
-            <UiIcon name={refreshing ? "working" : "reload"} size="1.23em" />
+            <UiIcon name={refreshing ? "working" : "reload"} size="1.15em" />
           </button>
           <button type="button" disabled={groups.length === 0} onClick={collapseAllProjects}
             title={t(locale, "agentChatHistoryCollapseAll")} aria-label={t(locale, "agentChatHistoryCollapseAll")}>
-            <UiIcon name="minus" size="1.23em" />
+            <UiIcon name="minus" size="1.15em" />
           </button>
         </div>
       </header>
       <div className="agent-chat-history__body" id="agent-chat-history-body" hidden={collapsed}>
         <div className="agent-chat-history__filters">
-          <input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
-            placeholder={t(locale, "agentChatHistorySearchPlaceholder")} aria-label={t(locale, "agentChatHistorySearch")} />
-          <select value={activityFilter}
-            onInput={(event) => changeActivityFilter(event.currentTarget.value as ActivityFilter)}
-            onChange={(event) => changeActivityFilter(event.target.value as ActivityFilter)}
-            aria-label={t(locale, "agentChatHistoryActivity")}>
-            <option value="day">{t(locale, "agentChatHistoryActivityDay")}</option>
-            <option value="week">{t(locale, "agentChatHistoryActivityWeek")}</option>
-            <option value="all">{t(locale, "agentChatHistoryActivityAll")}</option>
-          </select>
+          <label className="agent-chat-history__search">
+            <span className="agent-chat-history__search-icon" aria-hidden="true">
+              <UiIcon name="search" size="1.05em" />
+            </span>
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)}
+              placeholder={t(locale, "agentChatHistorySearchPlaceholder")} aria-label={t(locale, "agentChatHistorySearch")} />
+            {query && (
+              <button type="button" className="agent-chat-history__search-clear" onClick={() => setQuery("")}
+                aria-label={t(locale, "cancel")}>
+                <UiIcon name="close" size=".95em" />
+              </button>
+            )}
+          </label>
+          <div className="agent-chat-history__segmented" role="group" aria-label={t(locale, "agentChatHistoryActivity")}>
+            {ACTIVITY_OPTIONS.map((option) => {
+              const label = t(locale, option.labelKey);
+              return (
+                <button key={option.value} type="button" aria-pressed={activityFilter === option.value}
+                  title={label} onClick={() => changeActivityFilter(option.value)}>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
         <div className="agent-chat-history__tabs" role="tablist" aria-label={t(locale, "agentChatHistory")}>
           {providers.map((id) => (
             <button key={id} id={`agent-chat-history-tab-${id}`} type="button" role="tab" aria-selected={provider === id}
-              aria-controls="agent-chat-history-list" onClick={() => setProvider(id)}>{PROVIDER_LABELS[id]}</button>
+              aria-controls="agent-chat-history-list" onClick={() => setProvider(id)}>
+              <ProviderIcon provider={id} size="small" />
+              <span>{PROVIDER_LABELS[id]}</span>
+            </button>
           ))}
         </div>
         <div className="agent-chat-history__list" ref={list} id="agent-chat-history-list" role="tabpanel"
           aria-labelledby={provider ? `agent-chat-history-tab-${provider}` : undefined} aria-busy={loading} tabIndex={0}>
-          {providers.length === 0 && !error && <p>{t(locale, "agentChatHistoryNoProviders")}</p>}
+          {providers.length === 0 && !error && <p className="agent-chat-history__empty">{t(locale, "agentChatHistoryNoProviders")}</p>}
           {error && <p className="agent-chat-history__error" role="alert">{error}</p>}
           {visiblePages.map((entry) => (
             <div key={entry.provider}>
               {entry.error && <p className="agent-chat-history__error" role="alert">{PROVIDER_LABELS[entry.provider]}: {entry.error}</p>}
-              {entry.warning && <p role="status">{PROVIDER_LABELS[entry.provider]}: {entry.warning}</p>}
+              {entry.warning && <p className="agent-chat-history__notice" role="status">{PROVIDER_LABELS[entry.provider]}: {entry.warning}</p>}
             </div>
           ))}
           {visiblePages.length > 0 && groups.length === 0 && !error && !loading && !visiblePages.some((entry) => entry.error)
-            && <p>{t(locale, searching || items.length > 0 ? "agentChatHistoryNoMatches" : "agentChatHistoryEmpty")}</p>}
-          {groups.map((group) => (
-            <section className="agent-chat-history__project" key={group.key}>
-              <button type="button" className="agent-chat-history__project-toggle"
-                aria-expanded={!isProjectCollapsed(group)} title={group.cwd ?? undefined}
-                onClick={() => setCollapsedProjects((current) => {
-                  const next = new Map(current);
-                  next.set(group.key, !isProjectCollapsed(group));
-                  return next;
-                })}>
-                <UiIcon name={isProjectCollapsed(group) ? "plus" : "minus"} size="1em" />
-                <strong>{group.label}</strong><small>{group.items.length}</small>
-              </button>
-              {group.items.map((item) => {
-                const activeSession = activeHistorySessions.get(`${item.provider}:${item.id}`);
-                if (isProjectCollapsed(group) && !activeSession) return null;
-                const working = activeSession?.status === "working";
-                return (
-                <div key={`${item.provider}:${item.id}`}>
-                  <button type="button" className={`agent-chat-history__item${activeSession ? " is-active" : ""}`} disabled={resuming !== null}
-                    title={`${t(locale, activeSession ? "agentChatHistoryFocus" : "agentChatHistoryResume")} · ${item.id}`}
-                    onClick={() => activeSession ? onFocusSession(activeSession) : void resume(item)}>
-                    <strong>{item.title}</strong>
-                    {searchAllAgents && <span>{PROVIDER_LABELS[item.provider]}</span>}
-                    {activeSession && <span className="agent-chat-history__active">{t(locale, working ? "agentChatHistoryWorking" : "agentChatHistoryOpen")}</span>}
-                    <time dateTime={new Date(item.lastActivityAt).toISOString()}>{new Date(item.lastActivityAt).toLocaleString(locale)}</time>
-                    <span title={item.cwd ?? undefined}>{item.cwd ?? t(locale, "agentChatHistoryUnknownDirectory")}</span>
-                  </button>
-                  {rowError?.id === item.id && rowError.provider === item.provider && <p className="agent-chat-history__error" role="alert">{rowError.message}</p>}
-                </div>
-                );
-              })}
-            </section>
-          ))}
+            && <p className="agent-chat-history__empty">{t(locale, searching || items.length > 0 ? "agentChatHistoryNoMatches" : "agentChatHistoryEmpty")}</p>}
+          {groups.map((group) => {
+            const projectCollapsed = isProjectCollapsed(group);
+            return (
+              <section className="agent-chat-history__project" key={group.key}>
+                <button type="button" className="agent-chat-history__project-toggle"
+                  aria-expanded={!projectCollapsed} title={group.cwd ?? undefined}
+                  onClick={() => setCollapsedProjects((current) => {
+                    const next = new Map(current);
+                    next.set(group.key, !projectCollapsed);
+                    return next;
+                  })}>
+                  <span className={`agent-chat-history__chevron${projectCollapsed ? " agent-chat-history__chevron--collapsed" : ""}`}>
+                    <UiIcon name="chevron" size=".95em" />
+                  </span>
+                  <UiIcon name={projectCollapsed ? "folder" : "folder-open"} size="1em" />
+                  <strong>{group.label}</strong>
+                  <small>{group.items.length}</small>
+                </button>
+                {group.items.map((item) => {
+                  const activeSession = activeHistorySessions.get(`${item.provider}:${item.id}`);
+                  if (projectCollapsed && !activeSession) return null;
+                  const working = activeSession?.status === "working";
+                  const fullTime = new Date(item.lastActivityAt).toLocaleString(locale);
+                  const directoryLabel = item.cwd ?? t(locale, "agentChatHistoryUnknownDirectory");
+                  return (
+                    <div className="agent-chat-history__row" key={`${item.provider}:${item.id}`}>
+                      <button type="button" className={`agent-chat-history__item${activeSession ? " is-active" : ""}${working ? " is-working" : ""}`}
+                        disabled={resuming !== null}
+                        title={`${t(locale, activeSession ? "agentChatHistoryFocus" : "agentChatHistoryResume")} · ${directoryLabel} · ${item.id}`}
+                        onClick={() => activeSession ? onFocusSession(activeSession) : void resume(item)}>
+                        <strong>{item.title}</strong>
+                        {activeSession && (
+                          <span className={`agent-chat-history__active${working ? " agent-chat-history__active--working" : ""}`}>
+                            {t(locale, working ? "agentChatHistoryWorking" : "agentChatHistoryOpen")}
+                          </span>
+                        )}
+                        <span className="agent-chat-history__meta">
+                          <time dateTime={new Date(item.lastActivityAt).toISOString()} title={fullTime}>{formatActivityTime(item.lastActivityAt, locale)}</time>
+                          {searchAllAgents && <span className="agent-chat-history__provider">{PROVIDER_LABELS[item.provider]}</span>}
+                          {!group.cwd && <span className="agent-chat-history__cwd" title={directoryLabel}>{directoryLabel}</span>}
+                        </span>
+                      </button>
+                      {rowError?.id === item.id && rowError.provider === item.provider && <p className="agent-chat-history__error" role="alert">{rowError.message}</p>}
+                    </div>
+                  );
+                })}
+              </section>
+            );
+          })}
         </div>
       </div>
     </section>

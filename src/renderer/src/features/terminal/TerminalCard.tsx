@@ -516,17 +516,19 @@ function TerminalCardView({
     }
   };
 
+  const remoteDragging = Boolean(remoteDrag);
   useEffect(() => {
     const bounds = { position: session.position, size: session.size };
-    if (dragState.current || resizeState.current || remoteDragRef.current) {
-      if (dragState.current || resizeState.current) deferredBounds.current = bounds;
+    if (dragState.current || resizeState.current) {
+      deferredBounds.current = bounds;
       return;
     }
+    if (remoteDragging) return;
     deferredBounds.current = null;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
-  }, [session.position, session.size]);
+  }, [session.position, session.size, remoteDragging]);
 
   useEffect(() => {
     const motion = remoteDragMotion.current;
@@ -537,9 +539,11 @@ function TerminalCardView({
       }
       if (motion.active) {
         motion.active = false;
-        const settled = { x: motion.tx, y: motion.ty };
-        liveBounds.current = { position: settled, size: liveBounds.current.size };
-        setPosition(settled);
+        // React skips an unchanged transform when a drag returns to its start.
+        if (card.current && !fullscreen) {
+          const { x, y } = liveBounds.current.position;
+          card.current.style.transform = `translate(${x}px, ${y}px)`;
+        }
       }
       return;
     }

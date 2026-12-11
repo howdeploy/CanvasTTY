@@ -189,6 +189,56 @@ test("a drag or resize interrupted by lost pointer capture commits moved bounds 
   assert.match(cancelDrag, /onMovePreview\(region\.id, null\)/u);
 });
 
+test("Duo drag previews yield to session bounds regardless of commit order", async () => {
+  const source = (await readFile(new URL("../src/renderer/src/features/terminal/TerminalCard.tsx", import.meta.url), "utf8")).replaceAll("\r\n", "\n");
+  const start = source.indexOf("const remoteDragging = ");
+  const effects = source.slice(start, source.indexOf("  useEffect(() => {\n    return () => {", start));
+  const render = new Function(
+    "session", "remoteDrag", "useEffect", "remoteDragMotion", "liveBounds", "card", "setPosition", "setSize",
+    "requestAnimationFrame", "cancelAnimationFrame",
+    `const dragState = {}, resizeState = {}, deferredBounds = {}, fullscreen = false;
+     ${stripTypeScriptTypes(effects)}`
+  );
+  const initial = bounds(10, 20);
+  const preview = { x: 120, y: 150 };
+  for (const order of ["before", "together", "after", "return"]) {
+    const saved = order === "return" ? initial : bounds(90, 80, 320, 240);
+    const live = { current: initial };
+    const motion = { current: {} };
+    const card = { current: { style: {} } };
+    const state = { ...initial };
+    const dependencies = [];
+    let frame;
+    function update(session, drag) {
+      let index = 0;
+      function useEffect(effect, deps) {
+        const previous = dependencies[index];
+        dependencies[index++] = deps;
+        if (!previous || deps.some((value, i) => value !== previous[i])) effect();
+      }
+      render(session, drag, useEffect, motion, live, card,
+        position => { state.position = position; }, size => { state.size = size; },
+        tick => { frame = tick; return 1; }, () => { frame = null; });
+    }
+    update(initial, preview);
+    frame(performance.now() + 16);
+    assert.match(card.current.style.transform, /^translate3d\(/u);
+    if (order === "before") update(saved, preview);
+    assert.deepEqual(live.current, initial);
+    const atEnd = order === "after" ? initial : saved;
+    update(atEnd, undefined);
+    assert.equal(frame, null);
+    assert.equal(card.current.style.transform, `translate(${atEnd.position.x}px, ${atEnd.position.y}px)`, order);
+    if (order === "after") {
+      assert.deepEqual(live.current, initial);
+      assert.deepEqual(state, initial);
+      update(saved, undefined);
+    }
+    assert.deepEqual(live.current, saved, order);
+    assert.deepEqual(state, saved, order);
+  }
+});
+
 test("snap targets are built only when a card's drag starts, from the layout of that moment", async () => {
   const home = bounds(0, 0, 1000, 1000);
   const a = bounds(10, 10);

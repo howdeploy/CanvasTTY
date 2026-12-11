@@ -1568,7 +1568,8 @@ function TerminalCardView({
       x: state.startBounds.position.x + (event.clientX - state.startClient.x) / camera.get().zoom,
       y: state.startBounds.position.y + (event.clientY - state.startClient.y) / camera.get().zoom
     };
-    const nextPosition = snapEnabled
+    const moved = event.clientX !== state.startClient.x || event.clientY !== state.startClient.y;
+    const nextPosition = snapEnabled && moved
       ? snapMove(rawPosition, state.startBounds.size, state.snapTargets)
       : rawPosition;
     applyLiveBounds({ position: nextPosition, size: state.startBounds.size });
@@ -1671,6 +1672,10 @@ function TerminalCardView({
           - (state.direction.includes("n") ? deltaY : 0)
       }
     };
+    if (!boundsChanged(state.startBounds, raw)) {
+      applyLiveBounds(state.startBounds);
+      return;
+    }
     const constrained = constrainResize(raw, state.direction);
     applyLiveBounds(snapEnabled ? snapResize(constrained, state.direction, state.snapTargets) : constrained);
   };

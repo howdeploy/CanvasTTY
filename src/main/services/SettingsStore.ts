@@ -1,4 +1,5 @@
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
+import { filterUnavailableProviders } from "../../shared/providerSelections.ts";
 import { normalizeProjectHistory } from "./projectHistory.ts";
 import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shared/canvasDuo.ts";
 import { homedir } from "node:os";
@@ -293,7 +294,7 @@ export class SettingsStore {
         useScrollWheelToZoom: true
       }, this.platform, this.projectPlatform);
       this.value = filterUnavailableProviders(normalized, this.availableProviders);
-      const availabilityChanged = providerSelectionsChanged(normalized, this.value);
+      const availabilityChanged = normalized !== this.value;
       if (!this.value.persistCanvasRegions) this.value.canvasRegions = [];
       if (!this.value.persistStickyNotes) this.value.stickyNotes = [];
       if (!futureVersion && (needsMigration || availabilityChanged)) await this.queuePersist();
@@ -339,7 +340,7 @@ export class SettingsStore {
     // update from the file (it stayed only in memory).
     const write = this.writeQueue.catch(() => undefined).then(async () => {
       const filtered = filterUnavailableProviders(this.value, this.availableProviders);
-      if (!providerSelectionsChanged(this.value, filtered)) return;
+      if (this.value === filtered) return;
       await this.persist(filtered);
       this.value = filtered;
     });
@@ -1073,25 +1074,6 @@ function normalizeAgentProviderSelection(
     typeof provider === "string" && AGENT_PROVIDER_SET.has(provider as AgentProviderId)
   )));
   return AGENT_PROVIDERS.filter((provider) => selected.has(provider));
-}
-
-function filterUnavailableProviders(settings: AppSettings, available: ReadonlySet<AgentProviderId>): AppSettings {
-  return {
-    ...settings,
-    homeLauncherProviders: settings.homeLauncherProviders.filter((provider) => available.has(provider)),
-    homeLimitProviders: settings.homeLimitProviders.filter((provider) => available.has(provider)),
-    canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || available.has(provider)),
-    radialLauncherItems: settings.radialLauncherItems.filter((provider) => (
-      provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || available.has(provider)
-    ))
-  };
-}
-
-function providerSelectionsChanged(before: AppSettings, after: AppSettings): boolean {
-  return before.homeLauncherProviders.length !== after.homeLauncherProviders.length
-    || before.homeLimitProviders.length !== after.homeLimitProviders.length
-    || before.canvasLauncherItems.length !== after.canvasLauncherItems.length
-    || before.radialLauncherItems.length !== after.radialLauncherItems.length;
 }
 
 function normalizeLimitProviderSelection(

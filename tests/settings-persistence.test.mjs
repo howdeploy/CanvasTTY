@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { transformSync } from "esbuild";
+import { AGENT_PROVIDERS, DEFAULT_RADIAL_LAUNCHER_ITEMS } from "../src/shared/contracts.ts";
+import { filterUnavailableProviders } from "../src/shared/providerSelections.ts";
+import { setRadialLauncherItemEnabled } from "../src/renderer/src/features/launcher/radialLauncher.ts";
 import { persistSettingsUpdate } from "../src/renderer/src/features/settings/persistSettings.ts";
 
 test("settings persistence rejects without applying a partial Browser card state", async () => {
@@ -31,8 +34,13 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-async function createAppSettingsHandlers(update, recheck = async () => ({ availability: null, settings: {} })) {
+async function createAppSettingsHandlers(update, recheck = async () => ({ availability: null, settings: {} }), availability) {
   const source = await readFile(new URL("../src/renderer/src/App.tsx", import.meta.url), "utf8");
+  const viewStart = source.indexOf("  const availableProviders = useMemo(");
+  const viewEnd = source.indexOf("  const [mediaData,", viewStart);
+  assert.ok(viewStart >= 0 && viewEnd > viewStart, "expected provider filtering in App.tsx");
+  const render = new Function("rawSettings", "agentAvailability", "useMemo", "AGENT_PROVIDERS", "filterUnavailableProviders",
+    `${source.slice(viewStart, viewEnd)}\nreturn settings;`);
   const onChangedStart = source.indexOf("    const unsubscribeSettings = window.canvasTTY.settings.onChanged(");
   const onChangedEnd = source.indexOf("    void loadCriticalSnapshot(", onChangedStart);
   const sequencedStart = source.indexOf("  const runSequencedSettingsOp =");
@@ -47,6 +55,8 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
     { loader: "ts", target: "esnext" }
   ).code;
   const applied = [];
+  const toasts = [];
+  let currentAvailability = null;
   let settingsChangedListener = null;
   const handlers = new Function(
     "useCallback",
@@ -56,6 +66,10 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
     "skippedSavedSettingsRef",
     "latestSettingsSaveFailedRef",
     "dispatchingSettingsUpdateRef",
+    "availabilitySequenceRef",
+    "settingsRef",
+    "showToast",
+    "t",
     "persistSettingsUpdate",
     "window",
     "setSettings",
@@ -72,6 +86,10 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
     { current: null },
     { current: false },
     { current: false },
+    { current: 0 },
+    { current: { locale: "en" } },
+    (message) => toasts.push(message),
+    (_, key) => key,
     persistSettingsUpdate,
     {
       canvasTTY: {
@@ -82,18 +100,83 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
             return () => {};
           }
         },
-        agents: { recheck }
+        agents: { recheck, availability }
       }
     },
     (next) => applied.push(next),
-    () => {},
+    (next) => { currentAvailability = next; },
     () => {},
     () => {},
     () => {}
   );
   assert.equal(typeof settingsChangedListener, "function", "expected settings.onChanged subscription");
-  return { ...handlers, applied, emitSettingsChanged: (next) => settingsChangedListener(next) };
+  const settings = () => render(applied.at(-1), currentAvailability, (fn) => fn(), AGENT_PROVIDERS, filterUnavailableProviders);
+  return { ...handlers, applied, settings, toasts, emitSettingsChanged: (next) => settingsChangedListener(next) };
 }
+
+const selections = {
+  homeLauncherProviders: ["codex", "claude"],
+  homeLimitProviders: ["codex", "claude"],
+  canvasLauncherItems: ["codex", "claude", "terminal"],
+  radialLauncherItems: ["codex", "claude", "note", "terminal", "browser", "settings"]
+};
+const claudeOnly = {
+  homeLauncherProviders: ["claude"],
+  homeLimitProviders: ["claude"],
+  canvasLauncherItems: ["claude", "terminal"],
+  radialLauncherItems: ["claude", "note", "terminal", "browser", "settings"]
+};
+
+for (const first of ["save", "recheck"]) {
+  test(`provider filtering keeps the newer save when ${first} finishes first`, async () => {
+    const save = deferred();
+    const recheck = deferred();
+    const app = await createAppSettingsHandlers(() => save.promise, () => recheck.promise);
+    const checking = app.recheckAgentClis();
+    const saving = app.persistSettings({ locale: "ru" });
+    const finishRecheck = () => recheck.resolve({ availability: { claude: true }, settings: { ...claudeOnly, locale: "en" } });
+    const finishSave = () => save.resolve({ ...selections, locale: "ru" });
+    if (first === "save") {
+      finishSave();
+      await saving;
+      finishRecheck();
+    } else {
+      finishRecheck();
+      await checking;
+      finishSave();
+    }
+    await Promise.all([saving, checking]);
+    assert.deepEqual(app.settings(), { ...claudeOnly, locale: "ru" });
+  });
+}
+
+test("a CLI override refreshes availability and keeps Codex through radial reset and toggle", async () => {
+  let stored = claudeOnly;
+  const stale = deferred();
+  const app = await createAppSettingsHandlers(
+    async (patch) => (stored = { ...stored, ...patch }),
+    () => stale.promise,
+    async () => Object.fromEntries(AGENT_PROVIDERS.map((id) => [id, true]))
+  );
+  const checking = app.recheckAgentClis();
+  await app.persistSettings({ providerCliOverrides: { codex: "/opt/bin/codex" } });
+  stale.resolve({ availability: { claude: true }, settings: claudeOnly });
+  await checking;
+  await app.persistSettings({ radialLauncherItems: [...DEFAULT_RADIAL_LAUNCHER_ITEMS] });
+  assert.equal(app.settings(), stored, "unchanged selections keep the snapshot reference");
+  await app.persistSettings({ radialLauncherItems: setRadialLauncherItemEnabled(app.settings().radialLauncherItems, "browser", false) });
+  assert.ok(stored.radialLauncherItems.includes("codex"));
+});
+
+test("a failed availability read does not reject a confirmed override save", async () => {
+  const saved = { ...selections, providerCliOverrides: {} };
+  const app = await createAppSettingsHandlers(async () => saved, undefined, async () => {
+    throw new Error("availability unavailable");
+  });
+  await app.persistSettings({ providerCliOverrides: {} });
+  assert.deepEqual(app.applied, [saved]);
+  assert.deepEqual(app.toasts, ["agentCliRecheckFailed"]);
+});
 
 test("persistSettings applies the newest confirmed snapshot when the latest save fails while older saves are still in flight", async () => {
   const queue = [];

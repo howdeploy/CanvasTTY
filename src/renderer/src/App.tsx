@@ -52,6 +52,7 @@ import {
   keyboardPresetShortcuts
 } from "../../shared/contracts";
 import { normalizeExternalUrl } from "../../shared/externalUrl";
+import { filterUnavailableProviders } from "../../shared/providerSelections";
 import type { TerminalBackgroundId } from "../../shared/terminalBackground";
 import type { TerminalBackgroundAppearance } from "../../shared/terminalBackgroundAppearance";
 import {
@@ -380,7 +381,7 @@ function contrastRatio(left: number, right: number): number {
 
 export function App(): React.JSX.Element {
   const [duoOpen, setDuoOpen] = useState(false);
-  const [settings, setSettings] = useState(FALLBACK_SETTINGS);
+  const [rawSettings, setSettings] = useState(FALLBACK_SETTINGS);
   const [localSessions, setSessions] = useState<SessionSnapshot[]>([]);
   const duoView = useDuoWorkspace();
   const duoFullCanvas = Boolean(duoView.reply?.state.fullCanvas);
@@ -436,6 +437,16 @@ export function App(): React.JSX.Element {
   const [limitsLoadState, setLimitsLoadState] = useState<LimitsLoadState>("loading");
   const [limitsRevision, setLimitsRevision] = useState(0);
   const [agentAvailability, setAgentAvailability] = useState<AgentCliAvailability | null>(null);
+  const availabilitySequenceRef = useRef(0);
+  const availableProviders = useMemo(
+    () => new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider])),
+    [agentAvailability]
+  );
+  // Availability can lag a settings save. Keep the confirmed selections until it catches up.
+  const settings = useMemo(
+    () => filterUnavailableProviders(rawSettings, availableProviders),
+    [rawSettings, availableProviders]
+  );
   const [mediaData, setMediaData] = useState<string | null>(null);
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
   const [mascotProjects, setMascotProjects] = useState<MascotProjectSummary[]>([]);
@@ -940,7 +951,16 @@ export function App(): React.JSX.Element {
         patch
       )
     );
-  }, [runSequencedSettingsOp]);
+    if ("providerCliOverrides" in patch) {
+      const sequence = ++availabilitySequenceRef.current;
+      try {
+        const availability = await window.canvasTTY.agents.availability();
+        if (sequence === availabilitySequenceRef.current) setAgentAvailability(availability);
+      } catch {
+        if (sequence === availabilitySequenceRef.current) showToast(t(settingsRef.current.locale, "agentCliRecheckFailed"));
+      }
+    }
+  }, [runSequencedSettingsOp, showToast]);
 
   const saveSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     try {
@@ -951,12 +971,13 @@ export function App(): React.JSX.Element {
   }, [persistSettings, settings.locale, showToast]);
 
   const recheckAgentClis = useCallback(async (): Promise<void> => {
+    const sequence = ++availabilitySequenceRef.current;
     const result = await runSequencedSettingsOp(async (apply) => {
       const next = await window.canvasTTY.agents.recheck();
       apply(next.settings);
       return next;
     });
-    setAgentAvailability(result.availability);
+    if (sequence === availabilitySequenceRef.current) setAgentAvailability(result.availability);
     setLimits(null);
     setLimitsLoadState("loading");
     setLimitsRevision((current) => current + 1);
@@ -2454,9 +2475,14 @@ export function App(): React.JSX.Element {
     };
   }, [closeConfirmOpen, duoOpen, activeSessionId, clockEditorPresent, fullscreenSessionId, goHome, handoffRemarkIds, homeEditDraft, launchProvider, pendingTerminalUrl, settings.locale, settings.shortcuts, settingsOpen, settingsModal, shortcutReferenceOpen, topLayerDialogOpen, showToast, usageHistoryOpen, toggleSessionFullscreen, toggleBackgrounds, toggleDesign]);
 
+  const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
   const displaySettings = useMemo(
-    () => resolveDisplaySettings(settings, backgroundsSuspended, designDisabled),
-    [settings, backgroundsSuspended, designDisabled]
+    () => resolveDisplaySettings(
+      hostProviders ? filterUnavailableProviders(rawSettings, new Set(hostProviders)) : settings,
+      backgroundsSuspended,
+      designDisabled
+    ),
+    [hostProviders, rawSettings, settings, backgroundsSuspended, designDisabled]
   );
   const appearance = resolveAppearanceSettings(displaySettings);
   useEffect(()=>{
@@ -2554,21 +2580,12 @@ export function App(): React.JSX.Element {
     window.dispatchEvent(new CustomEvent("canvastty-fonts-changed", { detail: { uiFontStack, monoFontStack } }));
   }, [settings.uiFont, settings.monoFont]);
   const workspaceSettings = useMemo(() => {
-    const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
-    const available = hostProviders
-      ? new Set(hostProviders)
-      : new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
     return {
       ...displaySettings,
       ...(homeEditDraft ? { homeGridSize: homeEditDraft.homeGridSize, homeLayout: homeEditDraft.homeLayout } : {}),
-      homeLauncherProviders: hostProviders ?? settings.homeLauncherProviders.filter((provider) => available.has(provider)),
-      homeLimitProviders: settings.homeLimitProviders.filter((provider) => available.has(provider)),
-      canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || available.has(provider)),
-      radialLauncherItems: settings.radialLauncherItems.filter((provider) => (
-        provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || available.has(provider)
-      ))
+      homeLauncherProviders: hostProviders ?? displaySettings.homeLauncherProviders
     };
-  }, [agentAvailability, duoGuest, duoView.reply?.state.availableProviders, homeEditDraft, settings, displaySettings]);
+  }, [hostProviders, homeEditDraft, displaySettings]);
 
   const duoCursorEnabled = duoActive
     && !duoOpen

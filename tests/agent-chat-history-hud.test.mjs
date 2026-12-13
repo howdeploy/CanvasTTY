@@ -126,3 +126,29 @@ test("uses local active session cwd for grouping and ignores plugin environment 
   rows(expanded)[1].props.onClick();
   assert.equal(resumed, "env-chat");
 });
+
+test("keeps Windows forward-slash UNC paths distinct from drive-rooted paths using host platform", () => {
+  const now = Date.now();
+  const previousWindow = globalThis.window;
+  globalThis.window = { canvasTTY: { window: { platform: "win32" } } };
+  try {
+    const items = [
+      { id: "unc-slash", provider: "codex", cwd: "//server/share/repo", title: "UNC slash", lastActivityAt: now },
+      { id: "unc-backslash", provider: "codex", cwd: "\\\\server\\share\\repo", title: "UNC backslash", lastActivityAt: now - 1 },
+      { id: "drive-root", provider: "codex", cwd: "/server/share/repo", title: "Drive root", lastActivityAt: now - 2 }
+    ];
+    reset([["codex"], "codex", { codex: { provider: "codex", items } }]);
+    const tree = render(AgentChatHistoryHud, {
+      settings: { locale: "en" }, sessions: [], onFocusSession: () => {}, onResume: async () => {}
+    });
+    const toggles = projectToggles(tree);
+    assert.equal(toggles.length, 2);
+    assert.deepEqual(
+      toggles.map(toggle => find(toggle, node => node.type === "small")[0].props.children),
+      [2, 1]
+    );
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});

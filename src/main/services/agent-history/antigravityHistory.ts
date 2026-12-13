@@ -154,7 +154,7 @@ function isStrictAncestor(parent: string, child: string): boolean {
 }
 
 function pathDepth(value: string): number {
-  return value.split(/[/\\]/).filter(Boolean).length;
+  return value.split(process.platform === "win32" ? /[/\\]/ : "/").filter(Boolean).length;
 }
 
 async function loadSharedProjectPaths(home: string, projectId: unknown): Promise<Set<string>> {

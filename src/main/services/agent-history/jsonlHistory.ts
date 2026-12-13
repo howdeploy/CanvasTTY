@@ -1,4 +1,4 @@
-import { basename, relative } from "node:path";
+import { basename, relative, sep } from "node:path";
 import type { AgentChatHistoryItem } from "../../../shared/contracts.ts";
 import { historyFiles, historyItem, historyPromptTitle, missing, readJsonLines, readJsonMetadata, record, type HistoryAdapter } from "./historyFiles.ts";
 
@@ -13,7 +13,7 @@ export function jsonlHistory(provider: JsonlProvider, roots: string | string[]):
     for (const root of typeof roots === "string" ? [roots] : roots) {
       try {
         for await (const path of historyFiles(root, (name) => name.endsWith(".jsonl"), signal)) {
-          if (provider === "claude" && relative(root, path).split(/[\\/]/).includes("subagents")) continue;
+          if (provider === "claude" && relative(root, path).split(sep).includes("subagents")) continue;
           try {
             const { rows, modifiedAt } = await readJsonMetadata(path, signal);
             const header = rows.find((row) => provider === "pi" || provider === "omp"

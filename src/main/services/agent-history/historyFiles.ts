@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
-import { join, isAbsolute } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { Worker } from "node:worker_threads";
 import { normalizeThreadId } from "../../../agent-runtime/runtime-protocol.mjs";
 import type { AgentChatHistoryItem, AgentChatHistoryProviderId } from "../../../shared/contracts.ts";
@@ -47,13 +47,18 @@ export async function readJsonMetadata(path: string, signal: AbortSignal): Promi
   } finally { await file.close(); }
 }
 
-export function normalizeHistoryCwd(value: unknown): string | null {
+export function normalizeHistoryCwd(value: unknown, platform: NodeJS.Platform = process.platform): string | null {
   if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 4096 || trimmed.includes("\0") || !isAbsolute(trimmed)) return null;
-  if (/^[a-zA-Z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`;
-  if (/^[\\/]+$/.test(trimmed)) return trimmed[0]!;
-  return trimmed.replace(/[\\/]+$/, "");
+  if (!value.trim() || value.length > 4096 || value.includes("\0")) return null;
+  if (platform === "win32") {
+    if (!win32.isAbsolute(value)) return null;
+    if (/^[a-zA-Z]:[\\/]+$/.test(value)) return `${value.slice(0, 2)}\\`;
+    if (/^[\\/]+$/.test(value)) return value[0]!;
+    return value.replace(/[\\/]+$/, "");
+  }
+  if (!posix.isAbsolute(value)) return null;
+  if (/^\/+$/.test(value)) return "/";
+  return value.replace(/\/+$/, "");
 }
 
 export function historyItem(provider: AgentChatHistoryProviderId, value: Record<string, unknown>): AgentChatHistoryItem | null {
@@ -193,12 +198,16 @@ const SQLITE_HISTORY_QUERY = `
     const field = key => columns.has('record_json')
       ? "CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$." + key + "') END"
       : 'NULL';
-    const fallback = columns.has('workspace_dir') ? "NULLIF(trim(workspace_dir), '')" : 'NULL';
-    const workspace = "COALESCE(NULLIF(trim(" + field('workspaceDir') + "), ''), " + fallback + ")";
-    const query = 'SELECT session_id AS id, substr(' + field('title') + ', 1, 256) AS title, '
-      + 'CASE WHEN length(' + workspace + ') <= 4096 THEN ' + workspace + ' END AS cwd, '
-      + 'updated_at_ms AS lastActivityAt FROM local_runtime_sessions '
-      + 'WHERE ' + field('archived') + ' IS NOT 1 AND ' + field('agentName') + " IS NOT '__local_runtime_v2__'";
+    const fallback = columns.has('workspace_dir') ? 'workspace_dir' : 'NULL';
+    const query = 'SELECT id, title, CASE'
+      + " WHEN trim(ws) != '' THEN CASE WHEN length(ws) <= 4096 THEN ws END"
+      + " WHEN trim(fb) != '' THEN CASE WHEN length(fb) <= 4096 THEN fb END"
+      + ' END AS cwd, lastActivityAt FROM ('
+      + 'SELECT session_id AS id, substr(' + field('title') + ', 1, 256) AS title, '
+      + field('workspaceDir') + ' AS ws, ' + fallback + ' AS fb, updated_at_ms AS lastActivityAt '
+      + 'FROM local_runtime_sessions '
+      + 'WHERE ' + field('archived') + ' IS NOT 1 AND ' + field('agentName') + " IS NOT '__local_runtime_v2__'"
+      + ')';
     return db.prepare(query).all();
   }
   const time = workerData.provider === 'codex'
@@ -221,7 +230,7 @@ const SQLITE_HISTORY_QUERY = `
     : null;
   const cwd = workerData.provider === 'opencode'
     ? (columns.has('directory') && opencodeProjectCwd
-        ? "COALESCE(NULLIF(trim(directory), ''), NULLIF(trim(" + opencodeProjectCwd + "), ''))"
+        ? "CASE WHEN trim(directory) != '' THEN directory ELSE " + opencodeProjectCwd + " END"
         : columns.has('directory') ? 'directory' : opencodeProjectCwd ?? (columns.has('cwd') ? 'cwd' : 'NULL'))
     : columns.has('cwd') ? 'cwd' : 'NULL';
   const filters = [];
@@ -244,7 +253,9 @@ const SQLITE_HISTORY_QUERY = `
     if (columns.has('time_archived')) filters.push('time_archived IS NULL');
   }
   const where = filters.length > 0 ? ' WHERE ' + filters.join(' AND ') : '';
-  const query = 'SELECT id, substr(' + title + ', 1, 256) AS title, CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' ELSE NULL END AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where;
+  const query = 'SELECT id, title, CASE WHEN length(cwd) <= 4096 THEN cwd ELSE NULL END AS cwd, lastActivityAt FROM ('
+    + 'SELECT id, substr(' + title + ', 1, 256) AS title, ' + cwd + ' AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where
+    + ')';
   return db.prepare(query).all();
 `;
 

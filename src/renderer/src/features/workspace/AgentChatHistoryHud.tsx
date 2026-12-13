@@ -34,21 +34,24 @@ const ACTIVITY_OPTIONS: { value: ActivityFilter; labelKey: "agentChatHistoryActi
   { value: "all", labelKey: "agentChatHistoryActivityAll" }
 ];
 
-function projectPathKey(cwd: string): string {
-  const platform = /^[a-zA-Z]:[/\\]|^\\\\/.test(cwd) ? "win32" : "posix";
-  return historyPathIdentity(cwd, false, platform);
+function isWindowsPath(cwd: string, hostPlatform = ""): boolean {
+  return hostPlatform === "win32" || hostPlatform === "windows" || /^[a-zA-Z]:[/\\]|^\\\\/.test(cwd);
 }
 
-function pathSegments(cwd: string): string[] {
-  return cwd.split(/[/\\]/).filter((part) => part && part !== ".");
+function projectPathKey(cwd: string, hostPlatform = ""): string {
+  return historyPathIdentity(cwd, false, isWindowsPath(cwd, hostPlatform) ? "win32" : "posix");
 }
 
-function projectLabel(cwd: string | null, unknownLabel: string): string {
+function pathSegments(cwd: string, hostPlatform = ""): string[] {
+  return cwd.split(isWindowsPath(cwd, hostPlatform) ? /[/\\]/ : "/").filter((part) => part && part !== ".");
+}
+
+function projectLabel(cwd: string | null, unknownLabel: string, hostPlatform = ""): string {
   if (!cwd) return unknownLabel;
-  return pathSegments(cwd).at(-1) ?? cwd;
+  return pathSegments(cwd, hostPlatform).at(-1) ?? cwd;
 }
 
-function disambiguateProjectLabels(groups: ChatProjectGroup[], locale: string): ChatProjectGroup[] {
+function disambiguateProjectLabels(groups: ChatProjectGroup[], locale: string, hostPlatform = ""): ChatProjectGroup[] {
   const buckets = new Map<string, ChatProjectGroup[]>();
   for (const group of groups) {
     if (!group.cwd) continue;
@@ -60,7 +63,7 @@ function disambiguateProjectLabels(groups: ChatProjectGroup[], locale: string): 
   const overrides = new Map<string, string>();
   for (const bucket of buckets.values()) {
     if (bucket.length < 2) continue;
-    const segments = new Map(bucket.map((group) => [group.key, pathSegments(group.cwd!)]));
+    const segments = new Map(bucket.map((group) => [group.key, pathSegments(group.cwd!, hostPlatform)]));
     for (const group of bucket) {
       const parts = segments.get(group.key) ?? [];
       if (parts.length < 2) continue;
@@ -102,9 +105,10 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
   const [pages, setPages] = useState<Partial<Record<AgentChatHistoryProviderId, AgentChatHistoryPage>>>({});
   const [collapsed, setCollapsed] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<Map<string, boolean>>(() => new Map());
+  const platform = typeof window !== "undefined" ? window.canvasTTY?.window?.platform ?? "" : "";
   const activeProjects = useMemo(() => new Set(
-    sessions.filter((session) => session.exitCode === null && !session.environment && session.cwd).map((session) => projectPathKey(session.cwd))
-  ), [sessions]);
+    sessions.filter((session) => session.exitCode === null && !session.environment && session.cwd).map((session) => projectPathKey(session.cwd, platform))
+  ), [sessions, platform]);
   const activeHistorySessions = useMemo(() => new Map(
     sessions.filter((session) => session.exitCode === null && !session.environment && session.threadId)
       .map((session) => [`${session.provider}:${session.threadId}`, session] as const)
@@ -140,7 +144,7 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
       const activeSession = activeHistorySessions.get(`${item.provider}:${item.id}`);
       const effectiveCwd = activeSession?.cwd || item.cwd;
       if (normalizedQuery && !`${item.title} ${effectiveCwd ?? ""}`.toLocaleLowerCase(locale).includes(normalizedQuery)) continue;
-      const key = effectiveCwd ? projectPathKey(effectiveCwd) : "__unknown__";
+      const key = effectiveCwd ? projectPathKey(effectiveCwd, platform) : "__unknown__";
       const current = grouped.get(key);
       if (current) {
         current.items.push(item);
@@ -149,7 +153,7 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
         grouped.set(key, {
           key,
           cwd: effectiveCwd,
-          label: projectLabel(effectiveCwd, t(locale, "agentChatHistoryUnknownProject")),
+          label: projectLabel(effectiveCwd, t(locale, "agentChatHistoryUnknownProject"), platform),
           items: [item],
           latestActivityAt: item.lastActivityAt
         });
@@ -158,8 +162,8 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
     const sorted = [...grouped.values()]
       .map((group) => ({ ...group, items: [...group.items].sort((a, b) => b.lastActivityAt - a.lastActivityAt) }))
       .sort((a, b) => b.latestActivityAt - a.latestActivityAt || a.label.localeCompare(b.label, locale));
-    return disambiguateProjectLabels(sorted, locale);
-  }, [activeHistorySessions, activityFilter, locale, items, query, searching, settings.agentChatHistorySearchSessions]);
+    return disambiguateProjectLabels(sorted, locale, platform);
+  }, [activeHistorySessions, activityFilter, locale, items, platform, query, searching, settings.agentChatHistorySearchSessions]);
 
   const changeActivityFilter = (value: ActivityFilter): void => {
     setActivityFilter(value);

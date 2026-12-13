@@ -293,13 +293,19 @@ function protoBytes(field, payload) {
   return Buffer.concat([protoVarint((field << 3) | 2), protoVarint(buf.length), buf]);
 }
 
-test("normalizeHistoryCwd trims whitespace, strips trailing slashes, and preserves root paths", () => {
-  assert.equal(normalizeHistoryCwd("  /tmp/project///  "), "/tmp/project");
-  assert.equal(normalizeHistoryCwd("/"), "/");
-  assert.equal(normalizeHistoryCwd("///"), "/");
-  assert.equal(normalizeHistoryCwd("relative/path"), null);
-  assert.equal(normalizeHistoryCwd("/tmp/bad\0path"), null);
-  assert.equal(normalizeHistoryCwd(null), null);
+test("normalizeHistoryCwd strips only native trailing separators and preserves whitespace and literal backslashes", () => {
+  assert.equal(normalizeHistoryCwd("/tmp/project///", "darwin"), "/tmp/project");
+  assert.equal(normalizeHistoryCwd("/tmp/project ", "linux"), "/tmp/project ");
+  assert.equal(normalizeHistoryCwd("/tmp/project\\", "linux"), "/tmp/project\\");
+  assert.equal(normalizeHistoryCwd("/", "linux"), "/");
+  assert.equal(normalizeHistoryCwd("///", "linux"), "/");
+  assert.equal(normalizeHistoryCwd("C:\\work\\app\\/", "win32"), "C:\\work\\app");
+  assert.equal(normalizeHistoryCwd("C://", "win32"), "C:\\");
+  assert.equal(normalizeHistoryCwd("  /tmp/project", "linux"), null);
+  assert.equal(normalizeHistoryCwd("   ", "linux"), null);
+  assert.equal(normalizeHistoryCwd("relative/path", "linux"), null);
+  assert.equal(normalizeHistoryCwd("/tmp/bad\0path", "linux"), null);
+  assert.equal(normalizeHistoryCwd(null, "linux"), null);
 });
 
 test("Codex SQLite and rollout readers skip subagents and handle schema variants", async t => {
@@ -404,6 +410,9 @@ test("Antigravity selects specific workspace over shared project folders, ancest
   }));
 
   const secondId = "22222222-2222-4222-8222-222222222222";
+  const thirdId = "33333333-3333-4333-8333-333333333333";
+  const deepRepo = join(root, "deep", "repo");
+  const backslashSibling = join(root, "a\\b\\c");
   const rawGitSummary = protoBytes(9, Buffer.concat([
     protoBytes(1, pathToFileURL(gitSibling).href),
     protoBytes(2, pathToFileURL(gitSibling).href)
@@ -421,10 +430,17 @@ test("Antigravity selects specific workspace over shared project folders, ancest
   insert.run(secondId, "Git sibling", 2, at, JSON.stringify([
     pathToFileURL(plainSibling).href, pathToFileURL(gitSibling).href
   ]), null, rawGitSummary, "antigravity-cli");
+  if (process.platform !== "win32") {
+    insert.run(thirdId, "Backslash sibling", 2, at, JSON.stringify([
+      pathToFileURL(deepRepo).href, pathToFileURL(backslashSibling).href
+    ]), null, null, "antigravity-cli");
+  }
   db.close();
   const result = await antigravityHistory(cliHome).read(signal());
-  assert.deepEqual(new Map(result.items.map(item => [item.id, item.cwd])), new Map([
+  const expected = new Map([
     [id, appDir],
     [secondId, gitSibling]
-  ]));
+  ]);
+  if (process.platform !== "win32") expected.set(thirdId, deepRepo);
+  assert.deepEqual(new Map(result.items.map(item => [item.id, item.cwd])), expected);
 });

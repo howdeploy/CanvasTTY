@@ -226,3 +226,27 @@ test("a subagent that exits right after start reports why: the last screen lines
   const live = await handler.execute(orchestrator.id, { id: "o2", tool: "observe_agent", arguments: { sessionId: running.sessionId } });
   assert.equal(live.exitLines, undefined);
 });
+
+test("providerClisRefreshed discards cached OpenCode models and ignores a late listing from the old CLI", async () => {
+  let run = async () => "old/model-a\n";
+  const catalog = new ProviderModelCatalog(availableRegistry(), { run: () => run() });
+  const refused = await catalog.unknownModel("opencode", "new/model-b", { fresh: true });
+  assert.match(refused, /does not list the model "new\/model-b"/u);
+
+  let resolveOld;
+  run = () => new Promise((resolve) => { resolveOld = resolve; });
+  const staleRefresh = catalog.refresh("opencode");
+  assert.equal(typeof resolveOld, "function", "the old CLI listing is in flight");
+  catalog.providerClisRefreshed();
+
+  let newRuns = 0;
+  run = async () => { newRuns += 1; return "new/model-b\n"; };
+  const fresh = catalog.unknownModel("opencode", "new/model-b", { fresh: true });
+  assert.equal(newRuns, 1, "the new CLI is queried without waiting for the old listing");
+  assert.equal(await fresh, null);
+  assert.match(catalog.unknownModelCached("opencode", "old/model-a"), /does not list the model "old\/model-a"/u);
+
+  resolveOld("old/model-a\n");
+  await staleRefresh;
+  assert.deepEqual(catalog.peek("opencode").models, ["new/model-b"]);
+});

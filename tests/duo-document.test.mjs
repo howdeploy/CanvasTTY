@@ -506,3 +506,27 @@ test('a shared Markdown file renders its embedded APNG in the Files preview', as
   const html = renderToStaticMarkup(createMarkdownElement(viewer.content));
   assert.ok(html.includes(`<img src="${dataUrl}" alt="Animated preview"`), 'the APNG bytes and MIME type reach the rendered img');
 });
+
+test('guest agent recheck refreshes private settings without replacing shared notes on the next save', async t => {
+  const p = pair(t);
+  await connect(p, true);
+  const hostNotes = initial().stickyNotes;
+  const guestLocal = {...initial(), locale:'en', stickyNotes:[note('guest-private')], homeLauncherProviders:['claude']};
+  const router = createDuoDocumentRouter(async (channel, request) => {
+    if (channel === IPC.settingsGet) return {...guestLocal, homeLauncherProviders:['codex']};
+    if (channel === IPC.materialsSnapshot) return materials;
+    if (channel === IPC.browserGetState) return browser;
+    if (channel === IPC.duoCommand) return p.guest.command(request);
+    if (channel === IPC.agentsRecheck) return {availability:{claude:true}, settings:guestLocal};
+    throw Error('Unexpected local capability ' + channel);
+  }, () => {});
+  await router.invoke(IPC.duoCommand, {action:'snapshot'});
+  const rechecked = await router.invoke(IPC.agentsRecheck);
+  assert.deepEqual(rechecked.availability, {claude:true});
+  assert.deepEqual(rechecked.settings.stickyNotes, hostNotes);
+  assert.deepEqual(rechecked.settings.homeLauncherProviders, ['claude']);
+  assert.equal(rechecked.settings.locale, 'en');
+
+  await router.invoke(IPC.settingsUpdate, {stickyNotes:[...rechecked.settings.stickyNotes, note('c', 'Added')]});
+  assert.deepEqual(p.get().stickyNotes, [...hostNotes, note('c', 'Added')]);
+});

@@ -30,11 +30,19 @@ export class ProviderModelCatalog {
   private readonly now: () => number;
   private readonly listings = new Map<AgentProviderId, ProviderModelListing>();
   private readonly running = new Map<AgentProviderId, Promise<void>>();
+  private generation = 0;
 
   constructor(registry: Pick<ProviderCliRegistry, "get">, options: { run?: ModelListingRunner; now?: () => number } = {}) {
     this.registry = registry;
     this.run = options.run ?? runListing;
     this.now = options.now ?? Date.now;
+  }
+
+  /** Clear cached and in-flight listings after the provider CLIs change. */
+  providerClisRefreshed(): void {
+    this.generation += 1;
+    this.listings.clear();
+    this.running.clear();
   }
 
   /** Whether this provider's models can be listed at all. */
@@ -76,16 +84,20 @@ export class ProviderModelCatalog {
     if (!args) return Promise.resolve();
     const current = this.running.get(provider);
     if (current) return current;
+    const generation = this.generation;
     const listing = (async () => {
       let resolution;
       try { resolution = this.registry.get(provider); } catch { return; }
       if (resolution.state !== "available") return;
       let output: string;
       try { output = await this.run(providerChildProcessLaunch(resolution, args), LISTING_TIMEOUT_MS); } catch { return; }
+      if (this.generation !== generation) return;
       const models = [...new Set(output.split(/\r?\n/u).map((line) => line.trim()).filter((line) => OPENCODE_MODEL.test(line)))]
         .slice(0, MAX_MODELS);
       if (models.length > 0) this.listings.set(provider, { models, checkedAt: this.now() });
-    })().finally(() => this.running.delete(provider));
+    })().finally(() => {
+      if (this.running.get(provider) === listing) this.running.delete(provider);
+    });
     this.running.set(provider, listing);
     return listing;
   }

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { keyboardPresetShortcuts } from "../src/shared/contracts.ts";
+import { createProviderCliRegistry, providerCliAvailability } from "../src/main/services/providerCliRegistry.ts";
 import {
   normalizeHomeGridSize,
   normalizeHomeLayout,
@@ -878,6 +879,54 @@ test("CLI availability permanently prunes all four selections and leaves reinsta
   }
 });
 
+test("startup resolves saved CLI overrides before pruning all four provider selections", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "canvastty-settings-cli-override-"));
+  try {
+    const codex = "/custom/my-codex";
+    const original = new SettingsStore(dir, "en", "linux");
+    await original.load();
+    await original.update({
+      providerCliOverrides: { codex },
+      homeLauncherProviders: ["codex", "claude"],
+      homeLimitProviders: ["codex", "claude"],
+      canvasLauncherItems: ["codex", "claude", "terminal"],
+      radialLauncherItems: ["codex", "claude", "note"]
+    });
+
+    const registry = createProviderCliRegistry({
+      platform: "linux",
+      environment: { PATH: "/tools" },
+      homeDirectory: "/test-home",
+      directoryExists: () => true,
+      inspectCandidate: (path) => path === codex ? null : "missing"
+    });
+    const initial = providerCliAvailability(registry);
+    assert.equal(initial.codex, false);
+    const reopened = new SettingsStore(dir, "en", "linux", initial);
+    const loaded = await reopened.load((overrides) => {
+      registry.setOverrides(overrides);
+      return providerCliAvailability(registry);
+    });
+
+    function assertSelections(settings) {
+      assert.deepEqual(settings.providerCliOverrides, { codex });
+      assert.deepEqual(settings.homeLauncherProviders, ["codex"]);
+      assert.deepEqual(settings.homeLimitProviders, ["codex"]);
+      assert.deepEqual(settings.canvasLauncherItems, ["codex", "terminal"]);
+      assert.deepEqual(settings.radialLauncherItems, ["codex", "note"]);
+    }
+    const readSettings = async () => JSON.parse(await readFile(join(dir, "settings.json"), "utf8"));
+    assertSelections(loaded);
+    assertSelections(await readSettings());
+    assertSelections(await reopened.update({ locale: "ru" }));
+    const saved = await readSettings();
+    assert.equal(saved.locale, "ru");
+    assertSelections(saved);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("OpenCode and Hermes dangerous-profile acknowledgements survive normalization", () => {
   const normalized = normalizeSettings({
     acknowledgedDangerousProfiles: ["opencode", "hermes", "unknown", "codex"]
@@ -1367,4 +1416,73 @@ test("live wallpaper fit and pause settings validate and survive profile reload"
   assert.equal(settings.canvasBackgroundFit, "cover");
   assert.equal(normalizeSettings({ canvasBackgroundFit: "invalid" }, settings).canvasBackgroundFit, "cover");
   assert.equal(normalizeSettings({ canvasBackgroundPaused: "true" }, settings).canvasBackgroundPaused, true);
+});
+
+function overrideOnlyRegistry(codex) {
+  return createProviderCliRegistry({
+    platform: "linux",
+    environment: { PATH: "/tools" },
+    homeDirectory: "/test-home",
+    directoryExists: () => true,
+    inspectCandidate: (path) => path === codex ? null : "missing"
+  });
+}
+
+function assertCodexSelected(settings) {
+  for (const key of ["homeLauncherProviders", "homeLimitProviders", "canvasLauncherItems", "radialLauncherItems"]) {
+    assert.ok(settings[key].includes("codex"), `${key} should contain codex`);
+  }
+}
+
+test("a concurrent provider refresh uses the queued CLI override before pruning selections", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "canvastty-cli-refresh-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const codex = "/custom/my-codex";
+  const registry = overrideOnlyRegistry(codex);
+  assert.equal(providerCliAvailability(registry).codex, false);
+  const store = new SettingsStore(dir, "en", "linux");
+  await store.load();
+  await store.update({
+    homeLauncherProviders: ["codex"],
+    homeLimitProviders: ["codex"],
+    canvasLauncherItems: ["codex", "terminal"],
+    radialLauncherItems: ["codex", "note"]
+  });
+
+  const updating = store.update({ providerCliOverrides: { codex } });
+  const refreshing = store.refreshAvailableProviders((overrides) => {
+    registry.setOverrides(overrides);
+    return providerCliAvailability(registry);
+  });
+  await Promise.all([updating, refreshing]);
+
+  const disk = JSON.parse(await readFile(join(dir, "settings.json"), "utf8"));
+  for (const settings of [store.get(), disk]) {
+    assert.deepEqual(settings.providerCliOverrides, { codex });
+    assertCodexSelected(settings);
+  }
+  const coherent = store.getWithAvailability();
+  assert.equal(coherent.availability.codex, true);
+  assert.equal(coherent.availability.claude, false);
+  assert.deepEqual(coherent.settings, store.get());
+});
+
+test("load uses unfiltered defaults for missing canvas and radial lists before applying CLI availability", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "canvastty-cli-defaults-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const codex = "/custom/my-codex";
+  await writeFile(join(dir, "settings.json"), JSON.stringify({
+    providerCliOverrides: { codex },
+    homeLauncherProviders: ["codex"],
+    homeLimitProviders: ["codex"]
+  }));
+  const registry = overrideOnlyRegistry(codex);
+  const initial = providerCliAvailability(registry);
+  assert.equal(initial.codex, false);
+  const store = new SettingsStore(dir, "en", "linux", initial);
+  const loaded = await store.load((overrides) => {
+    registry.setOverrides(overrides);
+    return providerCliAvailability(registry);
+  });
+  assertCodexSelected(loaded);
 });

@@ -62,6 +62,27 @@ test('real Duo transport shares only selected cards, cursors and comments; input
   await host.stop();
   await assert.rejects(guest.command({ action: 'snapshot' }));
 });
+test('revoking management or unsharing a card releases the guest drag and preserves the host drag', async t => {
+  const { service: host } = fixture();
+  const { service: guest } = fixture();
+  t.after(() => Promise.all([host.stop(), guest.stop()]));
+  const created = await start(host);
+  await guest.command({ action: 'join', invite: loopback(created.state.invites[0]) });
+  const select = (selected, manage) => host.command({ action: 'select', selected, controlled: [], manage });
+  const drag = (service, cardId) => service.command({ action: 'drag', cardId, active: true, x: 80, y: 90 });
+  const both = ['shared', 'private'];
+  await select(both, true);
+  await drag(host, 'private');
+  for (const [selected, manage] of [[both, false], [['private'], true]]) {
+    await drag(guest, 'shared');
+    assert.equal(host.isDraggedByPeer('shared', 'host'), true);
+    const reply = await select(selected, manage);
+    assert.equal(host.isDraggedByPeer('shared', 'host'), false);
+    assert.deepEqual(reply.snapshot.drags.map(d => d.cardId), ['private']);
+    await select(both, true);
+    assert.equal(host.isDraggedByPeer('shared', 'host'), false);
+  }
+});
 test('Duo refuses browser origins, wrong keys, another guest and repeated input packets', async t => {
   const { service: host, writes } = fixture(); t.after(() => host.stop());
   const created = await start(host, ['shared']); const invite = parseDuoInvite(loopback(created.state.invites[0]));

@@ -1309,6 +1309,13 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   });
   ipcMain.on(IPC.terminalBounds, (event, id: string, bounds: SessionBounds) => {
     if (!isMainRenderer(event, getMainWindow) || typeof id !== "string") return;
+    if (duo.isDraggedByPeer(id, "host")) {
+      const session = terminals.getMetadata(id);
+      if (session && bounds?.position && bounds.size) {
+        event.reply(IPC.terminalSession, { session, rejectedBounds: bounds });
+      }
+      return;
+    }
     terminals.setBounds(id, bounds);
   });
   ipcMain.handle(IPC.terminalRename, (event, id: string, title: string) => {

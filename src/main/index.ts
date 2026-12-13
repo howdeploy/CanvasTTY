@@ -437,13 +437,15 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // None of these five reads the others' state; awaiting them one after another only adds their
   // latencies together before the app surface can load. They are independent, so they overlap.
   await Promise.all([
-    settings.load(),
+    settings.load((overrides) => {
+      providerClis!.setOverrides(overrides);
+      return providerCliAvailability(providerClis!);
+    }),
     terminalBorderSkins.initialize(),
     pixelSkinPacks.initialize(),
     wallpapers.initialize(),
     pluginManager.load()
   ]);
-  providerClis.setOverrides(settings.get().providerCliOverrides);
   // The renderer is already loading: what its first frame reads (settings, appearance, CLI availability, installed
   // plugins, window chrome) answers from here on; every other call waits in the gate for its own service group.
   protocol.handle("canvastty-plugin", (request) => proxyDuoAsset(request,()=>pluginManager!.protocolResponse(request.url)));
@@ -984,13 +986,15 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     mascots: mascotManager,
     settings,
     recheckProviderClis: async () => {
-      providerClis!.setOverrides(settings.get().providerCliOverrides);
-      agentBrowserBridge?.providerClisRefreshed();
-      void agentBrowserBridge?.warmProviderProbes().catch(() => undefined);
+      await settings.refreshAvailableProviders((overrides) => {
+        providerClis!.setOverrides(overrides);
+        providerModels.providerClisRefreshed();
+        agentBrowserBridge?.providerClisRefreshed();
+        void agentBrowserBridge?.warmProviderProbes().catch(() => undefined);
+        return providerCliAvailability(providerClis!);
+      });
       await limitsService!.providerClisRefreshed();
-      const availability = providerCliAvailability(providerClis!);
-      const updatedSettings = await settings.setAvailableProviders(availability);
-      return { availability, settings: updatedSettings };
+      return settings.getWithAvailability();
     },
     terminals: terminalManager,
     limits: limitsService,

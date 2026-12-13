@@ -133,36 +133,28 @@ export async function readJsonLines(path: string, visit: (value: unknown) => voi
 }
 
 /** node:sqlite is built into Electron's Node runtime. Synchronous queries stay off the main/UI thread. */
-export async function sqliteHistory(path: string, provider: "codex" | "hermes" | "opencode" | "minimax", signal: AbortSignal): Promise<HistoryRecords> {
+export async function runSqliteWorker(
+  path: string,
+  queryBody: string,
+  workerData: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<Record<string, unknown>[]> {
   await stat(path); // A missing store is reported, never created by SQLite.
   signal.throwIfAborted();
-  const rows = await new Promise<Record<string, unknown>[]>((resolve, reject) => {
-    const worker = new Worker(`
-      const { parentPort, workerData } = require('node:worker_threads');
-      const { DatabaseSync } = require('node:sqlite');
-      let db;
-      try {
-        db = new DatabaseSync(workerData.path, { readOnly: true });
-        db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 1000');
-        const table = workerData.provider === 'codex' ? 'threads' : workerData.provider === 'hermes' ? 'sessions' : workerData.provider === 'minimax' ? 'local_runtime_sessions' : 'session';
-        const columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
-        const time = workerData.provider === 'codex'
-          ? (columns.has('updated_at_ms') ? 'COALESCE(updated_at_ms, updated_at * 1000)' : 'updated_at * 1000')
-          : workerData.provider === 'hermes'
-            ? (columns.has('last_activity_at') ? 'COALESCE(last_activity_at, started_at) * 1000' : 'started_at * 1000')
-            : 'time_updated';
-        const title = workerData.provider === 'codex' && columns.has('name')
-          ? "COALESCE(NULLIF(name, ''), title)" : columns.has('title') ? 'title' : 'NULL';
-        const cwd = workerData.provider === 'opencode' && columns.has('directory')
-          ? 'directory' : columns.has('cwd') ? 'cwd' : 'NULL';
-        const query = workerData.provider === 'minimax'
-          ? "SELECT session_id AS id, CASE WHEN json_valid(record_json) THEN substr(json_extract(record_json, '$.title'), 1, 256) END AS title, CASE WHEN json_valid(record_json) THEN CASE WHEN length(json_extract(record_json, '$.workspaceDir')) <= 4096 THEN json_extract(record_json, '$.workspaceDir') END END AS cwd, updated_at_ms AS lastActivityAt FROM local_runtime_sessions"
-          : 'SELECT id, substr(' + title + ', 1, 256) AS title, CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' ELSE NULL END AS cwd, ' + time + ' AS lastActivityAt FROM ' + table;
-        const rows = db.prepare(query).all();
-        parentPort.postMessage({ rows });
-      } catch { parentPort.postMessage({ error: true }); }
-      finally { if (db) db.close(); }
-    `, { eval: true, workerData: { path, provider } });
+  const script = `
+    const { parentPort, workerData } = require('node:worker_threads');
+    const { DatabaseSync } = require('node:sqlite');
+    let db;
+    try {
+      db = new DatabaseSync(workerData.path, { readOnly: true });
+      db.exec('PRAGMA query_only = ON; PRAGMA busy_timeout = 1000');
+      const rows = (() => { ${queryBody} })();
+      parentPort.postMessage({ rows });
+    } catch { parentPort.postMessage({ error: true }); }
+    finally { if (db) db.close(); }
+  `;
+  return new Promise<Record<string, unknown>[]>((resolve, reject) => {
+    const worker = new Worker(script, { eval: true, workerData: { path, ...workerData } });
     const finish = (): void => {
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
@@ -181,6 +173,37 @@ export async function sqliteHistory(path: string, provider: "codex" | "hermes" |
       if (code !== 0) { finish(); reject(new Error("History reader stopped.")); }
     });
   });
+}
+
+const SQLITE_HISTORY_QUERY = `
+  const table = workerData.provider === 'codex' ? 'threads'
+    : workerData.provider === 'hermes' ? 'sessions'
+    : workerData.provider === 'minimax' ? 'local_runtime_sessions'
+    : (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").get() ? 'session_v2' : 'session');
+  const columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
+  const time = workerData.provider === 'codex'
+    ? (columns.has('updated_at_ms') ? 'COALESCE(updated_at_ms, updated_at * 1000)' : 'updated_at * 1000')
+    : workerData.provider === 'hermes'
+      ? (columns.has('last_activity_at') ? 'COALESCE(last_activity_at, started_at) * 1000' : 'started_at * 1000')
+      : 'time_updated';
+  const title = workerData.provider === 'codex' && columns.has('name')
+    ? "COALESCE(NULLIF(name, ''), title)" : columns.has('title') ? 'title' : 'NULL';
+  const cwd = workerData.provider === 'opencode' && columns.has('directory')
+    ? 'directory' : columns.has('cwd') ? 'cwd' : 'NULL';
+  const filters = [];
+  if (workerData.provider === 'opencode') {
+    if (columns.has('parent_id')) filters.push("(parent_id IS NULL OR parent_id = '')");
+    if (columns.has('time_archived')) filters.push('time_archived IS NULL');
+  }
+  const where = filters.length > 0 ? ' WHERE ' + filters.join(' AND ') : '';
+  const query = workerData.provider === 'minimax'
+    ? "SELECT session_id AS id, CASE WHEN json_valid(record_json) THEN substr(json_extract(record_json, '$.title'), 1, 256) END AS title, CASE WHEN json_valid(record_json) THEN CASE WHEN length(json_extract(record_json, '$.workspaceDir')) <= 4096 THEN json_extract(record_json, '$.workspaceDir') END END AS cwd, updated_at_ms AS lastActivityAt FROM local_runtime_sessions"
+    : 'SELECT id, substr(' + title + ', 1, 256) AS title, CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' ELSE NULL END AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where;
+  return db.prepare(query).all();
+`;
+
+export async function sqliteHistory(path: string, provider: "codex" | "hermes" | "opencode" | "minimax", signal: AbortSignal): Promise<HistoryRecords> {
+  const rows = await runSqliteWorker(path, SQLITE_HISTORY_QUERY, { provider }, signal);
   const items = rows.map((row) => historyItem(provider, row)).filter((item): item is AgentChatHistoryItem => item !== null);
   return { items, skipped: rows.length - items.length };
 }

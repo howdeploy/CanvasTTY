@@ -389,6 +389,8 @@ test("Hermes follows compression chains to the current continuation while hiding
   assert.deepEqual(result.items, [{
     provider: "hermes", id: tipId, title: "Compressed root title", cwd: tipCwd, lastActivityAt: (sec + 300) * 1000
   }]);
+  assert.equal(result.aliases?.get(rootId), tipId);
+  assert.equal(result.aliases?.has(hiddenRootId), false);
 });
 
 test("OpenCode prioritizes directory, then session cwd, then project.worktree and tolerates missing project rows", async t => {

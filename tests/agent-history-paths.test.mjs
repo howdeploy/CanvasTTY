@@ -272,3 +272,70 @@ test("history service resume reloads distinct POSIX directories with trailing sp
   }
   assert.deepEqual(launched.map(req => req.cwd), [dirSpace, dirBackslash]);
 });
+
+test("history service resume resolves Hermes IDs compressed between listing and resume", async t => {
+  const root = await mkdtemp(join(tmpdir(), "canvastty-hermes-lineage-"));
+  const oldCwd = join(root, "old-dir");
+  const tipCwd = join(root, "tip-dir");
+  await mkdir(oldCwd);
+  await mkdir(tipCwd);
+
+  const dbPath = join(root, "state.db");
+  const sec = Math.floor(Date.UTC(2026, 8, 28, 12) / 1000);
+  const rootId = "20260928_120000_dddddd01";
+  const midId = "20260928_120500_dddddd02";
+  const tipId = "20260928_121000_dddddd03";
+  const db = new DatabaseSync(dbPath);
+  db.exec(`CREATE TABLE sessions (
+    id TEXT, title TEXT, cwd TEXT, started_at INTEGER, last_activity_at INTEGER, ended_at INTEGER,
+    end_reason TEXT, parent_session_id TEXT, hidden INTEGER, source TEXT, created_source TEXT,
+    model_config TEXT, message_count INTEGER
+  )`);
+  db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(rootId, "Long Hermes thread", oldCwd, sec, sec + 10, null, null, null, 0, "cli", "cli", "{}", 12);
+  db.close();
+
+  const launched = [];
+  let activeTip = null;
+  const service = new AgentChatHistoryService(
+    { get: () => ({ agentChatHistoryVisible: true, homeLauncherProviders: [] }) },
+    { get: () => ({ state: "available" }) },
+    {
+      findLocalConversation: (_provider, threadId) => (activeTip && threadId === tipId ? activeTip : null),
+      create: req => {
+        launched.push(req);
+        return { id: `term-${launched.length}`, status: "idle", exitCode: null, ...req };
+      }
+    },
+    root
+  );
+  t.after(async () => {
+    service.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const before = await service.list("hermes");
+  assert.deepEqual(before.items.map(item => item.id), [rootId]);
+
+  const db2 = new DatabaseSync(dbPath);
+  db2.prepare("UPDATE sessions SET ended_at = ?, end_reason = 'compression' WHERE id = ?").run(sec + 20, rootId);
+  const insert2 = db2.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  insert2.run(midId, "", "", sec + 21, sec + 100, sec + 120, "compression", rootId, 0, "cli", "cli", "{}", 6);
+  insert2.run(tipId, "", tipCwd, sec + 121, sec + 300, null, null, midId, 0, "cli", "cli", "{}", 4);
+  db2.close();
+
+  const resumed = await service.resume("hermes", rootId, { x: 10, y: 20 });
+  assert.ok("session" in resumed, `expected resume success for compressed ID: ${JSON.stringify(resumed)}`);
+  assert.equal(resumed.reused, false);
+  assert.equal(resumed.session.resumeThreadId, tipId);
+  assert.equal(resumed.session.cwd, tipCwd);
+  assert.equal(resumed.session.title, "Long Hermes thread");
+  assert.equal(launched.length, 1);
+
+  activeTip = resumed.session;
+  const reused = await service.resume("hermes", rootId, { x: 10, y: 20 });
+  assert.ok("session" in reused, `expected reuse of active tip session: ${JSON.stringify(reused)}`);
+  assert.equal(reused.reused, true);
+  assert.equal(reused.session.id, activeTip.id);
+  assert.equal(launched.length, 1);
+});

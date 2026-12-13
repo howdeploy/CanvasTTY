@@ -115,8 +115,15 @@ export class AgentChatHistoryService {
     const history = await this.adapters[provider].read(signal);
     signal.throwIfAborted();
     this.assertProvider(provider);
-    const item = history.items.find((candidate) => candidate.id === threadId);
+    const aliasId = history.aliases?.get(threadId);
+    const item = history.items.find((candidate) => candidate.id === threadId)
+      ?? (aliasId ? history.items.find((candidate) => candidate.id === aliasId) : undefined);
     if (!item) return { error: { code: "conversation-missing", message: "This conversation no longer exists. Refresh the history." } };
+    const resolvedId = item.id;
+    if (resolvedId !== threadId) {
+      const existingTip = this.terminals.findLocalConversation(provider, resolvedId);
+      if (existingTip) return this.resumeExisting(existingTip);
+    }
     if (!item.cwd) return { error: { code: "cwd-unknown", message: "This conversation has no recorded working directory and cannot be resumed here." } };
     try {
       if (!(await stat(item.cwd)).isDirectory()) throw new Error("Not a directory");
@@ -125,9 +132,10 @@ export class AgentChatHistoryService {
     }
     signal.throwIfAborted();
     this.assertProvider(provider);
-    const raced = this.terminals.findLocalConversation(provider, threadId);
+    const raced = this.terminals.findLocalConversation(provider, resolvedId)
+      ?? (resolvedId !== threadId ? this.terminals.findLocalConversation(provider, threadId) : null);
     if (raced) return this.resumeExisting(raced);
-    return { session: this.terminals.create({ provider, cwd: item.cwd, profile: "normal", position, title: item.title, resumeThreadId: threadId }), reused: false };
+    return { session: this.terminals.create({ provider, cwd: item.cwd, profile: "normal", position, title: item.title, resumeThreadId: resolvedId }), reused: false };
   }
 
   private resumeExisting(session: SessionSnapshot): AgentChatHistoryResumeResult {

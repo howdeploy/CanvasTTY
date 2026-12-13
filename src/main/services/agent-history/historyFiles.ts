@@ -8,6 +8,7 @@ import type { AgentChatHistoryItem, AgentChatHistoryProviderId } from "../../../
 export interface HistoryRecords {
   items: AgentChatHistoryItem[];
   skipped: number;
+  aliases?: ReadonlyMap<string, string>;
 }
 
 export interface HistoryAdapter {
@@ -288,7 +289,8 @@ const SQLITE_HISTORY_QUERY = `
         if (typeof next.title !== 'string' || !next.title.trim()) next.title = tip.title;
         tip = next;
       }
-      return tip;
+      const aliases = [...seen].filter(id => id !== tip.id);
+      return aliases.length > 0 ? { ...tip, aliases } : tip;
     }).filter(tip => !tip.hidden);
   }
   const query = 'SELECT id, title, CASE WHEN length(cwd) <= 4096 THEN cwd ELSE NULL END AS cwd, lastActivityAt FROM ('
@@ -299,6 +301,18 @@ const SQLITE_HISTORY_QUERY = `
 
 export async function sqliteHistory(path: string, provider: "codex" | "hermes" | "opencode" | "minimax", signal: AbortSignal): Promise<HistoryRecords> {
   const rows = await runSqliteWorker(path, SQLITE_HISTORY_QUERY, { provider }, signal);
-  const items = rows.map((row) => historyItem(provider, row)).filter((item): item is AgentChatHistoryItem => item !== null);
-  return { items, skipped: rows.length - items.length };
+  const items: AgentChatHistoryItem[] = [];
+  const aliases = new Map<string, string>();
+  for (const row of rows) {
+    const item = historyItem(provider, row);
+    if (!item) continue;
+    items.push(item);
+    if (Array.isArray(row.aliases)) {
+      for (const rawAlias of row.aliases) {
+        const alias = normalizeThreadId(provider, rawAlias);
+        if (alias && alias !== item.id) aliases.set(alias, item.id);
+      }
+    }
+  }
+  return { items, skipped: rows.length - items.length, ...(aliases.size > 0 ? { aliases } : {}) };
 }

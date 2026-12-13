@@ -47,12 +47,20 @@ export async function readJsonMetadata(path: string, signal: AbortSignal): Promi
   } finally { await file.close(); }
 }
 
+export function normalizeHistoryCwd(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 4096 || trimmed.includes("\0") || !isAbsolute(trimmed)) return null;
+  if (/^[a-zA-Z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`;
+  if (/^[\\/]+$/.test(trimmed)) return trimmed[0]!;
+  return trimmed.replace(/[\\/]+$/, "");
+}
+
 export function historyItem(provider: AgentChatHistoryProviderId, value: Record<string, unknown>): AgentChatHistoryItem | null {
   const id = normalizeThreadId(provider, value.id);
   const timestamp = typeof value.lastActivityAt === "number" ? value.lastActivityAt : NaN;
   if (!id || !Number.isFinite(timestamp) || timestamp <= 0 || timestamp > 8.64e15) return null;
-  const cwd = typeof value.cwd === "string" && value.cwd.length <= 4096 && !value.cwd.includes("\0") && isAbsolute(value.cwd)
-    ? value.cwd : null;
+  const cwd = normalizeHistoryCwd(value.cwd);
   const title = typeof value.title === "string" ? value.title.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256) : "";
   return { provider, id, title: title || `${provider} · ${id}`, cwd, lastActivityAt: timestamp };
 }
@@ -181,24 +189,62 @@ const SQLITE_HISTORY_QUERY = `
     : workerData.provider === 'minimax' ? 'local_runtime_sessions'
     : (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").get() ? 'session_v2' : 'session');
   const columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
+  if (workerData.provider === 'minimax') {
+    const field = key => columns.has('record_json')
+      ? "CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$." + key + "') END"
+      : 'NULL';
+    const fallback = columns.has('workspace_dir') ? "NULLIF(trim(workspace_dir), '')" : 'NULL';
+    const workspace = "COALESCE(NULLIF(trim(" + field('workspaceDir') + "), ''), " + fallback + ")";
+    const query = 'SELECT session_id AS id, substr(' + field('title') + ', 1, 256) AS title, '
+      + 'CASE WHEN length(' + workspace + ') <= 4096 THEN ' + workspace + ' END AS cwd, '
+      + 'updated_at_ms AS lastActivityAt FROM local_runtime_sessions '
+      + 'WHERE ' + field('archived') + ' IS NOT 1 AND ' + field('agentName') + " IS NOT '__local_runtime_v2__'";
+    return db.prepare(query).all();
+  }
   const time = workerData.provider === 'codex'
-    ? (columns.has('updated_at_ms') ? 'COALESCE(updated_at_ms, updated_at * 1000)' : 'updated_at * 1000')
+    ? (columns.has('updated_at_ms') && !columns.has('updated_at') ? 'updated_at_ms'
+      : columns.has('updated_at_ms') ? 'COALESCE(updated_at_ms, updated_at * 1000)' : 'updated_at * 1000')
     : workerData.provider === 'hermes'
-      ? (columns.has('last_activity_at') ? 'COALESCE(last_activity_at, started_at) * 1000' : 'started_at * 1000')
+      ? (columns.has('last_activity_at') && !columns.has('started_at') ? 'last_activity_at * 1000'
+        : columns.has('last_activity_at') ? 'COALESCE(last_activity_at, started_at) * 1000' : 'started_at * 1000')
       : 'time_updated';
   const title = workerData.provider === 'codex' && columns.has('name')
-    ? "COALESCE(NULLIF(name, ''), title)" : columns.has('title') ? 'title' : 'NULL';
-  const cwd = workerData.provider === 'opencode' && columns.has('directory')
-    ? 'directory' : columns.has('cwd') ? 'cwd' : 'NULL';
+    ? (columns.has('title') ? "COALESCE(NULLIF(name, ''), title)" : 'name')
+    : columns.has('title') ? 'title' : 'NULL';
+  const opencodeProjectCwd = workerData.provider === 'opencode' && columns.has('project_id')
+    ? (() => {
+        const projectColumns = new Set(db.prepare('PRAGMA table_info(project)').all().map(row => row.name));
+        return projectColumns.has('id') && projectColumns.has('worktree')
+          ? '(SELECT project.worktree FROM project WHERE project.id = ' + table + '.project_id LIMIT 1)'
+          : null;
+      })()
+    : null;
+  const cwd = workerData.provider === 'opencode'
+    ? (columns.has('directory') && opencodeProjectCwd
+        ? "COALESCE(NULLIF(trim(directory), ''), NULLIF(trim(" + opencodeProjectCwd + "), ''))"
+        : columns.has('directory') ? 'directory' : opencodeProjectCwd ?? (columns.has('cwd') ? 'cwd' : 'NULL'))
+    : columns.has('cwd') ? 'cwd' : 'NULL';
   const filters = [];
+  if (workerData.provider === 'codex') {
+    if (columns.has('source')) {
+      filters.push("CASE WHEN json_valid(source) THEN json_extract(source, '$.subagent') END IS NULL");
+    }
+    if (columns.has('attached_thread_parent_id')) {
+      filters.push("(attached_thread_parent_id IS NULL OR attached_thread_parent_id = '')");
+    }
+  }
+  if (workerData.provider === 'hermes') {
+    if (columns.has('parent_session_id')) filters.push("(parent_session_id IS NULL OR parent_session_id = '')");
+    if (columns.has('hidden')) filters.push('COALESCE(hidden, 0) = 0');
+    if (columns.has('source')) filters.push("(source IS NULL OR source != 'cron')");
+    if (columns.has('message_count')) filters.push('(message_count IS NULL OR message_count > 0)');
+  }
   if (workerData.provider === 'opencode') {
     if (columns.has('parent_id')) filters.push("(parent_id IS NULL OR parent_id = '')");
     if (columns.has('time_archived')) filters.push('time_archived IS NULL');
   }
   const where = filters.length > 0 ? ' WHERE ' + filters.join(' AND ') : '';
-  const query = workerData.provider === 'minimax'
-    ? "SELECT session_id AS id, CASE WHEN json_valid(record_json) THEN substr(json_extract(record_json, '$.title'), 1, 256) END AS title, CASE WHEN json_valid(record_json) THEN CASE WHEN length(json_extract(record_json, '$.workspaceDir')) <= 4096 THEN json_extract(record_json, '$.workspaceDir') END END AS cwd, updated_at_ms AS lastActivityAt FROM local_runtime_sessions"
-    : 'SELECT id, substr(' + title + ', 1, 256) AS title, CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' ELSE NULL END AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where;
+  const query = 'SELECT id, substr(' + title + ', 1, 256) AS title, CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' ELSE NULL END AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where;
   return db.prepare(query).all();
 `;
 

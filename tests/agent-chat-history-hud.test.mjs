@@ -70,3 +70,59 @@ test("collapsing a project preserves only its open conversations and focuses the
   find(tree, node => node.props?.className === "agent-chat-history__project-toggle")[0].props.onClick();
   assert.equal(rows(render(AgentChatHistoryHud, props)).length, 4);
 });
+
+const projectToggles = tree => find(tree, node => node.props?.className === "agent-chat-history__project-toggle");
+const projectLabels = tree => projectToggles(tree).map(toggle => find(toggle, node => node.type === "strong")[0].props.children);
+
+test("normalizes equivalent project paths, disambiguates duplicate basenames, and ignores trailing dot segments", () => {
+  const now = Date.now();
+  const items = [
+    { id: "a", provider: "codex", cwd: "/work/alpha/app", title: "Alpha", lastActivityAt: now },
+    { id: "b", provider: "codex", cwd: "/work/alpha/app/", title: "Alpha trailing", lastActivityAt: now - 1 },
+    { id: "c", provider: "codex", cwd: "/work/beta/app", title: "Beta", lastActivityAt: now - 2 },
+    { id: "d", provider: "codex", cwd: "C:\\Repos\\Tool\\", title: "Win upper", lastActivityAt: now - 3 },
+    { id: "e", provider: "codex", cwd: "c:/repos/tool", title: "Win lower", lastActivityAt: now - 4 },
+    { id: "f", provider: "codex", cwd: "/work/demo/.", title: "Trailing dot", lastActivityAt: now - 5 }
+  ];
+  const sessions = [{ id: "term-a", provider: "codex", cwd: "/work/alpha/app/", status: "idle", exitCode: null }];
+  reset([["codex"], "codex", { codex: { provider: "codex", items } }]);
+  const tree = render(AgentChatHistoryHud, {
+    settings: { locale: "en" }, sessions, onFocusSession: () => {}, onResume: async () => {}
+  });
+  assert.deepEqual(projectLabels(tree), ["alpha/app", "beta/app", "Tool", "demo"]);
+  // Trailing slash on active session cwd still expands the normalized group.
+  assert.deepEqual(rows(tree).map(row => row.props.children[0].props.children), ["Alpha", "Alpha trailing"]);
+});
+
+test("uses local active session cwd for grouping and ignores plugin environment sessions", () => {
+  const now = Date.now();
+  const items = [
+    { id: "local-chat", provider: "antigravity", cwd: "/work", title: "Local chat", lastActivityAt: now },
+    { id: "env-chat", provider: "antigravity", cwd: "/work/local-repo", title: "Local repo chat", lastActivityAt: now - 1 }
+  ];
+  const sessions = [
+    { id: "term-local", provider: "antigravity", threadId: "local-chat", cwd: "/work/subproject", status: "working", exitCode: null },
+    {
+      id: "term-env", provider: "antigravity", threadId: "env-chat", cwd: "/container/workspace", status: "idle", exitCode: null,
+      environment: { pluginId: "env-docker", kind: "container", label: "Docker" }
+    }
+  ];
+  reset([["antigravity"], "antigravity", { antigravity: { provider: "antigravity", items } }]);
+  let resumed;
+  const tree = render(AgentChatHistoryHud, {
+    settings: { locale: "en" }, sessions,
+    onFocusSession: () => assert.fail("plugin environment session must not be focused for a local history item"),
+    onResume: async item => { resumed = item.id; }
+  });
+  assert.deepEqual(projectLabels(tree), ["subproject", "local-repo"]);
+  // Only the local active project auto-expands; the plugin environment session does not hijack or expand local-repo.
+  assert.deepEqual(rows(tree).map(row => row.props.children[0].props.children), ["Local chat"]);
+  projectToggles(tree)[1].props.onClick();
+  const expanded = render(AgentChatHistoryHud, {
+    settings: { locale: "en" }, sessions,
+    onFocusSession: () => assert.fail("plugin environment session must not be focused for a local history item"),
+    onResume: async item => { resumed = item.id; }
+  });
+  rows(expanded)[1].props.onClick();
+  assert.equal(resumed, "env-chat");
+});

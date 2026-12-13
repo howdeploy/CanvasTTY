@@ -228,11 +228,15 @@ const SQLITE_HISTORY_QUERY = `
           : null;
       })()
     : null;
-  const cwd = workerData.provider === 'opencode'
-    ? (columns.has('directory') && opencodeProjectCwd
-        ? "CASE WHEN trim(directory) != '' THEN directory ELSE " + opencodeProjectCwd + " END"
-        : columns.has('directory') ? 'directory' : opencodeProjectCwd ?? (columns.has('cwd') ? 'cwd' : 'NULL'))
-    : columns.has('cwd') ? 'cwd' : 'NULL';
+  let cwd = columns.has('cwd') ? 'cwd' : 'NULL';
+  if (workerData.provider === 'opencode') {
+    const candidates = [columns.has('directory') && 'directory', columns.has('cwd') && 'cwd', opencodeProjectCwd].filter(Boolean);
+    if (candidates.length === 1) cwd = candidates[0];
+    else if (candidates.length > 1) {
+      cwd = 'CASE ' + candidates.slice(0, -1).map(x => "WHEN trim(" + x + ") != '' THEN " + x).join(' ')
+        + ' ELSE ' + candidates[candidates.length - 1] + ' END';
+    }
+  }
   const filters = [];
   if (workerData.provider === 'codex') {
     if (columns.has('source')) {
@@ -245,7 +249,8 @@ const SQLITE_HISTORY_QUERY = `
   if (workerData.provider === 'hermes') {
     if (columns.has('parent_session_id')) filters.push("(parent_session_id IS NULL OR parent_session_id = '')");
     if (columns.has('hidden')) filters.push('COALESCE(hidden, 0) = 0');
-    if (columns.has('source')) filters.push("(source IS NULL OR source != 'cron')");
+    if (columns.has('source')) filters.push("COALESCE(source, '') NOT IN ('cron', 'tool', 'subagent')");
+    if (columns.has('created_source')) filters.push("COALESCE(created_source, '') != 'subagent'");
     if (columns.has('message_count')) filters.push('(message_count IS NULL OR message_count > 0)');
   }
   if (workerData.provider === 'opencode') {
@@ -253,6 +258,39 @@ const SQLITE_HISTORY_QUERY = `
     if (columns.has('time_archived')) filters.push('time_archived IS NULL');
   }
   const where = filters.length > 0 ? ' WHERE ' + filters.join(' AND ') : '';
+  if (workerData.provider === 'hermes' && columns.has('parent_session_id') && columns.has('end_reason')) {
+    const hiddenExpr = columns.has('hidden') ? 'COALESCE(hidden, 0) AS hidden, ' : '0 AS hidden, ';
+    const select = 'SELECT id, end_reason, ' + hiddenExpr + 'substr(' + title + ', 1, 256) AS title, '
+      + 'CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' END AS cwd, '
+      + time + ' AS lastActivityAt FROM sessions';
+    const childFilters = ['parent_session_id = ?'];
+    if (columns.has('source')) childFilters.push("COALESCE(source, '') NOT IN ('cron', 'tool', 'subagent')");
+    if (columns.has('created_source')) childFilters.push("COALESCE(created_source, '') != 'subagent'");
+    if (columns.has('model_config')) {
+      childFilters.push("COALESCE(CASE WHEN json_valid(model_config) THEN json_extract(model_config, '$._delegate_from') END, '') = ''");
+      childFilters.push("CASE WHEN json_valid(model_config) THEN json_extract(model_config, '$._branched_from') END IS NULL");
+      childFilters.push("CASE WHEN json_valid(model_config) THEN json_extract(model_config, '$._reset_from') END IS NULL");
+    }
+    const order = ["(end_reason IS 'compression') DESC"];
+    if (columns.has('ended_at')) order.push('(ended_at IS NULL) DESC');
+    order.push(time + ' DESC');
+    if (columns.has('started_at')) order.push('started_at DESC');
+    order.push('id DESC');
+    const child = db.prepare(select + ' WHERE ' + childFilters.join(' AND ') + ' ORDER BY ' + order.join(', ') + ' LIMIT 1');
+    return db.prepare(select + where).all().map(root => {
+      let tip = root;
+      const seen = new Set([root.id]);
+      while (tip.end_reason === 'compression' && seen.size < 1000) {
+        const next = child.get(tip.id);
+        if (!next || seen.has(next.id)) break;
+        seen.add(next.id);
+        if (typeof next.cwd !== 'string' || !next.cwd.trim()) next.cwd = tip.cwd;
+        if (typeof next.title !== 'string' || !next.title.trim()) next.title = tip.title;
+        tip = next;
+      }
+      return tip;
+    }).filter(tip => !tip.hidden);
+  }
   const query = 'SELECT id, title, CASE WHEN length(cwd) <= 4096 THEN cwd ELSE NULL END AS cwd, lastActivityAt FROM ('
     + 'SELECT id, substr(' + title + ', 1, 256) AS title, ' + cwd + ' AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where
     + ')';

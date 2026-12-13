@@ -174,8 +174,7 @@ async function loadSharedProjectPaths(home: string, projectId: unknown): Promise
   return shared;
 }
 
-function parseWorkspaceCwd(value: unknown, rawSummary?: unknown, sharedProjectPaths?: Set<string>): string | null {
-  const paths = parseWorkspacePaths(value);
+function parseWorkspaceCwd(paths: string[], rawSummary?: unknown, sharedProjectPaths?: Set<string>): string | null {
   if (paths.length <= 1) return paths[0] ?? null;
   const specific = sharedProjectPaths && sharedProjectPaths.size > 0
     ? paths.filter((candidate) => !sharedProjectPaths.has(workspaceKey(candidate)))
@@ -201,22 +200,25 @@ export function antigravityHistory(home: string): HistoryAdapter {
         signal
       );
       const sharedProjects = new Map<string, Set<string>>();
-      for (const row of rows) {
-        if (typeof row.projectId === "string" && !sharedProjects.has(row.projectId)) {
-          signal.throwIfAborted();
-          sharedProjects.set(row.projectId, await loadSharedProjectPaths(home, row.projectId));
-        }
-      }
       const items: AgentChatHistoryItem[] = [];
       let skipped = 0;
       for (const row of rows) {
         const modified = parseTimestamp(row.lastModifiedTime);
         const lastActivityAt = Number.isFinite(modified) ? modified : parseTimestamp(row.lastUserInputTime);
-        const shared = typeof row.projectId === "string" ? sharedProjects.get(row.projectId) : undefined;
+        const paths = parseWorkspacePaths(row.workspaceUris);
+        let shared: Set<string> | undefined;
+        if (paths.length > 1 && typeof row.projectId === "string") {
+          shared = sharedProjects.get(row.projectId);
+          if (!shared) {
+            signal.throwIfAborted();
+            shared = await loadSharedProjectPaths(home, row.projectId);
+            sharedProjects.set(row.projectId, shared);
+          }
+        }
         const item = historyItem("antigravity", {
           id: row.id,
           title: row.title,
-          cwd: parseWorkspaceCwd(row.workspaceUris, row.rawSummary, shared),
+          cwd: parseWorkspaceCwd(paths, row.rawSummary, shared),
           lastActivityAt
         });
         if (item) items.push(item);

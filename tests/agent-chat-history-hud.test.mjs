@@ -152,3 +152,23 @@ test("keeps Windows forward-slash UNC paths distinct from drive-rooted paths usi
     else globalThis.window = previousWindow;
   }
 });
+
+test("preserves literal backslashes in POSIX project basenames when host platform is POSIX", () => {
+  const now = Date.now();
+  const previousWindow = globalThis.window;
+  globalThis.window = { canvasTTY: { window: { platform: "linux" } } };
+  try {
+    const items = [
+      { id: "bs", provider: "codex", cwd: "/work/a\\b", title: "Backslash dir", lastActivityAt: now },
+      { id: "nested", provider: "codex", cwd: "/work/a/b", title: "Nested dir", lastActivityAt: now - 1 }
+    ];
+    reset([["codex"], "codex", { codex: { provider: "codex", items } }]);
+    const tree = render(AgentChatHistoryHud, {
+      settings: { locale: "en" }, sessions: [], onFocusSession: () => {}, onResume: async () => {}
+    });
+    assert.deepEqual(projectLabels(tree), ["a\\b", "b"]);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});

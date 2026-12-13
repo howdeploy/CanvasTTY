@@ -359,17 +359,111 @@ test("Hermes SQLite filters child, hidden, cron, and empty sessions and supports
   assert.deepEqual(result.items, [{ provider: "hermes", id: keepId, title: "Keep", cwd: root, lastActivityAt: sec * 1000 }]);
 });
 
-test("OpenCode falls back to project.worktree when session directory is blank even if project has project_id", async t => {
+test("Hermes follows compression chains to the current continuation while hiding delegated children", async t => {
   const root = await directory(t);
-  const path = join(root, "opencode.db");
+  const path = join(root, "state.db");
+  const oldCwd = join(root, "old-dir");
+  const tipCwd = join(root, "tip-dir");
   const db = new DatabaseSync(path);
-  db.exec("CREATE TABLE project (id TEXT, worktree TEXT, project_id TEXT)");
-  db.exec("CREATE TABLE session (id TEXT, title TEXT, directory TEXT, project_id TEXT, time_updated INTEGER)");
-  db.prepare("INSERT INTO project VALUES (?, ?, ?)").run("proj_1", `${root}/`, "unrelated");
-  db.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)").run("ses_fallback", "Worktree chat", "   ", "proj_1", at);
+  db.exec(`CREATE TABLE sessions (
+    id TEXT, title TEXT, cwd TEXT, started_at INTEGER, last_activity_at INTEGER, ended_at INTEGER,
+    end_reason TEXT, parent_session_id TEXT, hidden INTEGER, source TEXT, created_source TEXT,
+    model_config TEXT, message_count INTEGER
+  )`);
+  const insert = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const sec = Math.floor(at / 1000);
+  const rootId = "20260928_120000_bbbbbb01";
+  const tipId = "20260928_120500_bbbbbb02";
+  const delegatedBySource = "20260928_120600_bbbbbb03";
+  const delegatedByConfig = "20260928_120700_bbbbbb04";
+  const hiddenRootId = "20260928_120800_bbbbbb05";
+  const hiddenTipId = "20260928_120900_bbbbbb06";
+  insert.run(rootId, "Compressed root title", oldCwd, sec, sec + 10, sec + 20, "compression", null, 0, "cli", "cli", "{}", 12);
+  insert.run(tipId, "", tipCwd, sec + 21, sec + 300, null, null, rootId, 0, "cli", "cli", "{}", 4);
+  insert.run(delegatedBySource, "Delegated tool", oldCwd, sec + 22, sec + 400, null, null, rootId, 0, "tool", "subagent", "{}", 3);
+  insert.run(delegatedByConfig, "Delegated marker", oldCwd, sec + 23, sec + 500, null, null, rootId, 0, "cli", "cli", JSON.stringify({ _delegate_from: rootId }), 3);
+  insert.run(hiddenRootId, "Hidden chain root", oldCwd, sec, sec + 10, sec + 20, "compression", null, 0, "cli", "cli", "{}", 5);
+  insert.run(hiddenTipId, "Hidden tip", tipCwd, sec + 21, sec + 600, null, null, hiddenRootId, 1, "cli", "cli", "{}", 2);
   db.close();
-  const result = await sqliteHistory(path, "opencode", signal());
-  assert.deepEqual(result.items, [{ provider: "opencode", id: "ses_fallback", title: "Worktree chat", cwd: root, lastActivityAt: at }]);
+  const result = await sqliteHistory(path, "hermes", signal());
+  assert.deepEqual(result.items, [{
+    provider: "hermes", id: tipId, title: "Compressed root title", cwd: tipCwd, lastActivityAt: (sec + 300) * 1000
+  }]);
+});
+
+test("OpenCode prioritizes directory, then session cwd, then project.worktree and tolerates missing project rows", async t => {
+  const root = await directory(t);
+  const worktree = join(root, "repo");
+  const subpkg = join(root, "repo", "packages", "api");
+
+  const pathWithDir = join(root, "opencode-dir.db");
+  const db1 = new DatabaseSync(pathWithDir);
+  db1.exec("CREATE TABLE project (id TEXT, worktree TEXT, project_id TEXT)");
+  db1.exec("CREATE TABLE session (id TEXT, title TEXT, directory TEXT, project_id TEXT, time_updated INTEGER)");
+  db1.prepare("INSERT INTO project VALUES (?, ?, ?)").run("proj_1", `${worktree}/`, "unrelated");
+  db1.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)").run("ses_fallback", "Worktree chat", "   ", "proj_1", at);
+  db1.close();
+  const res1 = await sqliteHistory(pathWithDir, "opencode", signal());
+  assert.deepEqual(res1.items, [{ provider: "opencode", id: "ses_fallback", title: "Worktree chat", cwd: worktree, lastActivityAt: at }]);
+
+  const pathWithCwd = join(root, "opencode-cwd.db");
+  const db2 = new DatabaseSync(pathWithCwd);
+  db2.exec("CREATE TABLE project (id TEXT, worktree TEXT)");
+  db2.exec("CREATE TABLE session (id TEXT, title TEXT, cwd TEXT, project_id TEXT, time_updated INTEGER)");
+  db2.prepare("INSERT INTO project VALUES (?, ?)").run("proj_1", worktree);
+  const insert2 = db2.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)");
+  insert2.run("ses_subpkg", "Subpackage cwd", subpkg, "proj_1", at);
+  insert2.run("ses_missingproj", "Missing project row", subpkg, "proj_missing", at - 1);
+  insert2.run("ses_blankcwd", "Blank cwd fallback", "  ", "proj_1", at - 2);
+  db2.close();
+  const res2 = await sqliteHistory(pathWithCwd, "opencode", signal());
+  assert.deepEqual(new Map(res2.items.map(item => [item.id, item.cwd])), new Map([
+    ["ses_subpkg", subpkg],
+    ["ses_missingproj", subpkg],
+    ["ses_blankcwd", worktree]
+  ]));
+});
+
+test("distinct POSIX directories with trailing spaces or backslashes stay intact through history readers", async t => {
+  if (process.platform === "win32") return;
+  const root = await directory(t);
+  const dirPlain = join(root, "app");
+  const dirSpace = join(root, "app ");
+  const dirBackslash = join(root, "app\\");
+
+  const dbPath = join(root, "state.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("CREATE TABLE sessions (id TEXT, title TEXT, cwd TEXT, last_activity_at INTEGER, source TEXT, message_count INTEGER)");
+  const insert = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)");
+  const sec = Math.floor(at / 1000);
+  const idPlain = "20260928_120000_cccccc01";
+  const idSpace = "20260928_120000_cccccc02";
+  const idBackslash = "20260928_120000_cccccc03";
+  insert.run(idPlain, "Plain", dirPlain, sec, "cli", 1);
+  insert.run(idSpace, "Space", dirSpace, sec + 1, "cli", 1);
+  insert.run(idBackslash, "Backslash", dirBackslash, sec + 2, "cli", 1);
+  db.close();
+  assert.deepEqual(new Map((await sqliteHistory(dbPath, "hermes", signal())).items.map(item => [item.id, item.cwd])), new Map([
+    [idPlain, dirPlain],
+    [idSpace, dirSpace],
+    [idBackslash, dirBackslash]
+  ]));
+
+  const ocDb = join(root, "opencode-space.db");
+  const odb = new DatabaseSync(ocDb);
+  odb.exec("CREATE TABLE project (id TEXT, worktree TEXT); CREATE TABLE session (id TEXT, title TEXT, directory TEXT, project_id TEXT, time_updated INTEGER);");
+  odb.prepare("INSERT INTO project VALUES (?, ?)").run("p1", dirPlain);
+  odb.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)").run("ses_space", "Space dir", dirSpace, "p1", at);
+  odb.close();
+  assert.equal((await sqliteHistory(ocDb, "opencode", signal())).items[0]?.cwd, dirSpace);
+
+  const mmRoot = join(root, "minimax-space");
+  await mkdir(join(mmRoot, "v2", "sqlite"), { recursive: true });
+  const mdb = new DatabaseSync(join(mmRoot, "v2", "sqlite", "runtime-state.sqlite"));
+  mdb.exec("CREATE TABLE local_runtime_sessions (session_id TEXT, record_json TEXT, workspace_dir TEXT, updated_at_ms INTEGER)");
+  mdb.prepare("INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?)").run("local-session_space", JSON.stringify({ title: "Space", workspaceDir: dirSpace }), dirPlain, at);
+  mdb.close();
+  assert.equal((await minimaxHistory(mmRoot).read(signal())).items[0]?.cwd, dirSpace);
 });
 
 test("MiniMax falls back to workspace_dir and filters archived and internal runtime sessions", async t => {

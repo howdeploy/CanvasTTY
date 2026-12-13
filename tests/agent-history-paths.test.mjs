@@ -221,3 +221,54 @@ test("Cursor explicit config directory wins over XDG and MiniMax accepts its leg
   assert.equal(paths.cursor, "/cursor");
   assert.equal(paths.minimax, "/mavis");
 });
+
+test("history service resume reloads distinct POSIX directories with trailing spaces or backslashes intact", async t => {
+  if (process.platform === "win32") return;
+  const root = await mkdtemp(join(tmpdir(), "canvastty-history-resume-"));
+  const dirPlain = join(root, "app");
+  const dirSpace = join(root, "app ");
+  const dirBackslash = join(root, "app\\");
+  await mkdir(dirPlain);
+  await mkdir(dirSpace);
+  await mkdir(dirBackslash);
+
+  const sec = Math.floor(Date.UTC(2026, 8, 28, 12) / 1000);
+  const db = new DatabaseSync(join(root, "state.db"));
+  db.exec("CREATE TABLE sessions (id TEXT, title TEXT, cwd TEXT, last_activity_at INTEGER, source TEXT, message_count INTEGER)");
+  const insert = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)");
+  const idPlain = "20260928_120000_cccccc01";
+  const idSpace = "20260928_120000_cccccc02";
+  const idBackslash = "20260928_120000_cccccc03";
+  insert.run(idPlain, "Plain", dirPlain, sec, "cli", 1);
+  insert.run(idSpace, "Space", dirSpace, sec + 1, "cli", 1);
+  insert.run(idBackslash, "Backslash", dirBackslash, sec + 2, "cli", 1);
+  db.close();
+
+  const launched = [];
+  const service = new AgentChatHistoryService(
+    { get: () => ({ agentChatHistoryVisible: true, homeLauncherProviders: [] }) },
+    { get: () => ({ state: "available" }) },
+    {
+      findLocalConversation: () => null,
+      create: req => { launched.push(req); return { id: `term-${launched.length}`, status: "idle", ...req }; }
+    },
+    root
+  );
+  t.after(async () => {
+    service.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const page = await service.list("hermes");
+  assert.deepEqual(new Map(page.items.map(item => [item.id, item.cwd])), new Map([
+    [idPlain, dirPlain],
+    [idSpace, dirSpace],
+    [idBackslash, dirBackslash]
+  ]));
+  for (const [sessionId, expectedCwd] of [[idSpace, dirSpace], [idBackslash, dirBackslash]]) {
+    const resumed = await service.resume("hermes", sessionId, { x: 0, y: 0 });
+    assert.ok("session" in resumed, `expected resume success for ${sessionId}: ${JSON.stringify(resumed)}`);
+    assert.equal(resumed.session.cwd, expectedCwd);
+  }
+  assert.deepEqual(launched.map(req => req.cwd), [dirSpace, dirBackslash]);
+});

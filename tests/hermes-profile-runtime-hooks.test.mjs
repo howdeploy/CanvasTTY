@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -120,4 +120,28 @@ test("revoking hooks clears the profile home the live session actually used", as
 
   observed.cleanup();
   await assert.rejects(readFile(join(profileHome, "config.yaml"), "utf8"), /ENOENT/u);
+});
+
+test("named-profile runtime recovery failures do not block startup or other profiles", async (t) => {
+  const root = await fixture(t);
+  const hermesRoot = join(root, "hermes");
+  const brokenHome = join(hermesRoot, "profiles", "broken");
+  const healthyHome = join(hermesRoot, "profiles", "healthy");
+  await mkdir(brokenHome, { recursive: true });
+  await mkdir(healthyHome, { recursive: true });
+
+  const first = adaptersFor(root);
+  first.prepare("hermes", "s-broken", true, false, undefined, undefined, undefined, undefined, brokenHome);
+  // Simulate an interrupted launch whose config.yaml was later corrupted before startup recovery.
+  await writeFile(join(brokenHome, "config.yaml"), "hooks: 7\n");
+
+  const second = adaptersFor(root);
+  assert.doesNotThrow(() => second.recoverConfigurations([brokenHome, healthyHome]));
+
+  // Healthy profiles and the root home still launch normally.
+  const healthyLaunch = second.prepare("hermes", "s-healthy", true, false, undefined, undefined, undefined, undefined, healthyHome);
+  healthyLaunch.releaseConfiguration();
+
+  // Launching into the unrecovered profile is rejected while its recovery artifacts remain intact.
+  assert.throws(() => second.prepare("hermes", "s-broken-2", true, false, undefined, undefined, undefined, undefined, brokenHome));
 });

@@ -128,6 +128,7 @@ export class ProviderRuntimeLaunchAdapters {
   private kimiOverlaySignature: string | null = null;
   private kimiUsers = 0;
   private readonly hermesOverlays = new Map<string, { overlay: HermesRuntimeHooks; signature: string; users: number }>();
+  private readonly unrecoveredHermesHomes = new Map<string, Error>();
   private grokOverlay: GrokRuntimeHooks | null = null;
   private grokOverlaySignature: string | null = null;
   private grokUsers = 0;
@@ -293,8 +294,15 @@ export class ProviderRuntimeLaunchAdapters {
   recoverConfigurations(hermesProfileHomes: readonly string[] = []): void {
     recoverQwenHookSettings(this.options.runtimeDirectory);
     KimiRuntimeHooks.recover(this.kimiHomeDirectory);
-    for (const home of new Set([this.hermesHomeDirectory, ...hermesProfileHomes])) {
-      HermesRuntimeHooks.recover(home);
+    HermesRuntimeHooks.recover(this.hermesHomeDirectory);
+    for (const home of new Set(hermesProfileHomes)) {
+      if (home === this.hermesHomeDirectory) continue;
+      try {
+        HermesRuntimeHooks.recover(home);
+        this.unrecoveredHermesHomes.delete(home);
+      } catch (error) {
+        this.unrecoveredHermesHomes.set(home, error instanceof Error ? error : new Error(String(error)));
+      }
     }
     GrokRuntimeHooks.recover(this.grokHomeDirectory);
     AntigravityRuntimeHooks.recover(this.antigravityConfigDirectory);
@@ -349,6 +357,16 @@ export class ProviderRuntimeLaunchAdapters {
   }
 
   private acquireHermes(home: string, coreHooksEnabled: boolean, pluginCommands: readonly ProviderHookCommand[]): () => void {
+    if (this.unrecoveredHermesHomes.has(home)) {
+      try {
+        HermesRuntimeHooks.recover(home);
+        this.unrecoveredHermesHomes.delete(home);
+      } catch (error) {
+        const failure = error instanceof Error ? error : new Error(String(error));
+        this.unrecoveredHermesHomes.set(home, failure);
+        throw failure;
+      }
+    }
     const signature = overlaySignature(coreHooksEnabled, pluginCommands);
     let entry = this.hermesOverlays.get(home);
     if (!entry || entry.signature !== signature) {

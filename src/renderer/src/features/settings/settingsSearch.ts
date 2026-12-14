@@ -79,6 +79,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
 
   { section: "keyboardShortcuts", label: "keyboardShortcuts" },
   { section: "keyboardShortcuts", label: "keyboardPreset", description: "keyboardPresetDescription" },
+  { section: "keyboardShortcuts", label: "closeWindow", description: "closeWindowDescription", keywords: ["close", "window", "закрыть", "окно", "shortcut", "хоткей"] },
 
   { section: "agents", subtab: "launch", label: "agents" },
   { section: "agents", subtab: "launch", label: "agentCliDetection", description: "agentCliDetectionDescription" },

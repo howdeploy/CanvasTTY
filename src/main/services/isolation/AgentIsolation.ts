@@ -1,11 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import type { ProviderId, SessionIsolation } from "../../../shared/contracts.ts";
 import { autoKind, PROFILE_RANK, type LaunchProfile } from "../../../shared/autoMode.ts";
 import { LaunchRefusal } from "../launchRefusal.ts";
-import { isolationPaths } from "./isolationPaths.ts";
+import { isolationPaths, spellings } from "./isolationPaths.ts";
 import { seatbeltProfile } from "./seatbelt.ts";
 import { bubblewrapArguments, projectHooks } from "./bubblewrap.ts";
 import { LinuxHostPaths } from "./linuxHostPaths.ts";
@@ -99,6 +99,8 @@ export class AgentIsolation {
   private readonly hostEnvironment: Readonly<Record<string, string | undefined>>;
   private bubblewrap: string | null | undefined;
   private readonly linuxHostPaths: LinuxHostPaths;
+  /** Owned mount targets in non-repository folders, retained until the last launch using them exits. */
+  private readonly linuxGitMounts = new Map<string, number>();
   /** The last bubblewrap check: a working one is kept, a failed one is repeated after BUBBLEWRAP_PROBE_RETRY_MS. */
   private bubblewrapCheck: { path: string; failure: string | null; at: number } | null = null;
 
@@ -171,11 +173,14 @@ export class AgentIsolation {
     if ("reason" in available) throw new LaunchRefusal(`agent isolation is not available: ${available.reason} The agent was not started without it.`);
     let folder: string | null = null;
     let releaseHostPaths: (() => void) | null = null;
+    let gitMount: string | null = null;
     const cleanup = (): void => {
       releaseHostPaths?.();
       releaseHostPaths = null;
       if (folder) rmSync(folder, { recursive: true, force: true });
       folder = null;
+      if (gitMount) this.releaseGitMount(gitMount);
+      gitMount = null;
     };
     try {
       const root = realpathSync(this.options.tempRoot ?? tmpdir());
@@ -195,6 +200,24 @@ export class AgentIsolation {
         ...(launch.grantedPrivate ? { grantedPrivate: launch.grantedPrivate } : {}),
         ...(launch.profile === "plan" || launch.profile === "readOnly" ? { readOnlyProject: true } : {})
       });
+      const linux = available.layer === "bubblewrap";
+      const hooksPath = repositoryHooks(cwd, this.hostEnvironment, linux ? this.linuxGitMounts : undefined);
+      const effectiveHooks = hooksPath?.resolved;
+      if (linux && hooksPath && hasWritableSymlink(hooksPath.specified, cwd, paths.writable)) {
+        // A bind follows the symlink and protects the target, not the entry in the writable parent.
+        throw new LaunchRefusal("Linux isolation requires the configured Git hooks path not to use a symlink in a writable directory.");
+      }
+      if (effectiveHooks && !paths.gitHooks.includes(effectiveHooks)) {
+        const hookPaths = spellings(effectiveHooks);
+        // Paths already outside every write grant need no extra bind mount.
+        const writableHooks = hookPaths.filter(path => paths.writable.some(root => path === root || path.startsWith(root + "/")));
+        if (writableHooks.length) {
+          if (linux && hookPaths.some(path => paths.unreadable.some(hidden => path === hidden || path.startsWith(hidden + "/") || hidden.startsWith(path + "/")))) {
+            throw new LaunchRefusal("The configured Git hooks directory overlaps protected host data.");
+          }
+          paths.protectedDirectories = [...(paths.protectedDirectories ?? []), ...writableHooks];
+        }
+      }
       // `git init` and `git clone` copy git's template, sample hooks included: an empty one writes no hooks.
       const gitTemplate = join(folder, "git-template");
       mkdirSync(gitTemplate, { mode: 0o500 });
@@ -208,27 +231,33 @@ export class AgentIsolation {
       // bubblewrap mounts only what exists: the CLI's own missing folders are created and a missing protected file
       // gets a placeholder first (LinuxHostPaths), both undone by cleanup().
       releaseHostPaths = this.linuxHostPaths.prepare(paths);
-      const kind = (path: string): "file" | "directory" | null => {
-        try { const stat = statSync(path); return stat.isDirectory() ? "directory" : stat.isFile() ? "file" : null; } catch { return null; }
+      const kind = (path: string): "file" | "directory" | "socket" | null => {
+        try { const stat = statSync(path); return stat.isDirectory() ? "directory" : stat.isFile() ? "file" : stat.isSocket() ? "socket" : null; } catch { return null; }
       };
-      const args = bubblewrapArguments(paths, { command: launch.command, args: launch.args, cwd, ...(launch.env.XDG_RUNTIME_DIR ? { runtimeDir: launch.env.XDG_RUNTIME_DIR } : {}) }, kind);
+      const args = bubblewrapArguments(paths, { command: launch.command, args: launch.args, cwd, ...(launch.env.XDG_RUNTIME_DIR ? { runtimeDir: launch.env.XDG_RUNTIME_DIR } : {}) }, kind, realpathSync);
       const hooks = projectHooks(cwd);
-      const mountPoint = kind(dirname(hooks)) === null && args.includes(hooks);
-      return {
-        command: this.bubblewrap!,
-        args,
-        env,
-        cleanup: () => {
-          cleanup();
-          // bwrap created an empty `.git/hooks` as the throwaway hooks mount point in a folder that had no repository:
-          // unless the agent made one there, nothing is left behind.
-          if (mountPoint) removeMountPoint(hooks);
-        }
-      };
+      const gitDir = dirname(hooks);
+      const mounts = args.slice(0, args.indexOf("--"));
+      const count = this.linuxGitMounts.get(gitDir);
+      if (count !== undefined || (!existsSync(gitDir) && mounts.some((arg, i) => arg === "--tmpfs" && mounts[i + 1] === hooks))) {
+        this.linuxGitMounts.set(gitDir, (count ?? 0) + 1);
+        gitMount = gitDir;
+      }
+      return { command: this.bubblewrap!, args, env, cleanup };
     } catch (error) {
       cleanup();
       if (error instanceof LaunchRefusal) throw error;
       throw new LaunchRefusal(`agent isolation could not be set up: ${error instanceof Error ? error.message : String(error)} The agent was not started without it.`);
+    }
+  }
+
+  private releaseGitMount(gitDir: string): void {
+    const count = this.linuxGitMounts.get(gitDir);
+    if (count === undefined) return;
+    if (count > 1) this.linuxGitMounts.set(gitDir, count - 1);
+    else {
+      this.linuxGitMounts.delete(gitDir);
+      removeMountPoint(gitDir);
     }
   }
 
@@ -248,15 +277,55 @@ export class AgentIsolation {
   }
 }
 
-/** Removes `<project>/.git` when all it holds is the empty `hooks` and `info` mount points. */
-function removeMountPoint(hooks: string): void {
-  const gitDir = dirname(hooks);
+/** Ask Git for the hooks path used by the host, including linked worktrees and relative core.hooksPath. */
+function repositoryHooks(cwd: string, env: Readonly<Record<string, string | undefined>>, activeMounts?: ReadonlyMap<string, number>): { resolved: string; specified: string } | undefined {
+  for (let parent = cwd; ; parent = dirname(parent)) {
+    const gitDir = join(parent, ".git");
+    // An empty directory has no Git metadata. With children, ignore only active mount destinations we own.
+    if (lstatSync(gitDir, { throwIfNoEntry: false })
+      && !(activeMounts && emptyGitMountPoint(gitDir, activeMounts.has(gitDir)))) break;
+    if (parent === dirname(parent)) return undefined;
+  }
+  const readPath = (format: string[]): string => {
+    const result = spawnSync("git", ["rev-parse", ...format, "--git-path", "hooks"], { cwd, env, encoding: "utf8", timeout: 3000 });
+    const path = result.stdout?.replace(/\n$/u, "");
+    if (result.status !== 0 || !path) throw new LaunchRefusal("Could not resolve the repository's Git hooks path for isolation.");
+    return path;
+  };
+  const resolved = readPath(["--path-format=absolute"]);
+  if (!isAbsolute(resolved)) throw new LaunchRefusal("Could not resolve the repository's Git hooks path for isolation.");
+  // The absolute form dereferences symlinks. The default form preserves the configured spelling.
+  return { resolved, specified: activeMounts ? readPath([]) : resolved };
+}
+
+/** A genuine Git directory, symlink, or nonempty mount target must never be mistaken for a placeholder. */
+function emptyGitMountPoint(gitDir: string, allowMountDirectories: boolean): boolean {
   try {
-    const names = readdirSync(gitDir);
-    if (!names.every((name) => name === "hooks" || name === "info")) return;
-    for (const name of names) rmdirSync(join(gitDir, name));
+    return lstatSync(gitDir).isDirectory() && readdirSync(gitDir, { withFileTypes: true }).every((entry) =>
+      allowMountDirectories && (entry.name === "hooks" || entry.name === "info")
+      && entry.isDirectory() && readdirSync(join(gitDir, entry.name)).length === 0);
+  } catch { return false; }
+}
+
+function removeMountPoint(gitDir: string): void {
+  if (!emptyGitMountPoint(gitDir, true)) return;
+  try {
+    for (const name of readdirSync(gitDir)) rmdirSync(join(gitDir, name));
     rmdirSync(gitDir);
   } catch { /* not empty, or already gone */ }
+}
+
+/** Check the entry without following it, even if a parent has a second spelling. */
+function hasWritableSymlink(path: string, cwd: string, writable: readonly string[]): boolean {
+  const absolute = isAbsolute(path) ? path : cwd + "/" + path;
+  for (let current = absolute.replace(/\/+$/u, ""); current !== dirname(current); current = dirname(current)) {
+    if (!lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) continue;
+    for (const parent of spellings(dirname(current))) {
+      // A write grant rooted at the symlink only covers its directory contents, not the name in this parent.
+      if (writable.some(root => parent === root || parent.startsWith(root.replace(/\/+$/u, "") + "/"))) return true;
+    }
+  }
+  return false;
 }
 
 /** Starts `true` under bubblewrap with the namespaces a launch gets: null when it runs, else bubblewrap's first line. */

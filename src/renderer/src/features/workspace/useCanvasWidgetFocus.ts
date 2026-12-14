@@ -45,14 +45,16 @@ export function useCanvasWidgetFocus({
 }: UseCanvasWidgetFocusOptions): CanvasWidgetFocusController {
   const [state, setState] = useState<CanvasWidgetFocusState>({ id: null, source: "explicit", revision: 0 });
   const stateRef = useRef(state);
-  stateRef.current = state;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const hoverTimer = useRef<{ id: string; timer: number } | null>(null);
 
   const focus = useCallback((id: string | null, source: CanvasWidgetFocusState["source"]): void => {
-    setState((current) => current.id === id && current.source === source && source === "hover"
-      ? current : { id, source, revision: current.revision + 1 });
+    const current = stateRef.current;
+    if (current.id === id && current.source === source && source === "hover") return;
+    const next: CanvasWidgetFocusState = { id, source, revision: current.revision + 1 };
+    stateRef.current = next;
+    setState(next);
   }, []);
 
   const cancelHover = useCallback((id?: string): void => {
@@ -99,18 +101,21 @@ export function useCanvasWidgetFocus({
   }, [browserSelected, focus]);
 
   useEffect(() => {
-    if (state.id === null) return;
+    const currentId = stateRef.current.id;
+    if (currentId === null) return;
     const widgets = viewport.current?.querySelectorAll<HTMLElement>("[data-canvas-widget-id]");
-    const exists = widgets && Array.from(widgets).some((widget) => widget.dataset.canvasWidgetId === state.id);
+    const exists = widgets && Array.from(widgets).some((widget) => widget.dataset.canvasWidgetId === currentId);
     if (!exists) focus(null, "explicit");
   }, [focus, state.id, viewport, widgetTreeVersion]);
 
   const handleClick = useCallback((event: React.MouseEvent<HTMLDivElement>): void => {
     const target = canvasWidgetTarget(event.target);
-    setState((current) => {
-      const nextId = canvasWidgetFocusAfterClick(current.id, target);
-      return nextId === current.id ? current : { id: nextId, source: "explicit", revision: current.revision + 1 };
-    });
+    const current = stateRef.current;
+    const nextId = canvasWidgetFocusAfterClick(current.id, target);
+    if (nextId === current.id) return;
+    const next: CanvasWidgetFocusState = { id: nextId, source: "explicit", revision: current.revision + 1 };
+    stateRef.current = next;
+    setState(next);
   }, []);
 
   const handlePointerOver = useCallback((event: React.PointerEvent<HTMLDivElement>): void => {

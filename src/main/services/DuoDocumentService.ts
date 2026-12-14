@@ -31,7 +31,7 @@ function isPluginShared(settings: AppSettings, pluginId: string): boolean {
 }
 
 export class DuoDocumentService implements DuoDocumentPort {
-  private chunks = new Map<string, { text: string; at: number; allowed: () => boolean }>();
+  private chunks = new Map<string, { text: string; at: number; owner: string; allowed: () => boolean }>();
   private fileRoots = new Map<string, FileRootReference>();
   private sharedFolders: string[] | null = null;
 
@@ -125,6 +125,14 @@ export class DuoDocumentService implements DuoDocumentPort {
     private protocol:(request:Request)=>Promise<Response>,
     private changed:(settings:AppSettings)=>void,
     private browserResource:(channel:string,args:unknown[],authorized:()=>boolean)=>Promise<unknown>,private transfers?:DuoFileTransferService){}
+  private isSharedFolderCard(card: FileCard): boolean {
+    const root = card.root;
+    if (root?.rootType !== 'folder') return false;
+    const path = root.folderPath ?? card.folderPath;
+    return typeof path === 'string'
+      && this.isPathAllowed(path) !== null
+      && (card.folderPath == null || card.folderPath === path || this.isPathAllowed(card.folderPath) !== null);
+  }
   async snapshot():Promise<DuoDocument>{
     const [materials,plugins,browser]=await Promise.all([
       this.invoke(IPC.materialsSnapshot,[]),this.invoke(IPC.pluginsList,[]),this.invoke(IPC.browserGetState,[])
@@ -132,49 +140,43 @@ export class DuoDocumentService implements DuoDocumentPort {
     const settings = this.settings.get();
     const picked = pickDuoSettings(settings);
     if (this.sharedFolders !== null) {
-      picked.fileCards = (picked.fileCards ?? []).filter((card: FileCard) => {
-        if (card.root.rootType !== 'folder') return false;
-        const folderPath = card.folderPath ?? card.root.folderPath;
-        if (!folderPath) return true;
-        return this.isPathAllowed(folderPath) !== null;
-      });
+      picked.fileCards = (picked.fileCards ?? []).filter(card => this.isSharedFolderCard(card));
     }
     return {settings:picked,materials,plugins,browser,storageEvents:[...this.storage.values()].filter(e=>isPluginShared(settings,e.pluginId))};
   }
   edit(ops:DuoDocumentOp[],authorized:()=>boolean):Promise<void>{
     const task=this.edits.catch(()=>undefined).then(async()=>{
       if(!authorized())throw Error('Shared workspace control was revoked.');
-      if (this.sharedFolders !== null) {
-        for (const op of ops) {
-          if (op.key !== 'fileCards' || op.after === null || !op.after || typeof op.after !== 'object') continue;
-          const card = op.after as Partial<FileCard>;
-          if (card.root && card.root.rootType !== 'folder') {
-            throw Error('Only shared host folders can be opened in Duo.');
-          }
-          const targetPath = card.folderPath ?? (card.root?.rootType === 'folder' ? card.root.folderPath : undefined);
-          if (targetPath && !this.isPathAllowed(targetPath)) {
-            throw Error('This folder is outside the host\'s shared folders.');
+      const current = this.settings.get();
+      const patch = applyDuoSettingsOps(current, ops);
+      if (this.sharedFolders !== null && patch.fileCards) {
+        const editedIds = new Set(ops.filter(op => op.key === 'fileCards').map(op => op.id));
+        for (const cards of [current.fileCards, patch.fileCards]) {
+          if (cards.some(card => editedIds.has(card.id) && !this.isSharedFolderCard(card))) {
+            throw Error("This folder is outside the host's shared folders.");
           }
         }
       }
-      const patch=applyDuoSettingsOps(this.settings.get(),ops);
       if(!authorized())throw Error('Shared workspace control was revoked.');
       const next=await this.settings.update(patch);this.changed(next);
     });this.edits=task;return task;
   }
-  async resource(channel:string,args:unknown[],authorized:()=>boolean,manage:boolean, connected:()=>boolean=()=>true):Promise<unknown>{
+  async resource(channel:string,args:unknown[],authorized:()=>boolean,manage:boolean, connected:()=>boolean=()=>true, owner='local'):Promise<unknown>{
     if (!connected()) throw Error('Duo session changed.');
     if(typeof channel!=='string'||!Array.isArray(args)||args.length>6||JSON.stringify(args).length>48_000)throw Error('Invalid Canvas resource request.');
     for(const [id,c] of this.chunks)if(Date.now()-c.at>CHUNK_TTL_MS)this.chunks.delete(id);
     if (channel === 'chunk-abandon') {
       if (typeof args[0] !== 'string') throw Error('Invalid transfer ID.');
-      this.chunks.delete(args[0]);
+      if (this.chunks.get(args[0])?.owner === owner) this.chunks.delete(args[0]);
       return {value: null};
     }
     if(channel==='chunk'){
       const [id,offset]=args as [string,number],c=this.chunks.get(id);
-      if(!c||!Number.isSafeInteger(offset)||offset<0||offset>=c.text.length)throw Error('Canvas resource expired.');
-      if(!c.allowed())throw Error('Shared resource access was revoked.');
+      if(!c||c.owner!==owner||!Number.isSafeInteger(offset)||offset<0||offset>=c.text.length)throw Error('Canvas resource expired.');
+      if (!c.allowed()) {
+        this.chunks.delete(id);
+        throw Error('Shared resource access was revoked.');
+      }
       c.at = Date.now();
       const data = c.text.slice(offset, offset + CHUNK);
       if (offset + data.length === c.text.length) this.chunks.delete(id);
@@ -211,6 +213,7 @@ export class DuoDocumentService implements DuoDocumentPort {
     }
     if(!read&&!DUO_WRITE_CHANNELS.has(channel)&&channel!=='browser-input'&&channel!=='file-upload')throw Error('This Canvas capability is not shared.');
     if(!read&&(!manage||!authorized()))throw Error('The host has not granted shared workspace control.');
+    let stillShared = () => true;
     let result:unknown;
     if(channel==='file-upload'){
       if(!this.transfers)throw Error('Duo file transfer is unavailable.');
@@ -223,8 +226,9 @@ export class DuoDocumentService implements DuoDocumentPort {
         allowed = () => connected() && this.rootReadable(url.hostname, authorized);
         if (!allowed()) throw Error('This Files folder is not shared.');
       }
-      if (url.protocol === 'canvastty-plugin:' && url.hostname !== 'host' && !isPluginShared(this.settings.get(), url.hostname)) {
-        throw Error('This plugin is not on the shared canvas.');
+      if (url.protocol === 'canvastty-plugin:' && url.hostname !== 'host') {
+        stillShared = () => isPluginShared(this.settings.get(), url.hostname);
+        if (!stillShared()) throw Error('This plugin is not on the shared canvas.');
       }
       const headers=new Headers();
       if(range!==null&&range!==undefined){
@@ -243,13 +247,23 @@ export class DuoDocumentService implements DuoDocumentPort {
     }else{
       if(channel.startsWith('plugins:')){
         const pluginId = args[0];
-        if (typeof pluginId !== 'string' || !isPluginShared(this.settings.get(), pluginId)) {
+        stillShared = () => typeof pluginId === 'string' && isPluginShared(this.settings.get(), pluginId);
+        if (!stillShared()) {
           throw Error('This plugin is not on the shared canvas.');
         }
       }
-      if(channel===IPC.mediaRead&&args[0]!==this.settings.get().mediaPath)throw Error('Only the shared background media is readable.');
+      if (channel === IPC.mediaRead) {
+        const path = args[0];
+        stillShared = () => typeof path === 'string' && path === this.settings.get().mediaPath;
+        if (!stillShared()) throw Error('Only the shared background media is readable.');
+      }
       if (register && this.fileRoots.size >= 256) throw Error('Too many shared Files folders.');
       result=await this.invoke(channel,args);
+      if (channel === IPC.filesListRoots) {
+        const visibleRoots = (result as FileRootDescriptor[]).filter(root => this.rootReadable(root.rootId, authorized));
+        stillShared = () => visibleRoots.every(root => this.rootReadable(root.rootId, authorized));
+        result = visibleRoots;
+      }
       if (register && result) {
         const { rootId, folderPath } = result as FileRootDescriptor;
         const pathPermitted = this.sharedFolders === null
@@ -263,7 +277,8 @@ export class DuoDocumentService implements DuoDocumentPort {
       }
       if (closingRoot) this.fileRoots.delete(args[0] as string);
     }
-    if(!allowed())throw Error('Shared resource access was revoked.');
+    const canDeliver = () => allowed() && stillShared();
+    if(!canDeliver())throw Error('Shared resource access was revoked.');
     if (result instanceof Uint8Array && (channel === IPC.authorThemesPreview || channel === IPC.pixelSkinsReadAsset)) {
       result = { base64: Buffer.from(result).toString('base64') };
     } else if (channel === IPC.wallpapersRead && result) {
@@ -275,7 +290,7 @@ export class DuoDocumentService implements DuoDocumentPort {
     const text=JSON.stringify(result??null);if(text.length>maxChars)throw Error('Canvas resource is too large.');
     if(text.length<=CHUNK)return {value:result??null};
     if (this.chunks.size >= DUO_RESOURCE_TRANSFER_LIMIT) throw Error("Too many active shared resource transfers.");
-    const id=randomUUID();this.chunks.set(id,{text,at:Date.now(),allowed});
+    const id=randomUUID();this.chunks.set(id,{text,at:Date.now(),owner,allowed:canDeliver});
     return {chunk:id,total:text.length,offset:0,data:text.slice(0,CHUNK)};
   }
   revokeControl(): void {

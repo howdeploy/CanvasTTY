@@ -827,3 +827,21 @@ test("the UI contract documents Tools and Auto-sort in every language", async ()
   assert.match(ru, /\*\*Инструменты\*\*[\s\S]*\*\*Автосортировка\*\*[\s\S]*\*\*Отменить автосортировку\*\*/);
   assert.match(zh, /\*\*Tools\*\*[\s\S]*\*\*Auto-sort\*\*[\s\S]*\*\*Undo auto-sort\*\*/);
 });
+
+test("By project preserves trailing spaces in working directory names", () => {
+  const { value, calls } = host([
+    terminal("a", 3_000, 100, { cwd: "/work/app" }),
+    terminal("b", 3_000, 700, { cwd: "/work/app " }),
+    terminal("c", 3_000, 1_300, { cwd: "/work/app /" })
+  ]);
+  toolsMenu(value).row("By project").props.onClick();
+
+  const [placements] = calls.commit;
+  const gapBetween = (left, right) => {
+    const a = placements.get(`terminal:${left}`);
+    const b = placements.get(`terminal:${right}`);
+    return b.position.x - (a.position.x + a.size.width);
+  };
+  assert.equal(gapBetween("a", "b"), 2 * GAP, "distinct folders get the project group gap");
+  assert.equal(gapBetween("b", "c"), GAP, "a trailing slash does not split the same folder");
+});

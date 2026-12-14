@@ -76,7 +76,7 @@ import type { HermesHudService } from "../services/HermesHudService";
 import { normalizeExternalUrl } from "../../shared/externalUrl";
 import type { WallpaperRegistry } from "../services/WallpaperRegistry";
 import { readHomeMedia } from "../services/homeMedia";
-import { canOpenTerminalFile, resolveTerminalFilePath } from "../services/terminalFileEditor";
+import { canOpenTerminalFile, isTerminalProjectFile, resolveTerminalFilePath } from "../services/terminalFileEditor";
 import { listHermesProfiles } from "../services/hermesProfiles";
 import { resolveHermesHomeDirectory } from "../services/hermesConfig";
 
@@ -119,6 +119,7 @@ interface Dependencies {
   setCanvasNavigationShortcutCapture(active: boolean): void;
   setCanvasNavigationTerminalEditFocus(contents: WebContents, active: boolean): void;
   setCanvasNavigationPointerBinding(input: CanvasNavigationPointerBindingInput): void;
+  ownsPluginWindow(sender: WebContents, pluginId: string, contributionId: string): boolean;
   openPluginWindow(pluginId: string, contributionId: string, reuse?: boolean): Promise<void>;
   closePluginWindows(pluginId: string): void;
   requestPluginLauncher(provider: ProviderId): void;
@@ -286,6 +287,7 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   setCanvasNavigationShortcutCapture,
   setCanvasNavigationTerminalEditFocus,
   setCanvasNavigationPointerBinding,
+  ownsPluginWindow,
   openPluginWindow,
   closePluginWindows,
   requestPluginLauncher,
@@ -996,13 +998,16 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     params: unknown
   ) => {
     const senderUrl = event.senderFrame?.url;
-    if (!senderUrl) throw new Error("Plugin window sender is unavailable.");
+    if (!senderUrl || event.senderFrame !== event.sender.mainFrame || !ownsPluginWindow(event.sender, pluginId, contributionId)) {
+      throw new Error("Plugin window sender is unavailable.");
+    }
     const contribution = assertPluginWindowSender(senderUrl, plugins, pluginId, contributionId);
     const values = params && typeof params === "object" && !Array.isArray(params)
       ? params as Record<string, unknown>
       : {};
     if (method === "host.getContext") {
-      const plugin = plugins.list().find((candidate) => candidate.manifest.id === pluginId)!;
+      const plugin = plugins.list().find((candidate) => candidate.manifest.id === pluginId);
+      if (!plugin) throw new Error("Plugin is no longer installed.");
       return {
         apiVersion: 1,
         plugin: {
@@ -1272,7 +1277,20 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     if (typeof id !== "string") throw new Error("Terminal session ID is required.");
     const session = terminals.getMetadata(id);
     if (!session) throw new Error("Terminal session does not exist.");
-    await openSystemFile(await resolveTerminalFilePath(reference, session.cwd));
+    const path = await resolveTerminalFilePath(reference, session.cwd);
+    if (!await isTerminalProjectFile(path, session.cwd)) {
+      const window = getMainWindow();
+      if (!window || window.isDestroyed()) return;
+      const locale = settings.get().locale;
+      const prompt: [string, string, string] = locale === "ru" ? ["Открыть файл за пределами проекта терминала?", "Отмена", "Открыть файл"]
+        : ["Open a file outside this terminal’s project?", "Cancel", "Open file"];
+      const choice = await dialog.showMessageBox(window, {
+        type: "question", message: prompt[0],
+        detail: path, buttons: prompt.slice(1), defaultId: 0, cancelId: 0
+      });
+      if (choice.response !== 1) return;
+    }
+    await openSystemFile(path);
   });
   ipcMain.handle(IPC.terminalReadBuffer, (event, id: unknown) => {
     assertMainRenderer(event, getMainWindow);
@@ -1298,6 +1316,13 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   });
   ipcMain.on(IPC.terminalBounds, (event, id: string, bounds: SessionBounds) => {
     if (!isMainRenderer(event, getMainWindow) || typeof id !== "string") return;
+    if (duo.isDraggedByPeer(id, "host")) {
+      const session = terminals.getMetadata(id);
+      if (session && bounds?.position && bounds.size) {
+        event.reply(IPC.terminalSession, { session, rejectedBounds: bounds });
+      }
+      return;
+    }
     terminals.setBounds(id, bounds);
   });
   ipcMain.handle(IPC.terminalRename, (event, id: string, title: string) => {

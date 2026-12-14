@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -121,16 +121,19 @@ test("removes only its partial modular package after a download fails", async (t
 test("rolls back an owned package when the registry write fails and can retry", async (t) => {
   const { profile, manager, destination, sibling } = await fixture(t);
   const registry = await readFile(join(profile, "plugins.json"), "utf8");
-  const blockedTemporaryPath = join(profile, "plugins.json.tmp");
-  await mkdir(blockedTemporaryPath);
-  await writeFile(join(blockedTemporaryPath, "owner.txt"), "keep registry obstacle");
-  await assert.rejects(manager.install((await manager.previewInstall(sourceUrl)).token), /EISDIR|EPERM|EACCES/);
+  const registryPath = join(profile, "plugins.json");
+  const savedRegistry = join(profile, "saved-registry.json");
+  await rename(registryPath, savedRegistry);
+  await mkdir(registryPath);
+  await writeFile(join(registryPath, "owner.txt"), "keep registry obstacle");
+  await assert.rejects(manager.install((await manager.previewInstall(sourceUrl)).token), /EISDIR|ENOTEMPTY|EEXIST|EPERM|EACCES/);
   await assert.rejects(lstat(destination), /ENOENT/);
   assert.deepEqual(manager.list(), []);
-  assert.equal(await readFile(join(profile, "plugins.json"), "utf8"), registry);
+  assert.equal(await readFile(savedRegistry, "utf8"), registry);
   assert.equal(await readFile(sibling, "utf8"), "other install's data");
-  assert.equal(await readFile(join(blockedTemporaryPath, "owner.txt"), "utf8"), "keep registry obstacle");
-  await rm(blockedTemporaryPath, { recursive: true });
+  assert.equal(await readFile(join(registryPath, "owner.txt"), "utf8"), "keep registry obstacle");
+  await rm(registryPath, { recursive: true });
+  await rename(savedRegistry, registryPath);
   await manager.install((await manager.previewInstall(sourceUrl)).token);
   const reloaded = new PluginManager(profile);
   try {

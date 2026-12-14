@@ -32,8 +32,12 @@ func runHook(args []string) int {
 		}
 	}
 	turnID := firstString(field(input, "turn_id"), field(input, "turnId"), field(input, "prompt_id"), field(input, "promptId"))
+	var antigravityConversationID string
+	if envEquals(envRuntimeProvider, "antigravity") {
+		antigravityConversationID, _ = env(envAntigravityConversation)
+	}
 	threadID := firstString(field(input, "session_id"), field(input, "sessionId"), field(input, "thread_id"),
-		field(input, "threadId"), field(input, "conversation_id"), field(input, "conversationId"))
+		field(input, "threadId"), field(input, "conversation_id"), field(input, "conversationId"), antigravityConversationID)
 	var finalAnswer *string
 	if state == "idle" && event == "Stop" {
 		if text, ok := field(input, "last_assistant_message").(string); ok {

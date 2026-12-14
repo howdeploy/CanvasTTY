@@ -195,14 +195,17 @@ test("Kimi can write its native state while its permission config and other prov
 test("bubblewrap: read-only root, writable project, tmpfs over what may not be read, the user runtime folder hidden", async (t) => {
   const w = await world(t);
   const paths = isolationPaths({ provider: "claude", cwd: w.project, sessionTemp: join(w.temp, "s"), env: w.env, userDataPath: w.userData, sessionId: "s" });
-  const kinds = new Map([[w.project, "directory"], [join(w.home, ".ssh"), "directory"], [join(w.userData, "provider-secrets.bin"), "file"], ["/run/user/1000", "directory"]]);
-  const args = bubblewrapArguments(paths, { command: "/usr/bin/claude", args: ["--x"], cwd: w.project, runtimeDir: "/run/user/1000" }, (path) => kinds.get(path) ?? null);
+  const kinds = new Map([[w.project, "directory"], [join(w.home, ".ssh"), "directory"], [join(w.userData, "provider-secrets.bin"), "file"], ["/run/user/1000", "directory"], ["/run/docker.sock", "socket"], ["/var/run/docker.sock", "socket"]]);
+  const args = bubblewrapArguments(paths, { command: "/usr/bin/claude", args: ["--x"], cwd: w.project, runtimeDir: "/run/user/1000" }, (path) => kinds.get(path) ?? null, path => path.replace(/^\/var\/run\//, "/run/"));
   const text = args.join(" ");
   assert.match(text, /^--die-with-parent --unshare-pid --unshare-ipc --ro-bind \/ \/ --dev-bind \/dev \/dev --proc \/proc/u);
   assert.ok(text.includes(`--bind ${w.project} ${w.project}`));
   assert.ok(text.includes(`--tmpfs ${join(w.home, ".ssh")}`));
   assert.ok(text.includes(`--ro-bind /dev/null ${join(w.userData, "provider-secrets.bin")}`));
   assert.ok(text.includes("--tmpfs /run/user/1000"));
+  assert.equal(args.filter(arg => arg === "/run/docker.sock").length, 1);
+  assert.ok(!args.includes("/var/run/docker.sock"));
+  assert.ok(text.includes("--ro-bind /dev/null /run/docker.sock"));
   assert.deepEqual(args.slice(-5), ["--chdir", w.project, "--", "/usr/bin/claude", "--x"]);
 });
 
@@ -616,4 +619,14 @@ test("deep nonexistent descendants cannot conceal a credential symlink alias", {
     env: { HOME: join(alias, ...Array.from({ length: 130 }, () => "x")) },
     hostEnvironment: w.env
   }), /protected host credentials/u);
+});
+
+test("configured Git hooks stay read-only inside macOS isolation", onMac, async (t) => {
+  const w = await world(t);
+  for (const args of [["init", "-q"], ["config", "core.hooksPath", ".project-hooks"]]) {
+    assert.equal(spawnSync("git", args, { cwd: w.project, env: w.env }).status, 0);
+  }
+  await mkdir(join(w.project, ".project-hooks"));
+  const { lines } = run(w, 'touch normal-file && echo writable; touch .project-hooks/check 2>/dev/null || echo protected');
+  assert.deepEqual(lines, ["writable", "protected"]);
 });

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
-import { createPinnedInputRefresh, limitPinnedTerminalInput, pinnedTerminalInput } from "../src/renderer/src/features/terminal/terminalPinnedInput.ts";
+import { createPinnedInputRefresh, limitPinnedTerminalInput, pinnedTerminalInput, renderPinnedInputRows } from "../src/renderer/src/features/terminal/terminalPinnedInput.ts";
 
 function buffer(overrides = {}) {
   const lines = new Map([[12, { text: "  ask something   ", isWrapped: false }]]);
@@ -105,7 +105,7 @@ test("TerminalCard refreshes and reserves room for the pinned logical line", asy
   assert.match(source, /host\.append\(pinnedInput\)/);
   assert.match(source, /terminal-card__surface--pinned-input/);
   assert.match(source, /--pinned-input-height/);
-  assert.match(source, /--pinned-cursor-column/);
+  assert.match(source + await readFile(new URL("../src/renderer/src/features/terminal/terminalPinnedInput.ts", import.meta.url), "utf8"), /--pinned-cursor-column/);
   assert.match(source, /terminal\.onScroll\(updatePinnedInput\)/);
   assert.match(source, /terminal\.onCursorMove\(updatePinnedInput\)/);
   assert.match(source, /terminal\.onWriteParsed\(updatePinnedInput\)/);
@@ -178,7 +178,7 @@ test("steady output touches no pinned DOM or layout until the row or its geometr
   const terminal = { cols: 80, rows: 6, buffer: { active: buffer({ viewportY: 10 }) } };
   const h = runInNewContext(stripTypeScriptTypes(source + `
     ({ render: renderPinnedInput, resize: () => { pinnedLayoutChanged = true; renderPinnedInput(); } });`), {
-    terminal, host, screen, pinnedInput: node(), pinnedTerminalInput, limitPinnedTerminalInput,
+    terminal, host, screen, pinnedInput: node(), pinnedTerminalInput, limitPinnedTerminalInput, renderPinnedInputRows,
     document: { createElement: node, createTextNode: (text) => ({ text }) },
     requestAnimationFrame: () => 1, surfaceIsLive: () => true, lifecycleRef: { current: "visible" }, fitRef: { current: null }
   });

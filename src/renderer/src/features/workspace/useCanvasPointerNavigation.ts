@@ -7,6 +7,7 @@ import {
 } from "../../../../shared/canvasNavigation";
 import {
   CANVAS_CARD_CONTROL_SELECTOR,
+  CANVAS_GROUP_DRAG_POINTER_ATTR,
   advanceCanvasGroupDrag,
   beginCanvasGroupDrag,
   canvasGroupDragDelta,
@@ -168,6 +169,7 @@ export function useCanvasPointerNavigation({
     const element = panState.current?.element ?? viewport.current;
     if (pointerId !== undefined && element?.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
     if (panState.current) window.canvasTTY.canvasNavigation.setPointerGestureActive(false);
+    viewport.current?.removeAttribute?.(CANVAS_GROUP_DRAG_POINTER_ATTR);
     panState.current = null;
     nativePanState.current = null;
     marqueeState.current = null;
@@ -233,6 +235,7 @@ export function useCanvasPointerNavigation({
     if (advanced !== state) {
       groupDrag.current = advanced;
       const element = viewport.current;
+      element?.setAttribute?.(CANVAS_GROUP_DRAG_POINTER_ATTR, String(event.pointerId));
       if (element && !element.hasPointerCapture(event.pointerId)) element.setPointerCapture(event.pointerId);
       onGroupDragStartRef.current(advanced.layerId);
     }
@@ -261,6 +264,15 @@ export function useCanvasPointerNavigation({
     if (!state.active) return;
     event.stopPropagation();
     const element = viewport.current;
+    const pointerIdText = String(state.pointerId);
+    if (element?.setAttribute) {
+      element.setAttribute(CANVAS_GROUP_DRAG_POINTER_ATTR, pointerIdText);
+      window.setTimeout(() => {
+        if (element.getAttribute?.(CANVAS_GROUP_DRAG_POINTER_ATTR) === pointerIdText) {
+          element.removeAttribute?.(CANVAS_GROUP_DRAG_POINTER_ATTR);
+        }
+      }, 0);
+    }
     if (element?.hasPointerCapture(state.pointerId)) element.releasePointerCapture(state.pointerId);
     setGroupNudge(null);
     const delta = canvasGroupDragDelta(state, { x: event.clientX, y: event.clientY }, cameraRef.current.zoom);
@@ -419,6 +431,7 @@ export function useCanvasPointerNavigation({
   }, []);
 
   const handlePointerDownCapture = useCallback((event: React.PointerEvent<HTMLDivElement>): boolean => {
+    viewport.current?.removeAttribute?.(CANVAS_GROUP_DRAG_POINTER_ATTR);
     if (event.button === 1 || isMousePanBinding(event)) return startPan(event, true);
     const target = event.target as HTMLElement;
     // One selector for every card kind: each of the four card roots publishes `data-canvas-layer-id`.

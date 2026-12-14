@@ -1,6 +1,21 @@
-import {parseDuoInvite} from './CanvasDuoService';
-let pending: string | undefined;
+import { DUO_INVITATION_TTL_MS, parseDuoInvite } from "./CanvasDuoService.ts";
+
+let pending: { raw: string; expiresAt: number } | undefined;
+
 export function acceptDuoInvitation(raw: unknown): boolean {
-  try { parseDuoInvite(raw); pending=raw as string; return true; } catch { return false; }
+  if (typeof raw !== "string") return false;
+  try {
+    parseDuoInvite(raw);
+  } catch {
+    return false;
+  }
+  pending = { raw, expiresAt: Date.now() + DUO_INVITATION_TTL_MS };
+  return true;
 }
-export function takeDuoInvitation(): string | undefined { const value=pending;pending=undefined;return value; }
+
+export function takeDuoInvitation(): string | undefined {
+  const invitation = pending;
+  pending = undefined;
+  if (invitation && invitation.expiresAt > Date.now()) return invitation.raw;
+  return undefined;
+}

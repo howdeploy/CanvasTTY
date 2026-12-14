@@ -53,6 +53,7 @@ import {
   keyboardPresetShortcuts
 } from "../../shared/contracts";
 import { normalizeExternalUrl } from "../../shared/externalUrl";
+import { filterUnavailableProviders } from "../../shared/providerSelections";
 import type { TerminalBackgroundId } from "../../shared/terminalBackground";
 import type { TerminalBackgroundAppearance } from "../../shared/terminalBackgroundAppearance";
 import {
@@ -73,7 +74,7 @@ import {
   EMPTY_FILE_CARD_RUNTIME,
   type FileCardRuntimeState
 } from "./features/files/fileCardRuntime";
-import { fileCardToRootReference, isFileRootUsable } from "./features/files/fileCardRestore";
+import { fileCardToRootReference, isFileRootUsable, registerSharedFolderForFileCard } from "./features/files/fileCardRestore";
 import { matchQuickOpen } from "./features/files/fileTree";
 import { GitRiskNotice } from "./features/terminal/GitRiskNotice";
 import { UsageHistoryPanel } from "./features/usage/UsageHistoryPanel";
@@ -83,6 +84,7 @@ import type { BrowserHudCoverage, WorkspaceBrowserHud } from "./features/workspa
 import { CanvasHudPanel } from "./features/workspace/CanvasHudPanel";
 import { bindHudInputWindows } from "./features/workspace/browserHudInputWindows";
 import { createCameraStore } from "./features/workspace/cameraStore";
+import { boundsEqual } from "./features/workspace/canvasStacking";
 import { isPixelSkinThemeId } from "./features/skins/skinCatalog";
 import { isPixelSkinPackId } from "./features/skins/SkinAssets";
 import { expandedPixelSkinCardBounds, PIXEL_SKIN_CARD_SIZE } from "./features/skins/pixelSkinCardGeometry";
@@ -381,7 +383,7 @@ function contrastRatio(left: number, right: number): number {
 
 export function App(): React.JSX.Element {
   const [duoOpen, setDuoOpen] = useState(false);
-  const [settings, setSettings] = useState(FALLBACK_SETTINGS);
+  const [rawSettings, setSettings] = useState(FALLBACK_SETTINGS);
   const [localSessions, setSessions] = useState<SessionSnapshot[]>([]);
   const duoView = useDuoWorkspace();
   const duoFullCanvas = Boolean(duoView.reply?.state.fullCanvas);
@@ -426,11 +428,37 @@ export function App(): React.JSX.Element {
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const pendingSessionPlacements = useRef<SessionBounds[]>([]);
+  const pendingSessionBoundsRef = useRef(new Map<string, { bounds: SessionBounds; expiresAt: number }>());
+  const settingsSaveSequenceRef = useRef(0);
+  const minFallbackSettingsSequenceRef = useRef(0);
+  const inFlightSettingsSavesRef = useRef(0);
+  const skippedSavedSettingsRef = useRef<{ sequence: number; settings: AppSettings } | null>(null);
+  const latestSettingsSaveFailedRef = useRef(false);
+  const dispatchingSettingsUpdateRef = useRef(false);
   const [limits, setLimits] = useState<LimitsSnapshot | null>(null);
   const [limitsLoadState, setLimitsLoadState] = useState<LimitsLoadState>("loading");
   const [limitsRevision, setLimitsRevision] = useState(0);
   const [agentAvailability, setAgentAvailability] = useState<AgentCliAvailability | null>(null);
+  const [availabilityConfirmed, setAvailabilityConfirmed] = useState(false);
+  const [pendingOverrideWrites, setPendingOverrideWrites] = useState(0);
+  const availabilitySequenceRef = useRef(0);
+  const availableProviders = useMemo(
+    () => new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider])),
+    [agentAvailability]
+  );
+  // Availability can lag a settings save. Keep the confirmed selections until it catches up.
+  const settings = useMemo(
+    () => filterUnavailableProviders(rawSettings, availableProviders),
+    [rawSettings, availableProviders]
+  );
+  const editorSettings = availabilityConfirmed && pendingOverrideWrites === 0 ? settings : rawSettings;
   const [mediaData, setMediaData] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    // A later override must not revive selections already pruned by main.
+    if (editorSettings !== rawSettings) {
+      setSettings((current) => current === rawSettings ? editorSettings : current);
+    }
+  }, [editorSettings, rawSettings]);
   const [plugins, setPlugins] = useState<InstalledPlugin[]>([]);
   const [mascotProjects, setMascotProjects] = useState<MascotProjectSummary[]>([]);
   useEffect(() => { let active=true; void window.canvasTTY.plugins.list().then(items=>{if(active)setPlugins(items);}).catch(()=>undefined); return()=>{active=false;}; }, [duoDocument, duoView.reply?.snapshot?.document?.plugins]);
@@ -689,8 +717,18 @@ export function App(): React.JSX.Element {
     let active = true;
     // Cards removed before the startup list arrives: that list is older and must not restore them.
     const removedBeforeList = new Set<string>();
-    const unsubscribeSession = window.canvasTTY.terminal.onSession(({ session }) => {
-      if (active) setSessions((current) => upsertSession(current, session));
+    const unsubscribeSession = window.canvasTTY.terminal.onSession(({ session, rejectedBounds }) => {
+      if (!active) return;
+      const pending = pendingSessionBoundsRef.current.get(session.id);
+      let reconciled = session;
+      if (pending) {
+        if (boundsEqual(rejectedBounds ?? session, pending.bounds) || Date.now() > pending.expiresAt) {
+          pendingSessionBoundsRef.current.delete(session.id);
+        } else {
+          reconciled = { ...session, position: pending.bounds.position, size: pending.bounds.size };
+        }
+      }
+      setSessions((current) => upsertSession(current, reconciled));
     });
     const unsubscribeGitRisk = window.canvasTTY.terminal.onGitRisk((report) => {
       if (active) setClosedGitRisks((current) => [...current.filter((entry) => entry.id !== report.id), report].slice(-8));
@@ -698,6 +736,7 @@ export function App(): React.JSX.Element {
     const unsubscribeRemoved = window.canvasTTY.terminal.onRemoved(({ id }) => {
       if (!active) return;
       removedBeforeList.add(id);
+      pendingSessionBoundsRef.current.delete(id);
       setSessions((current) => current.filter((session) => session.id !== id));
       setSettings((current) => {
         if (!current.terminalBackgroundOverrides[id]) return current;
@@ -709,13 +748,32 @@ export function App(): React.JSX.Element {
     });
 
     const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
-      if (active) setSettings(next);
+      if (!active) return;
+      if (dispatchingSettingsUpdateRef.current) {
+        setSettings(next);
+        return;
+      }
+      if (
+        inFlightSettingsSavesRef.current > 0
+        && settingsSaveSequenceRef.current > minFallbackSettingsSequenceRef.current
+      ) {
+        skippedSavedSettingsRef.current = {
+          sequence: skippedSavedSettingsRef.current?.sequence ?? minFallbackSettingsSequenceRef.current,
+          settings: next
+        };
+        return;
+      }
+      minFallbackSettingsSequenceRef.current = settingsSaveSequenceRef.current;
+      skippedSavedSettingsRef.current = null;
+      latestSettingsSaveFailedRef.current = false;
+      setSettings(next);
     });
     void loadCriticalSnapshot(window.canvasTTY)
       .then((snapshot) => {
         if (!active) return;
         setSettings(snapshot.settings);
         setAgentAvailability(snapshot.availability);
+        setAvailabilityConfirmed(true);
         setSessions((current) => mergeSessionSnapshots(current, snapshot.sessions, removedBeforeList));
         setPlugins(snapshot.plugins);
         if (isHomeCamera.current) setCamera(homeCamera(snapshot.settings.homeGridSize));
@@ -863,13 +921,107 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener("resize", recenterHome);
   }, [settings.homeGridSize]);
 
-  const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
-    await persistSettingsUpdate(
-      (nextPatch) => window.canvasTTY.settings.update(nextPatch),
-      (updated) => setSettings(updated),
-      patch
-    );
+  const runSequencedSettingsOp = useCallback(async <T,>(
+    run: (apply: (updated: AppSettings) => void) => Promise<T>
+  ): Promise<T> => {
+    const sequence = ++settingsSaveSequenceRef.current;
+    inFlightSettingsSavesRef.current += 1;
+    latestSettingsSaveFailedRef.current = false;
+    try {
+      return await run((updated) => {
+        if (sequence === settingsSaveSequenceRef.current) {
+          minFallbackSettingsSequenceRef.current = sequence;
+          skippedSavedSettingsRef.current = null;
+          latestSettingsSaveFailedRef.current = false;
+          setSettings(updated);
+        } else if (
+          sequence > minFallbackSettingsSequenceRef.current
+          && (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence)
+        ) {
+          skippedSavedSettingsRef.current = { sequence, settings: updated };
+        }
+      });
+    } catch (error) {
+      if (sequence === settingsSaveSequenceRef.current) {
+        latestSettingsSaveFailedRef.current = true;
+      }
+      throw error;
+    } finally {
+      inFlightSettingsSavesRef.current -= 1;
+      if (inFlightSettingsSavesRef.current === 0) {
+        const fallback = latestSettingsSaveFailedRef.current
+          ? skippedSavedSettingsRef.current?.settings ?? null
+          : null;
+        skippedSavedSettingsRef.current = null;
+        latestSettingsSaveFailedRef.current = false;
+        if (fallback !== null) {
+          setSettings(fallback);
+        }
+      }
+    }
   }, []);
+
+  const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
+    const changesOverrides = "providerCliOverrides" in patch;
+    if (changesOverrides) setPendingOverrideWrites((count) => count + 1);
+    const save = runSequencedSettingsOp((apply) =>
+      persistSettingsUpdate(
+        (nextPatch) => {
+          dispatchingSettingsUpdateRef.current = true;
+          try {
+            return window.canvasTTY.settings.update(nextPatch);
+          } finally {
+            dispatchingSettingsUpdateRef.current = false;
+          }
+        },
+        apply,
+        patch
+      )
+    );
+    const saveSequence = settingsSaveSequenceRef.current;
+    if (!changesOverrides) return save;
+    let saveFailed = false;
+    let saveError: unknown;
+    try {
+      try {
+        await save;
+      } catch (error) {
+        saveFailed = true;
+        saveError = error;
+      }
+
+      setAvailabilityConfirmed(false);
+      const sequence = ++availabilitySequenceRef.current;
+      try {
+        const availability = await window.canvasTTY.agents.availability();
+        if (sequence === availabilitySequenceRef.current) {
+          setAgentAvailability(availability);
+          setAvailabilityConfirmed(true);
+        }
+      } catch {
+        if (sequence === availabilitySequenceRef.current) showToast(t(settingsRef.current.locale, "agentCliRecheckFailed"));
+      }
+
+      if (saveFailed && settingsSaveSequenceRef.current === saveSequence && typeof window.canvasTTY.settings.get === "function") {
+        try {
+          await runSequencedSettingsOp(async (apply) => {
+            const updated = await window.canvasTTY.settings.get();
+            apply(updated);
+          });
+        } catch {
+          // Preserve the original save error; this refresh is best-effort.
+        }
+      }
+
+      setLimits(null);
+      setLimitsLoadState("loading");
+      setLimitsRevision((current) => current + 1);
+
+      if (saveFailed) throw saveError;
+    } finally {
+      setPendingOverrideWrites((count) => count - 1);
+    }
+  }, [runSequencedSettingsOp, showToast]);
 
   const saveSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     try {
@@ -880,13 +1032,22 @@ export function App(): React.JSX.Element {
   }, [persistSettings, settings.locale, showToast]);
 
   const recheckAgentClis = useCallback(async (): Promise<void> => {
-    const result = await window.canvasTTY.agents.recheck();
-    setAgentAvailability(result.availability);
-    setSettings(result.settings);
+    const sequence = ++availabilitySequenceRef.current;
+    // Main can already save newly detected providers while the recheck waits for limits.
+    setAvailabilityConfirmed(false);
+    const result = await runSequencedSettingsOp(async (apply) => {
+      const next = await window.canvasTTY.agents.recheck();
+      apply(next.settings);
+      return next;
+    });
+    if (sequence === availabilitySequenceRef.current) {
+      setAgentAvailability(result.availability);
+      setAvailabilityConfirmed(true);
+    }
     setLimits(null);
     setLimitsLoadState("loading");
     setLimitsRevision((current) => current + 1);
-  }, []);
+  }, [runSequencedSettingsOp]);
 
   const createSession = useCallback(async (
     provider: ProviderId,
@@ -1072,10 +1233,10 @@ export function App(): React.JSX.Element {
         const { installAvatarSelection } = await import("./features/home/avatarMedia");
         const saved = await installAvatarSelection(selection);
         try {
-          const updated = await window.canvasTTY.settings.update({ homeAvatarWallpaper: saved.id, mediaPath: null });
+          await persistSettings({ homeAvatarWallpaper: saved.id, mediaPath: null });
           mediaReadGenerationRef.current += 1;
           providedMediaRef.current = null;
-          setSettings(updated); setMediaData(null);
+          setMediaData(null);
         } catch (error) { await window.canvasTTY.wallpapers.remove(saved.id); throw error; }
         return;
       }
@@ -1087,27 +1248,29 @@ export function App(): React.JSX.Element {
         // Settings can notify before update() resolves, so suppress the path effect synchronously.
         providedMediaRef.current = { path: selection.path };
       }
-      const updated = await window.canvasTTY.settings.update({ homeAvatarWallpaper: null, mediaPath: selection.path });
-      setSettings(updated);
+      await persistSettings({ homeAvatarWallpaper: null, mediaPath: selection.path });
       setMediaData(selection.dataUrl);
     } catch {
       providedMediaRef.current = null;
       showToast(t(settings.locale, "mediaFailed"));
     }
-  }, [settings.locale, showToast]);
+  }, [persistSettings, settings.locale, showToast]);
 
   const removeMedia = useCallback(async (): Promise<void> => {
     try {
-      const updated = await window.canvasTTY.settings.update({ homeAvatarWallpaper: null, mediaPath: null });
+      await persistSettings({ homeAvatarWallpaper: null, mediaPath: null });
       mediaReadGenerationRef.current += 1;
-      setSettings(updated);
       setMediaData(null);
     } catch {
       showToast(t(settings.locale, "mediaFailed"));
     }
-  }, [settings.locale, showToast]);
+  }, [persistSettings, settings.locale, showToast]);
 
   const changeSessionBounds = useCallback((id: string, bounds: SessionBounds): void => {
+    pendingSessionBoundsRef.current.set(id, {
+      bounds: { position: { ...bounds.position }, size: { ...bounds.size } },
+      expiresAt: Date.now() + 2_000
+    });
     setSessions((current) => current.map((session) => session.id === id
       ? { ...session, position: bounds.position, size: bounds.size }
       : session));
@@ -1156,6 +1319,7 @@ export function App(): React.JSX.Element {
 
   const changeBrowserBounds = useCallback((browserCanvas: BrowserCanvasState): void => {
     browserCanvasRef.current = browserCanvas;
+    settingsRef.current = { ...settingsRef.current, browserCanvas };
     setSettings((current) => ({ ...current, browserCanvas }));
     void saveSettings({ browserCanvas });
   }, [saveSettings]);
@@ -1225,6 +1389,10 @@ export function App(): React.JSX.Element {
         const movedSessions = sessions.map((session) => {
           if (!boundsInsideRegion(session, previous)) return session;
           const moved = translateBounds(session, delta);
+          pendingSessionBoundsRef.current.set(session.id, {
+            bounds: { position: { ...moved.position }, size: { ...moved.size } },
+            expiresAt: Date.now() + 2_000
+          });
           terminalApi.setBounds(session.id, moved);
           return { ...session, ...moved };
         });
@@ -1737,37 +1905,67 @@ export function App(): React.JSX.Element {
   const openFilesCard = useCallback((position?: Point): void => {
     const id = crypto.randomUUID();
     const size = { width: 780, height: 520 };
-    const index = settingsRef.current.fileCards.length;
     const homeSize = homeGridPixelSize(settings.homeGridSize);
-    const card: FileCard = {
-      id,
-      root: { rootType: "folder" },
-      label: null,
-      folderPath: null,
-      activeFile: null,
-      expandedFolders: [],
-      position: position
-        ? centeredWindowPosition(position, size)
-        : { x: homeSize.width + 160 + (index % 2) * 820, y: Math.floor(index / 2) * 560 + 20 },
-      size
+    const addCard = (folder?: FileRootDescriptor & { folderPath: string }): void => {
+      const current = settingsRef.current.fileCards;
+      const index = current.length;
+      const card: FileCard = {
+        id,
+        root: { rootType: "folder" },
+        label: folder?.label ?? null,
+        folderPath: folder?.folderPath ?? null,
+        activeFile: null,
+        expandedFolders: [],
+        position: position
+          ? centeredWindowPosition(position, size)
+          : { x: homeSize.width + 160 + (index % 2) * 820, y: Math.floor(index / 2) * 560 + 20 },
+        size
+      };
+      writeFileCards([...current, card]);
+      if (folder) {
+        const request = Symbol();
+        fileRootRequests.current[id] = request;
+        void loadFileRoot(id, folder, request);
+      } else {
+        setFileCardRuntime((previous) => ({ ...previous, [id]: EMPTY_FILE_CARD_RUNTIME }));
+      }
+      setActiveSessionId(null);
+      setBrowserSelected(false);
+      isHomeCamera.current = false;
+      setCamera(focusCamera(card.position, card.size, FILE_CARD_FOCUS_ZOOM));
     };
-    writeFileCards([...settingsRef.current.fileCards, card]);
-    setFileCardRuntime((current) => ({ ...current, [id]: EMPTY_FILE_CARD_RUNTIME }));
+
     const duoState = duoWorkspace.get().reply?.state;
     if (duoState && duoState.role !== "idle" && (duoState.role === "guest" || duoState.demo) && duoState.sharedFolders !== undefined) {
       const firstShared = duoState.sharedFolders[0];
-      if (firstShared) navigateFileFolder(id, firstShared.path);
-    } else {
-      void window.canvasTTY.files.locations().then(locations => {
-        const home = locations.find(place => place.kind === "home") ?? locations[0];
-        if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path, true);
-      }).catch(error => updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) })));
+      if (!firstShared) {
+        showToast(settingsRef.current.locale === "ru" ? "Хост не открыл ни одной папки" : "No host folders shared");
+        return;
+      }
+      const stillShared = (): boolean => {
+        const current = duoWorkspace.get().reply?.state;
+        return current?.workspaceId === duoState.workspaceId && current?.role === duoState.role
+          && current.demo === duoState.demo && current.manage === duoState.manage
+          && current.sharedFolders?.some(folder => folder.path === firstShared.path) === true;
+      };
+      void registerSharedFolderForFileCard(firstShared.path, window.canvasTTY.files, stillShared).then(folder => {
+        if (!stillShared()) {
+          if (folder) void window.canvasTTY.files.closeRoot(folder.rootId).catch(() => undefined);
+          return;
+        }
+        if (folder) addCard(folder);
+        else showToast(settingsRef.current.locale === "ru" ? "Не удалось открыть общую папку." : "Cannot open the shared folder.");
+      }).catch(error => {
+        if (stillShared()) showToast(fileErrorMessage(error));
+      });
+      return;
     }
-    setActiveSessionId(null);
-    setBrowserSelected(false);
-    isHomeCamera.current = false;
-    setCamera(focusCamera(card.position, card.size, FILE_CARD_FOCUS_ZOOM));
-  }, [settings.homeGridSize, writeFileCards, navigateFileFolder, updateFileCardRuntime]);
+    addCard();
+    void window.canvasTTY.files.locations().then(locations => {
+      const home = locations.find(place => place.kind === "home") ?? locations[0];
+      if (home && settingsRef.current.fileCards.some(card => card.id === id) && !fileRootRequests.current[id]) navigateFileFolder(id, home.path, true);
+    }).catch(error => updateFileCardRuntime(id, () => ({ error: fileErrorMessage(error) })));
+  }, [settings.homeGridSize, writeFileCards, loadFileRoot, navigateFileFolder, updateFileCardRuntime, showToast]);
 
   const disposePluginCanvas = useCallback((id: string): void => {
     void saveSettings({ pluginCanvas: settingsRef.current.pluginCanvas.filter((instance) => instance.id !== id) });
@@ -2242,13 +2440,12 @@ export function App(): React.JSX.Element {
   const finishHomeEditor = useCallback(async (): Promise<void> => {
     if (!homeEditDraft || !homeLayoutFitsGrid(homeEditDraft.homeLayout, homeEditDraft.homeGridSize)) return;
     try {
-      const updated = await window.canvasTTY.settings.update(homeEditDraft);
-      setSettings(updated);
+      await persistSettings(homeEditDraft);
       setHomeEditDraft(null);
     } catch {
       showToast(t(settings.locale, "settingsFailed"));
     }
-  }, [homeEditDraft, settings.locale, showToast]);
+  }, [homeEditDraft, persistSettings, settings.locale, showToast]);
 
   const [backgroundsSuspended, setBackgroundsSuspended] = useState(false);
   const [designDisabled, setDesignDisabled] = useState(false);
@@ -2380,9 +2577,14 @@ export function App(): React.JSX.Element {
     };
   }, [closeConfirmOpen, duoOpen, activeSessionId, clockEditorPresent, fullscreenSessionId, goHome, handoffRemarkIds, homeEditDraft, launchProvider, pendingTerminalUrl, settings.locale, settings.shortcuts, settingsOpen, settingsModal, shortcutReferenceOpen, topLayerDialogOpen, showToast, usageHistoryOpen, toggleSessionFullscreen, toggleBackgrounds, toggleDesign]);
 
+  const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
   const displaySettings = useMemo(
-    () => resolveDisplaySettings(settings, backgroundsSuspended, designDisabled),
-    [settings, backgroundsSuspended, designDisabled]
+    () => resolveDisplaySettings(
+      hostProviders ? filterUnavailableProviders(rawSettings, new Set(hostProviders)) : settings,
+      backgroundsSuspended,
+      designDisabled
+    ),
+    [hostProviders, rawSettings, settings, backgroundsSuspended, designDisabled]
   );
   const appearance = resolveAppearanceSettings(displaySettings);
   useEffect(()=>{
@@ -2480,21 +2682,12 @@ export function App(): React.JSX.Element {
     window.dispatchEvent(new CustomEvent("canvastty-fonts-changed", { detail: { uiFontStack, monoFontStack } }));
   }, [settings.uiFont, settings.monoFont]);
   const workspaceSettings = useMemo(() => {
-    const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
-    const available = hostProviders
-      ? new Set(hostProviders)
-      : new Set(AGENT_PROVIDERS.filter((provider) => agentAvailability?.[provider]));
     return {
       ...displaySettings,
       ...(homeEditDraft ? { homeGridSize: homeEditDraft.homeGridSize, homeLayout: homeEditDraft.homeLayout } : {}),
-      homeLauncherProviders: hostProviders ?? settings.homeLauncherProviders.filter((provider) => available.has(provider)),
-      homeLimitProviders: settings.homeLimitProviders.filter((provider) => available.has(provider)),
-      canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || available.has(provider)),
-      radialLauncherItems: settings.radialLauncherItems.filter((provider) => (
-        provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || available.has(provider)
-      ))
+      homeLauncherProviders: hostProviders ?? displaySettings.homeLauncherProviders
     };
-  }, [agentAvailability, duoGuest, duoView.reply?.state.availableProviders, homeEditDraft, settings, displaySettings]);
+  }, [hostProviders, homeEditDraft, displaySettings]);
 
   const duoCursorEnabled = duoActive
     && !duoOpen
@@ -2684,6 +2877,11 @@ export function App(): React.JSX.Element {
               showToast(error instanceof Error ? error.message : t(settings.locale, "browserActionFailed"));
             });
           }}
+          onCopyLink={(url) => {
+            setPendingTerminalUrl(null);
+            window.canvasTTY.clipboard.writeText(url);
+            showToast(t(settings.locale, "terminalLinkCopied"));
+          }}
         />
         <SettingsPanel
           openTarget={settingsTarget}
@@ -2693,6 +2891,7 @@ export function App(): React.JSX.Element {
           onPresenceChange={setSettingsPresent}
           openUpdatesRequest={openUpdatesRequest}
           settings={settings}
+          rawSettings={editorSettings}
           backgroundsSuspended={backgroundsSuspended}
           designDisabled={designDisabled}
           sharedCanvasGuest={duoGuest && duoFullCanvas && !duoView.reply?.state.manage}
@@ -2705,6 +2904,15 @@ export function App(): React.JSX.Element {
           materialStorage={materials.snapshot.storage}
           onClose={() => setSettingsOpen(false)}
           onChange={saveSettings}
+          onSaveCliOverrides={async (providerCliOverrides) => {
+            try {
+              await persistSettings({ providerCliOverrides });
+              return true;
+            } catch {
+              showToast(t(settingsRef.current.locale, "settingsFailed"));
+              return false;
+            }
+          }}
           onPreviewPlugin={previewPlugin}
           onInstallPlugin={installPlugin}
           onSearchPlugins={searchPlugins}

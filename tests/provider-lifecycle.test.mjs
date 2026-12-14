@@ -67,4 +67,24 @@ test("OSC 7501 root reports survive chunk boundaries and never treat done or err
   const claude = createProviderLifecycleParser("claude");
   assert.equal(claude.push("\x1b]7501;state=working:app=claude-code\x07"), "working");
   assert.equal(claude.push("\x1b]7501;state=blocked:kind=permission:app=claude-code\x07"), "needs_approval");
+
+  const agy = createProviderLifecycleParser("antigravity");
+  assert.ok(agy);
+  assert.equal(agy.push("\x1b]7501;?\x07"), null);
+  assert.match(agy.takeReply(), /^\x1b\]7501;\?:states=/u);
+  assert.equal(agy.takeReply(), null);
+  assert.equal(agy.push("\x1b]7501;state=blocked:kind=auth:app=antigravity:msg=U2lnbiBpbiByZXF1aXJlZA==\x07"), "needs_approval");
+  assert.equal(agy.push("\x1b]7501;state=idle:app=antigravity\x07"), "idle");
+  assert.equal(agy.programStatus, "idle");
+  assert.equal(agy.push("\x1b]7501;state=working:app=antigravity\x07"), "working");
+  assert.equal(agy.push("\x1b]7501;state=done:app=antigravity\x07"), "idle");
+  assert.equal(agy.programStatus, "done");
+  for (const ignored of [
+    "\x1b]7501;state=working:app=codex\x07",
+    "\x1b]7501;state=working:app=antigravity:id=subagent\x07",
+    "\x1b]2;◐ Qwen - project\x07"
+  ]) {
+    assert.equal(agy.push(ignored), null);
+    assert.equal(agy.programStatus, "done");
+  }
 });

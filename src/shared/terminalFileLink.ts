@@ -43,7 +43,7 @@ export function findTerminalFileLinks(text: string): { start: number; end: numbe
     const quoted = match[7] === undefined;
     const raw = match[1] ?? match[3] ?? match[5] ?? match[7];
     const suffix = match[2] ?? match[4] ?? match[6] ?? "";
-    const value = quoted ? raw + suffix : raw.replace(/[.,;!?]+$/, "");
+    const value = quoted ? raw + suffix : raw.replace(/[.,;:!?]+$/, "");
     if (!parseTerminalFileLink(value)) continue;
     links.push({ start: match.index, end: match.index + match[0].length - (raw.length + suffix.length - value.length), text: value });
   }

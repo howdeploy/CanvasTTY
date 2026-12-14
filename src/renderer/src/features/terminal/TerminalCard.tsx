@@ -63,7 +63,8 @@ import { attachTerminalRedrawViewport, fitTerminalPreservingViewport } from "./t
 import { attachTerminalOutput, createTerminalDeliveryGate } from "./terminalOutput";
 import { terminalWriteScheduler } from "./terminalWriteScheduler";
 import { surfaceIsLive, surfaceLifecycle, type SurfaceGate } from "../workspace/surfaceLifecycle";
-import { createPinnedInputRefresh, limitPinnedTerminalInput, pinnedTerminalInput, type PinnedTerminalInput } from "./terminalPinnedInput";
+import { boundsChanged, isGroupDragCapture } from "../workspace/canvasSelectionGesture";
+import { createPinnedInputRefresh, limitPinnedTerminalInput, pinnedTerminalInput, renderPinnedInputRows, type PinnedTerminalInput } from "./terminalPinnedInput";
 import { terminalLinkTarget } from "./terminalLinkTarget";
 import { terminalFileLinkProvider } from "./terminalFileLinks";
 import { terminalQueryReplies } from "./terminalQueryReplies";
@@ -291,6 +292,7 @@ function TerminalCardView({
   captureCanvasWheelRef.current = captureCanvasWheelOverWidgets;
   const dragState = useRef<DragState | null>(null);
   const resizeState = useRef<ResizeState | null>(null);
+  const deferredBounds = useRef<SessionBounds | null>(null);
   const remoteDrag = useDuoStore(duoWorkspace.subscribe, () => {
     const view = duoWorkspace.get();
     if (!view.connected) return undefined;
@@ -514,13 +516,25 @@ function TerminalCardView({
     }
   };
 
+  const remoteDragging = Boolean(remoteDrag);
+  useLayoutEffect(() => {
+    if (!remoteDragging) return;
+    cancelDrag();
+    cancelResize();
+  }, [remoteDragging]);
+
   useEffect(() => {
-    if (dragState.current || resizeState.current || remoteDragRef.current) return;
     const bounds = { position: session.position, size: session.size };
+    if (dragState.current || resizeState.current) {
+      deferredBounds.current = bounds;
+      return;
+    }
+    if (remoteDragging) return;
+    deferredBounds.current = null;
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
-  }, [session.position, session.size]);
+  }, [session.position, session.size, remoteDragging]);
 
   useEffect(() => {
     const motion = remoteDragMotion.current;
@@ -531,9 +545,11 @@ function TerminalCardView({
       }
       if (motion.active) {
         motion.active = false;
-        const settled = { x: motion.tx, y: motion.ty };
-        liveBounds.current = { position: settled, size: liveBounds.current.size };
-        setPosition(settled);
+        // React skips an unchanged transform when a drag returns to its start.
+        if (card.current && !fullscreen) {
+          const { x, y } = liveBounds.current.position;
+          card.current.style.transform = `translate(${x}px, ${y}px)`;
+        }
       }
       return;
     }
@@ -608,6 +624,133 @@ function TerminalCardView({
       getComputedStyle(document.documentElement).getPropertyValue("--font-mono").trim()
       || '"JetBrains Mono", "Cascadia Code", monospace';
 
+    const handleTerminalKeyEvent = (
+      event: KeyboardEvent,
+      terminal: {
+        hasSelection(): boolean;
+        getSelection(): string;
+        clearSelection(): void;
+        scrollPages(direction: number): void;
+        paste(text: string): void;
+        isNormalBuffer(): boolean;
+        isMounted(): boolean;
+      }
+    ): boolean => {
+      if (event.isComposing) return true;
+      const editor = nativeEditorRef.current;
+      const editorAction = editor && (
+        [editor.submit, editor.submitAlternate, editor.submitSuper].some((binding) => matchesShortcut(event, binding)) ? "submit"
+          : matchesShortcut(event, editor.newline) ? "newline"
+            : matchesShortcut(event, editor.selectAll) ? "selectAll" : null
+      );
+      if (editor && editorAction && event.type === "keydown" && !event.isComposing) {
+        const sequence = (editorAction === "submit" ? editor.submitSequence
+          : editorAction === "newline" ? editor.newlineSequence : undefined) ?? codexShortcutSequence(event);
+        if (sequence !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (matchesShortcut(event, editor.selectAll)) terminal.clearSelection();
+          terminalRuntime.input(session.id, sequence);
+          return false;
+        }
+      }
+      const selectCodexDraft = nativeEditorRef.current?.selectAll ? false
+        : shouldSelectCodexDraft(event, window.canvasTTY.window.isMacOS, session.provider);
+      if (selectCodexDraft) {
+        event.preventDefault();
+        event.stopPropagation();
+        terminal.clearSelection();
+        terminalRuntime.input(session.id, CODEX_SELECT_ALL_SEQUENCE);
+        return false;
+      }
+      if (matchesShortcut(event, shortcutsRef.current.toggleDetail)
+        && terminalHost.current?.closest(".terminal-card")?.getAttribute("data-pixel-skin") === "true") {
+        return false;
+      }
+      if (shouldSearchTerminalOutput(event, shortcutsRef.current)) {
+        // The configured search shortcut belongs to scrollback, never the shell.
+        event.preventDefault();
+        event.stopPropagation();
+        if (searchOpenRef.current) {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        } else {
+          setSearchOpen(true);
+        }
+        return false;
+      }
+      if (shouldRestartExitedTerminal(event, sessionExited.current, shortcutsRef.current)) {
+        event.preventDefault();
+        event.stopPropagation();
+        void restartAction.current();
+        return false;
+      }
+      if (!nativeEditorRef.current && shouldSendTerminalLineBreak(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+        terminalRuntime.input(session.id, SHIFT_ENTER_SEQUENCE);
+        return false;
+      }
+      const pageDirection = shouldScrollTerminalPage(event, shortcutsRef.current);
+      if (pageDirection !== 0 && terminal.isNormalBuffer()) {
+        // In the normal buffer PgUp/PgDn page the scrollback; in the alternate
+        // buffer they fall through to the application (vim, less, agent TUI).
+        event.preventDefault();
+        event.stopPropagation();
+        terminal.scrollPages(pageDirection);
+        return false;
+      }
+      if (shouldCopyTerminalSelection(event, terminal.hasSelection() || session.provider === "codex", shortcutsRef.current)) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (terminal.hasSelection()) window.canvasTTY.clipboard.writeText(terminal.getSelection());
+        else if (session.provider === "codex") terminalRuntime.input(session.id,
+          event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.code === "KeyC"
+            ? "\u0003" : "\u001b[99;9u");
+        return false;
+      }
+      // Codex's native image shortcut must survive Windows paste bindings and
+      // extended-key encoding. Other CLIs retain their literal Ctrl+V.
+      const windowsCodexImagePaste = window.canvasTTY.window.platform === "win32"
+        && session.provider === "codex" && event.type === "keydown" && !event.isComposing
+        && matchesShortcut(event, "Ctrl+V");
+      const clipboardPaste = shouldPasteTerminalClipboard(event, shortcutsRef.current);
+      if (!clipboardPaste && !windowsCodexImagePaste) {
+        const codexEnter = codexEnterSequence(event, session.provider);
+        if (codexEnter !== null) {
+          event.preventDefault();
+          event.stopPropagation();
+          terminalRuntime.input(session.id, codexEnter);
+          return false;
+        }
+        return true;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+      const pasteStartedAt = sessionStartedAt.current;
+      const acceptsPaste = () => terminal.isMounted() && !sessionExited.current
+        && sessionStartedAt.current === pasteStartedAt;
+      if (!acceptsPaste()) return false;
+      void window.canvasTTY.clipboard.hasImage()
+        .then(async (hasImage) => {
+          if (!acceptsPaste()) return;
+          if (hasImage) {
+            terminalRuntime.input(session.id, "\u0016");
+            return;
+          }
+          if (!clipboardPaste) {
+            // Without an image, preserve the CLI's literal Ctrl+V semantics.
+            terminalRuntime.input(session.id, "\u0016");
+            return;
+          }
+          const text = await window.canvasTTY.clipboard.readText();
+          if (text && acceptsPaste()) terminal.paste(text);
+        })
+        .catch(() => setActionToast({ tone: "error", message: t(locale, "clipboardReadFailed") }));
+      return false;
+    };
+
     if (terminalEngine === "ghostty") {
       setOscTitle(null);
       let lastReportedGrid = "";
@@ -665,25 +808,7 @@ function TerminalCardView({
           }
           if (previous?.cols !== surface.cols) pinnedInput.style.setProperty("--pinned-terminal-columns", String(surface.cols));
           if (changed) {
-            pinnedInput.replaceChildren(...pinned.rows.map((text, rowIndex) => {
-              const row = document.createElement("div");
-              row.className = "terminal-card__pinned-input-row";
-              for (const part of text.match(/\s+|\S+/gu) ?? []) {
-                if (/^\s+$/u.test(part)) row.append(document.createTextNode(part));
-                else {
-                  const word = document.createElement("span");
-                  word.textContent = part;
-                  row.append(word);
-                }
-              }
-              if (rowIndex === pinned.cursorRow) {
-                const cursorColumn = Math.min(pinned.cursorColumn, Math.max(0, surface.cols - 1));
-                row.classList.add("terminal-card__pinned-input-row--cursor");
-                row.dataset.cursorColumn = String(cursorColumn);
-                row.style.setProperty("--pinned-cursor-column", String(cursorColumn));
-              }
-              return row;
-            }));
+            renderPinnedInputRows(pinnedInput, pinned, surface.cols, document);
             renderedPinnedInput = { ...pinned, cols: surface.cols };
           }
         } else {
@@ -754,113 +879,16 @@ function TerminalCardView({
         onViewportOrCursorChange: updatePinnedInput,
         customKeyEventHandler: (event) => {
           const surface = ghosttySurface;
-          if (!surface || event.isComposing) return true;
-          const editor = nativeEditorRef.current;
-          const editorAction = editor && (
-            [editor.submit, editor.submitAlternate, editor.submitSuper].some((binding) => matchesShortcut(event, binding)) ? "submit"
-              : matchesShortcut(event, editor.newline) ? "newline"
-                : matchesShortcut(event, editor.selectAll) ? "selectAll" : null
-          );
-          if (editor && editorAction && event.type === "keydown" && !event.isComposing) {
-            const sequence = (editorAction === "submit" ? editor.submitSequence
-              : editorAction === "newline" ? editor.newlineSequence : undefined) ?? codexShortcutSequence(event);
-            if (sequence !== null) {
-              event.preventDefault();
-              event.stopPropagation();
-              if (matchesShortcut(event, editor.selectAll)) surface.clearSelection();
-              terminalRuntime.input(session.id, sequence);
-              return false;
-            }
-          }
-          const selectCodexDraft = nativeEditorRef.current?.selectAll ? false
-            : shouldSelectCodexDraft(event, window.canvasTTY.window.isMacOS, session.provider);
-          if (selectCodexDraft) {
-            event.preventDefault();
-            event.stopPropagation();
-            surface.clearSelection();
-            terminalRuntime.input(session.id, CODEX_SELECT_ALL_SEQUENCE);
-            return false;
-          }
-          if (matchesShortcut(event, shortcutsRef.current.toggleDetail)
-            && terminalHost.current?.closest(".terminal-card")?.getAttribute("data-pixel-skin") === "true") {
-            return false;
-          }
-          if (shouldSearchTerminalOutput(event, shortcutsRef.current)) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (searchOpenRef.current) {
-              searchInputRef.current?.focus();
-              searchInputRef.current?.select();
-            } else {
-              setSearchOpen(true);
-            }
-            return false;
-          }
-          if (shouldRestartExitedTerminal(event, sessionExited.current, shortcutsRef.current)) {
-            event.preventDefault();
-            event.stopPropagation();
-            void restartAction.current();
-            return false;
-          }
-          if (!nativeEditorRef.current && shouldSendTerminalLineBreak(event)) {
-            event.preventDefault();
-            event.stopPropagation();
-            terminalRuntime.input(session.id, SHIFT_ENTER_SEQUENCE);
-            return false;
-          }
-          const pageDirection = shouldScrollTerminalPage(event, shortcutsRef.current);
-          if (pageDirection !== 0 && surface.getBufferLike().type === "normal") {
-            event.preventDefault();
-            event.stopPropagation();
-            surface.scrollPages(pageDirection);
-            return false;
-          }
-          if (shouldCopyTerminalSelection(event, surface.hasSelection() || session.provider === "codex", shortcutsRef.current)) {
-            event.preventDefault();
-            event.stopPropagation();
-            if (surface.hasSelection()) window.canvasTTY.clipboard.writeText(surface.getSelection());
-            else if (session.provider === "codex") terminalRuntime.input(session.id,
-              event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.code === "KeyC"
-                ? "\u0003" : "\u001b[99;9u");
-            return false;
-          }
-          const windowsCodexImagePaste = window.canvasTTY.window.platform === "win32"
-            && session.provider === "codex" && event.type === "keydown" && !event.isComposing
-            && matchesShortcut(event, "Ctrl+V");
-          const clipboardPaste = shouldPasteTerminalClipboard(event, shortcutsRef.current);
-          if (!clipboardPaste && !windowsCodexImagePaste) {
-            const codexEnter = codexEnterSequence(event, session.provider);
-            if (codexEnter !== null) {
-              event.preventDefault();
-              event.stopPropagation();
-              terminalRuntime.input(session.id, codexEnter);
-              return false;
-            }
-            return true;
-          }
-
-          event.preventDefault();
-          event.stopPropagation();
-          const pasteStartedAt = sessionStartedAt.current;
-          const acceptsPaste = () => ghosttySurfaceRef.current === surface && !sessionExited.current
-            && sessionStartedAt.current === pasteStartedAt;
-          if (!acceptsPaste()) return false;
-          void window.canvasTTY.clipboard.hasImage()
-            .then(async (hasImage) => {
-              if (!acceptsPaste()) return;
-              if (hasImage) {
-                terminalRuntime.input(session.id, "\u0016");
-                return;
-              }
-              if (!clipboardPaste) {
-                terminalRuntime.input(session.id, "\u0016");
-                return;
-              }
-              const text = await window.canvasTTY.clipboard.readText();
-              if (text && acceptsPaste()) surface.paste(text);
-            })
-            .catch(() => setActionToast({ tone: "error", message: t(locale, "clipboardReadFailed") }));
-          return false;
+          if (!surface) return true;
+          return handleTerminalKeyEvent(event, {
+            hasSelection: () => surface.hasSelection(),
+            getSelection: () => surface.getSelection(),
+            clearSelection: () => surface.clearSelection(),
+            scrollPages: (dir) => surface.scrollPages(dir),
+            paste: (text) => surface.paste(text),
+            isNormalBuffer: () => surface.getBufferLike().type === "normal",
+            isMounted: () => ghosttySurfaceRef.current === surface
+          });
         },
       });
 
@@ -1019,26 +1047,7 @@ function TerminalCardView({
         }
         if (previous?.cols !== terminal.cols) pinnedInput.style.setProperty("--pinned-terminal-columns", String(terminal.cols));
         if (changed) {
-          pinnedInput.replaceChildren(...pinned.rows.map((text, rowIndex) => {
-            const row = document.createElement("div");
-            row.className = "terminal-card__pinned-input-row";
-            for (const part of text.match(/\s+|\S+/gu) ?? []) {
-              if (/^\s+$/u.test(part)) {
-                row.append(document.createTextNode(part));
-              } else {
-                const word = document.createElement("span");
-                word.textContent = part;
-                row.append(word);
-              }
-            }
-            if (rowIndex === pinned.cursorRow) {
-              const cursorColumn = Math.min(pinned.cursorColumn, Math.max(0, terminal.cols - 1));
-              row.classList.add("terminal-card__pinned-input-row--cursor");
-              row.dataset.cursorColumn = String(cursorColumn);
-              row.style.setProperty("--pinned-cursor-column", String(cursorColumn));
-            }
-            return row;
-          }));
+          renderPinnedInputRows(pinnedInput, pinned, terminal.cols, document);
           renderedPinnedInput = { ...pinned, cols: terminal.cols };
         }
       } else {
@@ -1144,121 +1153,15 @@ function TerminalCardView({
       }
     };
     fitRef.current = fit;
-    terminal.attachCustomKeyEventHandler((event) => {
-      if (event.isComposing) return true;
-      const editor = nativeEditorRef.current;
-      const editorAction = editor && (
-        [editor.submit, editor.submitAlternate, editor.submitSuper].some((binding) => matchesShortcut(event, binding)) ? "submit"
-          : matchesShortcut(event, editor.newline) ? "newline"
-            : matchesShortcut(event, editor.selectAll) ? "selectAll" : null
-      );
-      if (editor && editorAction && event.type === "keydown" && !event.isComposing) {
-        const sequence = (editorAction === "submit" ? editor.submitSequence
-          : editorAction === "newline" ? editor.newlineSequence : undefined) ?? codexShortcutSequence(event);
-        if (sequence !== null) {
-          event.preventDefault();
-          event.stopPropagation();
-          if (matchesShortcut(event, editor.selectAll)) terminal.clearSelection();
-          terminalRuntime.input(session.id, sequence);
-          return false;
-        }
-      }
-      const selectCodexDraft = nativeEditorRef.current?.selectAll ? false
-        : shouldSelectCodexDraft(event, window.canvasTTY.window.isMacOS, session.provider);
-      if (selectCodexDraft) {
-        event.preventDefault();
-        event.stopPropagation();
-        terminal.clearSelection();
-        terminalRuntime.input(session.id, CODEX_SELECT_ALL_SEQUENCE);
-        return false;
-      }
-      if (matchesShortcut(event, shortcutsRef.current.toggleDetail)
-        && terminalHost.current?.closest(".terminal-card")?.getAttribute("data-pixel-skin") === "true") {
-        return false;
-      }
-      if (shouldSearchTerminalOutput(event, shortcutsRef.current)) {
-        // The configured search shortcut belongs to scrollback, never the shell.
-        event.preventDefault();
-        event.stopPropagation();
-        if (searchOpenRef.current) {
-          searchInputRef.current?.focus();
-          searchInputRef.current?.select();
-        } else {
-          setSearchOpen(true);
-        }
-        return false;
-      }
-      if (shouldRestartExitedTerminal(event, sessionExited.current, shortcutsRef.current)) {
-        event.preventDefault();
-        event.stopPropagation();
-        void restartAction.current();
-        return false;
-      }
-      if (!nativeEditorRef.current && shouldSendTerminalLineBreak(event)) {
-        event.preventDefault();
-        event.stopPropagation();
-        terminalRuntime.input(session.id, SHIFT_ENTER_SEQUENCE);
-        return false;
-      }
-      const pageDirection = shouldScrollTerminalPage(event, shortcutsRef.current);
-      if (pageDirection !== 0 && terminal.buffer.active.type === "normal") {
-        // In the normal buffer PgUp/PgDn page the scrollback; in the alternate
-        // buffer they fall through to the application (vim, less, agent TUI).
-        event.preventDefault();
-        event.stopPropagation();
-        terminal.scrollPages(pageDirection);
-        return false;
-      }
-      if (shouldCopyTerminalSelection(event, terminal.hasSelection() || session.provider === "codex", shortcutsRef.current)) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (terminal.hasSelection()) window.canvasTTY.clipboard.writeText(terminal.getSelection());
-        else if (session.provider === "codex") terminalRuntime.input(session.id,
-          event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.code === "KeyC"
-            ? "\u0003" : "\u001b[99;9u");
-        return false;
-      }
-      // Codex's native image shortcut must survive Windows paste bindings and
-      // xterm's extended-key encoding. Other CLIs retain their literal Ctrl+V.
-      const windowsCodexImagePaste = window.canvasTTY.window.platform === "win32"
-        && session.provider === "codex" && event.type === "keydown" && !event.isComposing
-        && matchesShortcut(event, "Ctrl+V");
-      const clipboardPaste = shouldPasteTerminalClipboard(event, shortcutsRef.current);
-      if (!clipboardPaste && !windowsCodexImagePaste) {
-        const codexEnter = codexEnterSequence(event, session.provider);
-        if (codexEnter !== null) {
-          event.preventDefault();
-          event.stopPropagation();
-          terminalRuntime.input(session.id, codexEnter);
-          return false;
-        }
-        return true;
-      }
-
-      event.preventDefault();
-      event.stopPropagation();
-      const pasteStartedAt = sessionStartedAt.current;
-      const acceptsPaste = () => terminalRef.current === terminal && !sessionExited.current
-        && sessionStartedAt.current === pasteStartedAt;
-      if (!acceptsPaste()) return false;
-      void window.canvasTTY.clipboard.hasImage()
-        .then(async (hasImage) => {
-          if (!acceptsPaste()) return;
-          if (hasImage) {
-            terminalRuntime.input(session.id, "\u0016");
-            return;
-          }
-          if (!clipboardPaste) {
-            // Without an image, preserve the CLI's literal Ctrl+V semantics.
-            terminalRuntime.input(session.id, "\u0016");
-            return;
-          }
-          const text = await window.canvasTTY.clipboard.readText();
-          if (text && acceptsPaste()) terminal.paste(text);
-        })
-        .catch(() => setActionToast({ tone: "error", message: t(locale, "clipboardReadFailed") }));
-      return false;
-    });
+    terminal.attachCustomKeyEventHandler((event) => handleTerminalKeyEvent(event, {
+      hasSelection: () => terminal.hasSelection(),
+      getSelection: () => terminal.getSelection(),
+      clearSelection: () => terminal.clearSelection(),
+      scrollPages: (dir) => terminal.scrollPages(dir),
+      paste: (text) => terminal.paste(text),
+      isNormalBuffer: () => terminal.buffer.active.type === "normal",
+      isMounted: () => terminalRef.current === terminal
+    }));
     const detachMouseCoordinateAdapter = screen
       ? attachTerminalMouseCoordinateAdapter(
         screen,
@@ -1642,24 +1545,15 @@ function TerminalCardView({
   };
 
   const startDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if ((event.target as HTMLElement).closest("button, input")) return;
+    if (event.button !== 0 || (event.target as HTMLElement).closest("button, input")) return;
     if (remoteDragRef.current) return;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragState.current = {
       pointerId: event.pointerId,
       startClient: { x: event.clientX, y: event.clientY },
       startBounds: liveBounds.current,
       snapTargets: snapEnabled ? getSnapTargets() : []
     };
-    const view = duoWorkspace.get();
-    if (view.connected && view.reply?.state.role && view.reply.state.role !== "idle") {
-      const stream = duoDragStream.current;
-      stream.active = true;
-      stream.lastSentAt = 0;
-      stream.lastSentPos = null;
-      stream.latestPos = liveBounds.current.position;
-      flushDuoDrag();
-    }
   };
 
   const drag = (event: React.PointerEvent<HTMLElement>, final = false): void => {
@@ -1671,50 +1565,62 @@ function TerminalCardView({
       x: state.startBounds.position.x + (event.clientX - state.startClient.x) / camera.get().zoom,
       y: state.startBounds.position.y + (event.clientY - state.startClient.y) / camera.get().zoom
     };
-    const nextPosition = snapEnabled
+    const moved = event.clientX !== state.startClient.x || event.clientY !== state.startClient.y;
+    const nextPosition = snapEnabled && moved
       ? snapMove(rawPosition, state.startBounds.size, state.snapTargets)
       : rawPosition;
     applyLiveBounds({ position: nextPosition, size: state.startBounds.size });
-    if (!final && duoDragStream.current.active) {
-      duoDragStream.current.latestPos = nextPosition;
-      flushDuoDrag();
+    if (final) return;
+    const stream = duoDragStream.current;
+    if (!stream.active) {
+      // A click must not lock out a peer's pending bounds update.
+      if (!boundsChanged(state.startBounds, liveBounds.current)) return;
+      const view = duoWorkspace.get();
+      if (!view.connected || !view.reply?.state.role || view.reply.state.role === "idle") return;
+      stream.active = true;
+      stream.lastSentAt = 0;
     }
+    stream.latestPos = nextPosition;
+    flushDuoDrag();
   };
 
   const endDrag = (event: React.PointerEvent<HTMLElement>): void => {
-    if (!dragState.current || dragState.current.pointerId !== event.pointerId) return;
+    const state = dragState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.type === "pointercancel") {
       cancelDrag(event);
       return;
     }
     drag(event, true);
     dragState.current = null;
+    finishGesture(state.startBounds);
     stopDuoDragStream();
-    onBoundsChange(session.id, liveBounds.current);
   };
 
-  // A group drag takes pointer capture without a pointerup; drop local state so a
-  // later hover cannot act on it.
-  // Pointer capture lost mid-gesture (no pointerup): nothing was committed, so the card goes back to its saved bounds.
-  // After a normal pointerup the gesture is already over and this does nothing.
+  // A group drag takes pointer capture without a pointerup; drop local state and restore
+  // the pre-drag bounds so the group preview is not doubled. Any other capture loss or
+  // pointercancel (e.g. macOS trackpad/window edge release) commits the last valid live bounds
+  // without applying synthetic cancel coordinates.
   const cancelDrag = (event?: React.PointerEvent<HTMLElement>): void => {
-    if (!dragState.current || (event && dragState.current.pointerId !== event.pointerId)) return;
+    const state = dragState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     dragState.current = null;
     stopDuoDragStream();
-    applyLiveBounds({ position: session.position, size: session.size });
+    finishGesture(state.startBounds, isGroupDragCapture(event));
   };
 
   const cancelResize = (event?: React.PointerEvent<HTMLDivElement>): void => {
-    if (!resizeState.current || (event && resizeState.current.pointerId !== event.pointerId)) return;
+    const state = resizeState.current;
+    if (!state || (event && state.pointerId !== event.pointerId)) return;
     resizeState.current = null;
-    applyLiveBounds({ position: session.position, size: session.size });
+    finishGesture(state.startBounds);
   };
 
   const startResize = (event: React.PointerEvent<HTMLDivElement>, direction: ResizeDirection): void => {
-    if (remoteDragRef.current) return;
+    if (event.button !== 0 || remoteDragRef.current) return;
     event.preventDefault();
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     resizeState.current = {
       pointerId: event.pointerId,
       direction,
@@ -1747,12 +1653,17 @@ function TerminalCardView({
           - (state.direction.includes("n") ? deltaY : 0)
       }
     };
+    if (!boundsChanged(state.startBounds, raw)) {
+      applyLiveBounds(state.startBounds);
+      return;
+    }
     const constrained = constrainResize(raw, state.direction);
     applyLiveBounds(snapEnabled ? snapResize(constrained, state.direction, state.snapTargets) : constrained);
   };
 
   const endResize = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (!resizeState.current || resizeState.current.pointerId !== event.pointerId) return;
+    const state = resizeState.current;
+    if (!state || state.pointerId !== event.pointerId) return;
     if (event.type === "pointercancel") {
       cancelResize(event);
       return;
@@ -1760,13 +1671,28 @@ function TerminalCardView({
     event.stopPropagation();
     resizeCard(event, true);
     resizeState.current = null;
-    onBoundsChange(session.id, liveBounds.current);
+    finishGesture(state.startBounds);
   };
 
   const applyLiveBounds = (bounds: SessionBounds): void => {
     liveBounds.current = bounds;
     setPosition(bounds.position);
     setSize(bounds.size);
+  };
+
+  const finishGesture = (startBounds: SessionBounds, groupDrag = false): void => {
+    if (groupDrag || remoteDragRef.current) {
+      const restore = deferredBounds.current ?? startBounds;
+      deferredBounds.current = null;
+      applyLiveBounds(restore);
+    } else if (boundsChanged(startBounds, liveBounds.current)) {
+      deferredBounds.current = null;
+      onBoundsChange(session.id, liveBounds.current);
+    } else if (deferredBounds.current && !dragState.current && !resizeState.current) {
+      const next = deferredBounds.current;
+      deferredBounds.current = null;
+      applyLiveBounds(next);
+    }
   };
 
   const activateSummary = (event: React.MouseEvent<HTMLButtonElement>): void => {

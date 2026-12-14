@@ -111,6 +111,12 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
         return bytes;
       }
     }
+    if(channel===IPC.agentsRecheck){
+      const result=await raw(IPC.agentsRecheck);
+      if(result?.settings)localSettings=result.settings;
+      if(document&&result?.settings)return {...result,settings:{...result.settings,...document.settings}};
+      return result;
+    }
     if(!document)return raw(channel,...args);
     if(channel===IPC.authorThemesApply){
       const active=workspace;

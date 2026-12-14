@@ -83,3 +83,34 @@ export function createPinnedInputRefresh(options: {
     }
   };
 }
+
+/** Replace a container's children with one `.terminal-card__pinned-input-row` div per pinned input line. */
+export function renderPinnedInputRows(
+  container: HTMLElement,
+  pinned: PinnedTerminalInput,
+  cols: number,
+  doc: Pick<Document, "createElement" | "createTextNode"> = document
+): void {
+  const cursorColumn = Math.min(pinned.cursorColumn, Math.max(0, cols - 1));
+  const rows = pinned.rows.map((text, rowIndex) => {
+    const row = doc.createElement("div");
+    row.className = "terminal-card__pinned-input-row";
+    if (rowIndex === pinned.cursorRow) {
+      row.classList.add("terminal-card__pinned-input-row--cursor");
+      row.dataset.cursorColumn = String(cursorColumn);
+      row.style.setProperty("--pinned-cursor-column", String(cursorColumn));
+    }
+    const tokens: string[] = text.match(/\s+|\S+/gu) ?? [];
+    for (const token of tokens) {
+      if (/^\s+$/u.test(token)) {
+        row.append(doc.createTextNode(token));
+      } else {
+        const word = doc.createElement("span");
+        word.textContent = token;
+        row.append(word);
+      }
+    }
+    return row;
+  });
+  container.replaceChildren(...rows);
+}

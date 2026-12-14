@@ -274,6 +274,7 @@ test("services get a minimal environment, the plugin root as cwd and the init co
     PATH: "/usr/bin",
     HOME: "/home/me",
     LC_ALL: "C",
+    SSH_AUTH_SOCK: "/tmp/example-agent",
     OPENAI_API_KEY: "sk-secret",
     GITHUB_TOKEN: "ghp-secret",
     CANVASTTY_RUNTIME_TOKEN: "internal",

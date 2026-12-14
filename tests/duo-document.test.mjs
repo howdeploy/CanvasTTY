@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { FileAccessService } from '../src/main/services/FileAccessService.ts';
+import { classifyFileRead } from '../src/renderer/src/features/files/fileViewer.ts';
+import { createMarkdownElement } from '../src/renderer/src/features/files/markdownPipeline.ts';
 import { WallpaperRegistry } from '../src/main/services/WallpaperRegistry.ts';
 import { DEFAULT_WALLPAPER_RECIPE, MAX_WALLPAPER_BYTES } from '../src/shared/wallpaper.ts';
 import { readDuoResource } from '../src/shared/readDuoResource.ts';
@@ -409,4 +413,120 @@ test('a guest reads shared text from the host but cannot save it or touch its dr
     {channel:IPC.materialsReadText, args:['m1', null]},
     {channel:IPC.materialsReadText, args:['m1', null]}
   ]);
+});
+
+test('Duo rechecks shared media and plugin membership before sending later chunks', async () => {
+  let settings = { ...initial(), mediaPath: '/background.png', pluginCanvas: [{ pluginId: 'shared' }] };
+  const contents = 'x'.repeat(600000);
+  const doc = new DuoDocumentService({ get: () => settings }, async () => contents,
+    async () => new Response(contents), () => {}, async () => null);
+  const guest = () => true;
+  const transfers = await Promise.all([
+    doc.resource(IPC.mediaRead, ['/background.png'], guest, true),
+    doc.resource(IPC.pluginsPlaylistsWrite, ['shared'], guest, true),
+    doc.resource('protocol', ['canvastty-plugin://shared/icon.png'], guest, true)
+  ]);
+  settings = { ...settings, mediaPath: '/new.png', pluginCanvas: [] };
+  for (const { chunk, data } of transfers) {
+    await assert.rejects(doc.resource('chunk', [chunk, data.length], guest, true), /revoked/);
+    await assert.rejects(doc.resource('chunk', [chunk, data.length], guest, true), /expired/);
+  }
+});
+
+test('only the originating Duo participant can consume or abandon a transfer', async () => {
+  const doc = new DuoDocumentService({ get: () => ({ ...initial(), mediaPath: '/shared.png' }) },
+    async () => 'x'.repeat(600000), async () => new Response(''), () => {}, async () => null);
+  const request = (channel, args, owner) => doc.resource(channel, args, () => true, true, () => true, owner);
+  const first = await request(IPC.mediaRead, ['/shared.png'], 'host');
+  await request('chunk-abandon', [first.chunk], 'guest:1:2');
+  await assert.rejects(request('chunk', [first.chunk, first.data.length], 'guest:1:2'), /expired/);
+  const last = await request('chunk', [first.chunk, first.data.length], 'host');
+  assert.equal(first.data.length + last.data.length, first.total);
+});
+
+test('Duo folder sharing scopes both card paths and edits only visible cards', async t => {
+  const p = pair(t);
+  const shared = await mkdtemp(join(tmpdir(), 'duo-shared-'));
+  t.after(() => rm(shared, {recursive:true, force:true}));
+  p.doc.setSharedFolders([shared]);
+  const visible = {id:'visible', root:{rootType:'folder', folderPath:shared}, folderPath:null};
+  const cardPathOnly = {id:'card-folder', root:{rootType:'folder'}, folderPath:shared};
+  const hidden = {id:'hidden', root:{rootType:'folder', folderPath:tmpdir()}, folderPath:shared};
+  const hiddenDisplay = {...visible, id:'hidden-display', folderPath:tmpdir()};
+  p.set({fileCards:[visible, cardPathOnly, hidden, hiddenDisplay]});
+  const snapshot = (await p.doc.snapshot()).settings;
+  assert.deepEqual(snapshot.fileCards, [visible, cardPathOnly]);
+  const edit = ops => p.doc.edit(ops, () => true);
+  await assert.rejects(edit([{key:'fileCards', id:hidden.id, before:hidden, after:null}]), /outside/);
+  const mixed = {...hidden, id:'mixed'};
+  await assert.rejects(edit(duoSettingsOps(snapshot, {fileCards:[visible, cardPathOnly, mixed]})), /outside/);
+  const renamed = {...cardPathOnly, label:'Project'};
+  const initialized = {...cardPathOnly, id:'guest-registered', label:'Guest folder'};
+  await edit(duoSettingsOps(snapshot, {fileCards:[visible, renamed, initialized]}));
+  assert.deepEqual(p.get().fileCards, [visible, renamed, hidden, hiddenDisplay, initialized]);
+});
+
+test('Duo lists only registered and currently readable Files roots', async () => {
+  const local = {rootId:'host-only', folderPath:'/local'};
+  const shared = {rootId:'duo-folder', folderPath:'/shared'};
+  const settings = initial();
+  const doc = new DuoDocumentService({get:() => settings}, async channel => {
+    if (channel === IPC.filesRegisterRoot) return shared;
+    if (channel === IPC.filesListRoots) return [local, shared];
+  }, async () => new Response(), () => {}, async () => null);
+  const request = (channel, args = []) => doc.resource(channel, args, () => true, true);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, []);
+  await request(IPC.filesRegisterRoot, [{rootType:'folder', folderPath:shared.folderPath}]);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, [shared]);
+  doc.setSharedFolders([]);
+  assert.deepEqual((await request(IPC.filesListRoots)).value, []);
+});
+
+test('a shared Markdown file renders its embedded APNG in the Files preview', async t => {
+  const shared = await mkdtemp(join(tmpdir(), 'duo-apng-'));
+  t.after(() => rm(shared, {recursive:true, force:true}));
+  const fixture = await readFile(new URL('./fixtures/live-skins/frame.apng', import.meta.url));
+  const dataUrl = `data:image/apng;base64,${fixture.toString('base64')}`;
+  const relativePath = 'preview.md';
+  await writeFile(join(shared, relativePath), `![Animated preview](${dataUrl})`);
+
+  const files = new FileAccessService({resolveSessionCwd: () => undefined});
+  const doc = new DuoDocumentService({get: initial}, async (channel, args) => {
+    if (channel === IPC.filesRegisterRoot) return files.registerRoot(args[0]);
+    if (channel === IPC.filesRead) return files.read(args[0], args[1]);
+    throw Error('Unexpected capability: ' + channel);
+  }, async () => new Response(), () => {}, async () => null);
+  doc.setSharedFolders([shared]);
+
+  const request = async (channel, args) => (await doc.resource(channel, args, () => false, false)).value;
+  const root = await request(IPC.filesRegisterRoot, [{rootType:'folder', folderPath:shared}]);
+  const result = await request(IPC.filesRead, [root.rootId, relativePath]);
+  const viewer = classifyFileRead(result, relativePath);
+  assert.equal(viewer.renderKind, 'markdown');
+  const html = renderToStaticMarkup(createMarkdownElement(viewer.content));
+  assert.ok(html.includes(`<img src="${dataUrl}" alt="Animated preview"`), 'the APNG bytes and MIME type reach the rendered img');
+});
+
+test('guest agent recheck refreshes private settings without replacing shared notes on the next save', async t => {
+  const p = pair(t);
+  await connect(p, true);
+  const hostNotes = initial().stickyNotes;
+  const guestLocal = {...initial(), locale:'en', stickyNotes:[note('guest-private')], homeLauncherProviders:['claude']};
+  const router = createDuoDocumentRouter(async (channel, request) => {
+    if (channel === IPC.settingsGet) return {...guestLocal, homeLauncherProviders:['codex']};
+    if (channel === IPC.materialsSnapshot) return materials;
+    if (channel === IPC.browserGetState) return browser;
+    if (channel === IPC.duoCommand) return p.guest.command(request);
+    if (channel === IPC.agentsRecheck) return {availability:{claude:true}, settings:guestLocal};
+    throw Error('Unexpected local capability ' + channel);
+  }, () => {});
+  await router.invoke(IPC.duoCommand, {action:'snapshot'});
+  const rechecked = await router.invoke(IPC.agentsRecheck);
+  assert.deepEqual(rechecked.availability, {claude:true});
+  assert.deepEqual(rechecked.settings.stickyNotes, hostNotes);
+  assert.deepEqual(rechecked.settings.homeLauncherProviders, ['claude']);
+  assert.equal(rechecked.settings.locale, 'en');
+
+  await router.invoke(IPC.settingsUpdate, {stickyNotes:[...rechecked.settings.stickyNotes, note('c', 'Added')]});
+  assert.deepEqual(p.get().stickyNotes, [...hostNotes, note('c', 'Added')]);
 });

@@ -251,3 +251,31 @@ test("a staged prompt clears the previous answer only once its Enter is written"
     assert.equal(manager.answer(session.id)?.text, failure === "none" ? undefined : "previous answer", failure);
   }
 });
+
+test("Antigravity reports startup idle via OSC 7501 and confirms prompt acceptance on PreInvocation only when idle", async t => {
+  const calls = [], writes = [];
+  const manager = new TerminalManager(() => {}, availableRegistry(), undefined, undefined, true,
+    fakeSpawner(calls, { onWrite: (data) => writes.push(data) }));
+  t.after(() => manager.disposeAll());
+  const session = manager.create({ provider: "antigravity", cwd: process.cwd(), profile: "normal", position: { x: 0, y: 0 } });
+  const pty = calls.at(-1).process;
+  assert.equal(manager.getMetadata(session.id).status, "unavailable");
+
+  pty.emitData("\x1b]7501;?\x07");
+  assert.ok(writes.some((chunk) => /^\x1b\]7501;\?:states=/u.test(chunk)));
+  pty.emitData("\x1b]7501;state=idle:app=antigravity\x07");
+  assert.equal(manager.getMetadata(session.id).status, "idle");
+
+  const first = await manager.deliverPrompt(session.id, "first task", true, undefined, { waitMs: 150 });
+  assert.equal(first.receipt.stage, "submitted");
+  assert.equal(first.receipt.acceptance, "unconfirmed");
+  manager.applyProviderSignal(session.id, { kind: "lifecycle", state: "working", event: "PreInvocation" });
+  assert.equal(manager.lastPromptDelivery(session.id).acceptance, "confirmed");
+  assert.equal(manager.lastPromptDelivery(session.id).evidence, "hook");
+
+  const second = await manager.deliverPrompt(session.id, "queued task", true, undefined, { waitMs: 150 });
+  assert.equal(second.receipt.stage, "submitted");
+  assert.equal(second.receipt.acceptance, "unconfirmed");
+  manager.applyProviderSignal(session.id, { kind: "lifecycle", state: "working", event: "PreInvocation" });
+  assert.equal(manager.lastPromptDelivery(session.id).acceptance, "unconfirmed");
+});

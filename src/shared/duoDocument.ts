@@ -74,7 +74,7 @@ export function applyDuoSettingsOps(settings: AppSettings, ops: DuoDocumentOp[])
 export interface DuoDocumentPort {
   snapshot(): Promise<DuoDocument>;
   edit(ops: DuoDocumentOp[], authorized:()=>boolean): Promise<void>;
-  resource(channel:string,args:unknown[],authorized:()=>boolean,manage:boolean,connected?:()=>boolean): Promise<unknown>;
+  resource(channel:string,args:unknown[],authorized:()=>boolean,manage:boolean,connected?:()=>boolean,owner?:string): Promise<unknown>;
   revokeControl?():void;
   setSharedFolders?(paths: readonly string[] | null): void;
   isPathAllowed?(candidatePath: string): string | null;

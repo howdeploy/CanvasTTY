@@ -370,7 +370,7 @@ function statusGroup(status: SessionStatus | undefined): string {
 
 /** One column per working folder in path order; windows without a folder come last. */
 function projectGroup(project: string | undefined): string {
-  const normalized = project?.trim().replace(/(?<=.)[\\/]+$/u, "") ?? "";
+  const normalized = project?.replace(/(?<=.)[\\/]+$/u, "") ?? "";
   return normalized ? `0${normalized}` : "1";
 }
 

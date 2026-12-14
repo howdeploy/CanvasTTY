@@ -906,6 +906,7 @@ export interface TerminalBufferSnapshot {
 
 export interface SessionEvent {
   session: SessionMetadata;
+  rejectedBounds?: SessionBounds;
 }
 
 export interface SessionRemovedEvent {

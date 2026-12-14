@@ -1272,6 +1272,12 @@ export function App(): React.JSX.Element {
     }
   }, [fullscreenSessionId]);
 
+  useEffect(() => {
+    if (fullscreenSessionId && !sessions.some((session) => session.id === fullscreenSessionId)) {
+      setFullscreenSessionId(null);
+    }
+  }, [fullscreenSessionId, sessions]);
+
   const previousBorderSkin = useRef<AppSettings["terminalBorderSkin"] | null>(null);
   useEffect(() => {
     if (!ready) return;

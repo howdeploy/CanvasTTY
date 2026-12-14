@@ -2257,7 +2257,7 @@ function ShortcutRow({
   disableLabel?: string;
 }): React.JSX.Element {
   return (
-    <div className="shortcut-editor__row">
+    <div className="shortcut-editor__row" data-setting-label={label} tabIndex={-1}>
       <span>{label}</span>
       <div className="shortcut-editor__actions">
         <button

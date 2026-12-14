@@ -282,7 +282,7 @@ test("services register their IPC in groups: first-frame reads before sessions r
     return index;
   };
   const critical = at(/registerCriticalIpc\(ipc,/);
-  assert.ok(at(/settings\.load\(\)/) < critical, "settings are loaded before their handlers exist");
+  assert.ok(at(/settings\.load\(/) < critical, "settings are loaded before their handlers exist");
   assert.ok(at(/pluginManager\.load\(\)/) < critical);
   assert.ok(critical < at(/restorePersistedSessions\(\)/), "the first frame's reads do not wait for terminals");
   const core = at(/registerIpc\(ipc,/);

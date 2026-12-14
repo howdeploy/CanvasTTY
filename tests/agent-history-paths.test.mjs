@@ -14,7 +14,7 @@ const { AgentChatHistoryService } = await import(`data:text/javascript;base64,${
 
 const id = "11111111-1111-4111-8111-111111111111";
 const pathVariables = ["OPENCODE_HOME", "XDG_DATA_HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "KIMI_CODE_HOME", "KIMI_SHARE_DIR",
-  "PI_CODING_AGENT_SESSION_DIR", "OMP_PROFILE", "PI_PROFILE", "QWEN_CODE_HOME", "QWEN_HOME", "QWEN_RUNTIME_DIR"];
+  "PI_CODING_AGENT_SESSION_DIR", "OMP_PROFILE", "PI_PROFILE", "QWEN_CODE_HOME", "QWEN_HOME", "QWEN_RUNTIME_DIR", "ANTIGRAVITY_APP_DATA_DIR"];
 
 async function setup(t, environment) {
   const root = await mkdtemp(join(tmpdir(), "canvastty-history-paths-"));
@@ -126,21 +126,24 @@ for (const [platform, home, expected] of [
     opencode: "/Users/Alice Smith/.local/share/opencode", claude: "/Users/Alice Smith/.claude/projects",
     qwen: ["/Users/Alice Smith/.qwen/projects", "/Users/Alice Smith/.qwen/tmp"], kimi: "/Users/Alice Smith/.kimi", kimiCode: "/Users/Alice Smith/.kimi-code",
     omp: "/Users/Alice Smith/.omp/agent/sessions", pi: "/Users/Alice Smith/.pi/agent/sessions",
-    cursor: "/Users/Alice Smith/.cursor", minimax: "/Users/Alice Smith/.minimax"
+    cursor: "/Users/Alice Smith/.cursor", minimax: "/Users/Alice Smith/.minimax",
+    antigravity: "/Users/Alice Smith/.gemini/antigravity-cli"
   }],
   ["linux", "/home/runner", {
     codex: "/home/runner/.codex", grok: "/home/runner/.grok",
     opencode: "/home/runner/.local/share/opencode", claude: "/home/runner/.claude/projects",
     qwen: ["/home/runner/.qwen/projects", "/home/runner/.qwen/tmp"], kimi: "/home/runner/.kimi", kimiCode: "/home/runner/.kimi-code",
     omp: "/home/runner/.omp/agent/sessions", pi: "/home/runner/.pi/agent/sessions",
-    cursor: "/home/runner/.cursor", minimax: "/home/runner/.minimax"
+    cursor: "/home/runner/.cursor", minimax: "/home/runner/.minimax",
+    antigravity: "/home/runner/.gemini/antigravity-cli"
   }],
   ["win32", "C:\\Users\\Alice Smith", {
     codex: "C:\\Users\\Alice Smith\\.codex", grok: "C:\\Users\\Alice Smith\\.grok",
     opencode: "C:\\Users\\Alice Smith\\.local\\share\\opencode", claude: "C:\\Users\\Alice Smith\\.claude\\projects",
     qwen: ["C:\\Users\\Alice Smith\\.qwen\\projects", "C:\\Users\\Alice Smith\\.qwen\\tmp"], kimi: "C:\\Users\\Alice Smith\\.kimi", kimiCode: "C:\\Users\\Alice Smith\\.kimi-code",
     omp: "C:\\Users\\Alice Smith\\.omp\\agent\\sessions", pi: "C:\\Users\\Alice Smith\\.pi\\agent\\sessions",
-    cursor: "C:\\Users\\Alice Smith\\.cursor", minimax: "C:\\Users\\Alice Smith\\.minimax"
+    cursor: "C:\\Users\\Alice Smith\\.cursor", minimax: "C:\\Users\\Alice Smith\\.minimax",
+    antigravity: "C:\\Users\\Alice Smith\\.gemini\\antigravity-cli"
   }]
 ]) {
   test(`default ${platform} history paths use that user's home and native separators`, () => {
@@ -152,7 +155,8 @@ for (const [platform, home, expected] of [
 test("Windows history overrides use case-insensitive environment names and UNC directories", () => {
   const paths = resolveAgentHistoryPaths({ platform: "win32", homeDirectory: "C:\\Users\\Alice", startupDirectory: "C:\\workspace",
     environment: { Xdg_Data_Home: "\\\\server\\chat data", XDG_CONFIG_HOME: "D:\\config", CodeX_Home: "D:\\codex",
-      CLAUDE_CONFIG_DIR: "D:\\claude", GROK_HOME: "D:\\grok", KIMI_SHARE_DIR: "D:\\kimi", MINIMAX_DATA_DIR: " D:\\minimax " },
+      CLAUDE_CONFIG_DIR: "D:\\claude", GROK_HOME: "D:\\grok", KIMI_SHARE_DIR: "D:\\kimi", MINIMAX_DATA_DIR: " D:\\minimax ",
+      ANTIGRAVITY_APP_DATA_DIR: " D:\\agy " },
     pathExists: () => false });
   assert.equal(paths.opencode, "\\\\server\\chat data\\opencode");
   assert.equal(paths.cursor, "D:\\config\\cursor");
@@ -161,6 +165,7 @@ test("Windows history overrides use case-insensitive environment names and UNC d
   assert.equal(paths.grok, "D:\\grok");
   assert.equal(paths.kimi, "D:\\kimi");
   assert.equal(paths.minimax, "D:\\minimax");
+  assert.equal(paths.antigravity, "D:\\agy");
 });
 
 test("Qwen runtime override wins over QWEN_HOME and expands home-relative paths", () => {

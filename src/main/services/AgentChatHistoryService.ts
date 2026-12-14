@@ -13,6 +13,7 @@ import { jsonlHistory } from "./agent-history/jsonlHistory.ts";
 import { kimiHistory } from "./agent-history/kimiHistory.ts";
 import { minimaxHistory } from "./agent-history/minimaxHistory.ts";
 import { cursorHistory } from "./agent-history/cursorHistory.ts";
+import { antigravityHistory } from "./agent-history/antigravityHistory.ts";
 import { resolveAgentHistoryPaths } from "./agent-history/historyPaths.ts";
 
 const PAGE_SIZE = 50;
@@ -45,7 +46,7 @@ export class AgentChatHistoryService {
       cursor: cursorHistory(paths.cursor),
       minimax: minimaxHistory(paths.minimax),
       devin: unsupportedHistory("Devin"),
-      antigravity: unsupportedHistory("Antigravity")
+      antigravity: antigravityHistory(paths.antigravity)
     };
   }
 

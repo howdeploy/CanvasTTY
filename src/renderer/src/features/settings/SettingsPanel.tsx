@@ -196,6 +196,7 @@ interface SettingsPanelProps {
   openUpdatesRequest: number;
   openTarget?: SettingsDestination | null;
   settings: AppSettings;
+  rawSettings: AppSettings;
   backgroundsSuspended?: boolean;
   designDisabled?: boolean;
   sharedCanvasGuest?: boolean;
@@ -209,6 +210,7 @@ interface SettingsPanelProps {
   onClose(): void;
   onPresenceChange?(present: boolean): void;
   onChange(patch: Partial<AppSettings>): Promise<void>;
+  onSaveCliOverrides?(providerCliOverrides: AppSettings["providerCliOverrides"]): Promise<boolean>;
   onPreviewPlugin(sourceUrl: string): Promise<PluginInstallPreview>;
   onInstallPlugin(token: string, selectedModules: string[]): Promise<void>;
   onSearchPlugins(query: string): Promise<GithubPluginSearchResult[]>;
@@ -241,6 +243,7 @@ export function SettingsPanel({
   openUpdatesRequest,
   openTarget,
   settings,
+  rawSettings,
   backgroundsSuspended = false,
   designDisabled = false,
   sharedCanvasGuest = false,
@@ -254,6 +257,7 @@ export function SettingsPanel({
   onClose,
   onPresenceChange,
   onChange,
+  onSaveCliOverrides,
   onPreviewPlugin,
   onInstallPlugin,
   onSearchPlugins,
@@ -285,6 +289,8 @@ export function SettingsPanel({
   const appearance = resolveAppearanceSettings(settings);
   const homeLauncherProviders = resolveHomeLauncherProviders(settings);
   const homeLimitProviders = resolveHomeLimitProviders(settings);
+  const visibleRadialCount = settings.radialLauncherItems.length;
+  const savedRadialCount = rawSettings.radialLauncherItems.length;
   const containmentAvailable = isolationAvailable(settings, window.canvasTTY?.window?.platform ?? "");
   const [section, setSection] = useState<SettingsSection>("general");
   const [appearanceTab, setAppearanceTab] = useState<AppearanceSubtab>("theme");
@@ -570,18 +576,58 @@ export function SettingsPanel({
     () => ({ ...(settings.providerCliOverrides ?? {}) })
   );
 
+  const savedCliOverridesRef = useRef<Partial<Record<AgentProviderId, string>>>(settings.providerCliOverrides ?? {});
+  const cliOverrideQueueRef = useRef(Promise.resolve());
+  const pendingCliOverridesRef = useRef<Partial<Record<AgentProviderId, { value: string | null }>>>({});
+  const dirtyCliOverrideProvidersRef = useRef(new Set<AgentProviderId>());
+
   useEffect(() => {
-    setCliOverrideDrafts({ ...(settings.providerCliOverrides ?? {}) });
+    const saved = settings.providerCliOverrides ?? {};
+    savedCliOverridesRef.current = saved;
+    setCliOverrideDrafts((prev) => {
+      const next = { ...saved };
+      for (const provider of AGENT_PROVIDERS) {
+        if (dirtyCliOverrideProvidersRef.current.has(provider) || pendingCliOverridesRef.current[provider] !== undefined) {
+          next[provider] = prev[provider] ?? "";
+        }
+      }
+      return next;
+    });
   }, [settings.providerCliOverrides]);
 
   const commitProviderCliOverride = (provider: AgentProviderId, rawValue: string): void => {
     const trimmed = rawValue.trim();
-    const current = settings.providerCliOverrides?.[provider] ?? "";
-    if (trimmed === current) return;
-    const providerCliOverrides = { ...(settings.providerCliOverrides ?? {}) };
-    if (!trimmed) delete providerCliOverrides[provider];
-    else providerCliOverrides[provider] = trimmed;
-    void onChange({ providerCliOverrides });
+    dirtyCliOverrideProvidersRef.current.delete(provider);
+    const pending = pendingCliOverridesRef.current[provider];
+    const current = pending === undefined ? savedCliOverridesRef.current[provider] : pending.value;
+    setCliOverrideDrafts((prev) => ({ ...prev, [provider]: trimmed }));
+    if (trimmed === (current ?? "")) return;
+
+    const target = trimmed || null;
+    const pendingEntry = { value: target };
+    pendingCliOverridesRef.current[provider] = pendingEntry;
+    cliOverrideQueueRef.current = cliOverrideQueueRef.current.then(async () => {
+      let ok = false;
+      try {
+        const merged = { ...savedCliOverridesRef.current };
+        if (target === null) delete merged[provider];
+        else merged[provider] = target;
+        ok = onSaveCliOverrides
+          ? await onSaveCliOverrides(merged)
+          : (await onChange({ providerCliOverrides: merged }), true);
+        if (ok) savedCliOverridesRef.current = merged;
+      } catch {
+        // Treat rejections as failed saves without breaking the queue.
+      } finally {
+        if (pendingCliOverridesRef.current[provider] === pendingEntry) {
+          delete pendingCliOverridesRef.current[provider];
+        }
+        if (!ok && !dirtyCliOverrideProvidersRef.current.has(provider) && pendingCliOverridesRef.current[provider] === undefined) {
+          const saved = savedCliOverridesRef.current[provider] ?? "";
+          setCliOverrideDrafts((prev) => ({ ...prev, [provider]: saved }));
+        }
+      }
+    });
   };
 
   const changeAgentDefaultProfile = (provider: AgentProviderId, profile: DefaultLaunchProfile | null): void => {
@@ -1557,6 +1603,7 @@ export function SettingsPanel({
                                 placeholder={t(locale, "agentCliOverridePlaceholder")}
                                 onChange={(event) => {
                                   const next = event.target.value;
+                                  dirtyCliOverrideProvidersRef.current.add(provider);
                                   setCliOverrideDrafts((prev) => ({ ...prev, [provider]: next }));
                                 }}
                                 onBlur={(event) => commitProviderCliOverride(provider, event.target.value)}
@@ -1570,14 +1617,7 @@ export function SettingsPanel({
                                 <button
                                   type="button"
                                   className="settings-secondary-btn"
-                                  onClick={() => {
-                                    setCliOverrideDrafts((prev) => {
-                                      const next = { ...prev };
-                                      delete next[provider];
-                                      return next;
-                                    });
-                                    commitProviderCliOverride(provider, "");
-                                  }}
+                                  onClick={() => commitProviderCliOverride(provider, "")}
                                 >
                                   {t(locale, "agentCliOverrideClear")}
                                 </button>
@@ -1647,12 +1687,12 @@ export function SettingsPanel({
                               title={launcherEnabled ? t(locale, "on") : t(locale, "off")}
                               onChange={(next) => void onChange({
                                 homeLauncherProviders: setHomeLauncherProviderEnabled(
-                                  homeLauncherProviders,
+                                  rawSettings.homeLauncherProviders,
                                   provider,
                                   next
                                 ),
                                 canvasLauncherItems: setCanvasLauncherItemEnabled(
-                                  settings.canvasLauncherItems,
+                                  rawSettings.canvasLauncherItems,
                                   provider,
                                   next
                                 )
@@ -1665,7 +1705,7 @@ export function SettingsPanel({
                                 title={limitsEnabled ? t(locale, "on") : t(locale, "off")}
                                 onChange={(next) => void onChange({
                                   homeLimitProviders: setHomeLimitProviderEnabled(
-                                    homeLimitProviders,
+                                    rawSettings.homeLimitProviders,
                                     limitProvider,
                                     next
                                   )
@@ -1692,7 +1732,12 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ radialLauncherEnabled: value === "on" })}
                     />
                     <div className="canvas-menu canvas-launcher-settings-menu">
-                      <CanvasMenuLabel>{t(locale, "quickLauncherCount").replace("{count}", String(settings.radialLauncherItems.length))}</CanvasMenuLabel>
+                      <CanvasMenuLabel>
+                        {t(locale, "quickLauncherCount").replace("{count}", String(savedRadialCount))}
+                        {visibleRadialCount < savedRadialCount && (locale === "ru"
+                          ? ` · Видно: ${visibleRadialCount}`
+                          : ` · Visible: ${visibleRadialCount}`)}
+                      </CanvasMenuLabel>
                       {RADIAL_LAUNCHER_ITEMS.map((item: RadialLauncherItemId) => {
                         if (item !== "terminal" && item !== "note" && item !== "browser" && item !== "settings" && !agentAvailability?.[item]) {
                           return missingAgentRow(item);
@@ -1702,13 +1747,14 @@ export function SettingsPanel({
                           <CanvasMenuRow
                             icon={enabled ? "minus" : "plus"}
                             muted={!enabled}
+                            disabled={enabled ? visibleRadialCount <= 1 : savedRadialCount >= 8}
                             aria-pressed={enabled}
                             aria-label={`${t(locale, enabled ? "disable" : "enable")}: ${itemLabel(locale, item)}`}
                             title={`${t(locale, enabled ? "disable" : "enable")}: ${itemLabel(locale, item)}`}
                             key={item}
                             onClick={() => void onChange({
                               radialLauncherItems: setRadialLauncherItemEnabled(
-                                settings.radialLauncherItems,
+                                rawSettings.radialLauncherItems,
                                 item,
                                 !enabled
                               )

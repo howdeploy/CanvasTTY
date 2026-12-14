@@ -589,6 +589,37 @@
 [data-app-skin]:not([data-app-skin="classic"]) .canvas-command-palette,
 [data-app-skin]:not([data-app-skin="classic"]) .canvas-menu,
 [data-app-skin]:not([data-app-skin="classic"]) .terminal-link-dialog { border: 1px solid var(--skin-border-base); }
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history {
+  background: var(--skin-bg-surface);
+  border-color: var(--skin-border-base);
+  box-shadow: var(--skin-shadow-lg);
+}
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history:hover,
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history:focus-within {
+  border-color: var(--skin-border-strong);
+}
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history__search {
+  background: var(--skin-bg-surface-soft);
+  border-color: var(--skin-border-base);
+}
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history__search:focus-within {
+  border-color: var(--skin-border-focus);
+  box-shadow: 0 0 0 2px var(--skin-accent-soft);
+}
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history__list {
+  background: var(--skin-bg-chrome);
+  border-color: var(--skin-border-subtle);
+}
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history__segmented button[aria-pressed="true"],
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history__tabs [aria-selected="true"],
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history__active {
+  color: var(--skin-accent-contrast);
+  background: var(--skin-accent);
+}
+[data-app-skin]:not([data-app-skin="classic"]) .agent-chat-history__active--working {
+  color: var(--skin-accent-contrast);
+  background: var(--skin-status-warn);
+}
 [data-app-skin]:not([data-app-skin="classic"]) .settings-search__field {
   background: var(--skin-bg-surface-soft);
   border-color: var(--skin-border-base);
@@ -599,6 +630,7 @@
 }
 [data-app-skin]:not([data-app-skin="classic"]) :is(
   .canvas-command-palette__search input,
+  .agent-chat-history__search input,
   .settings-search__input,
   .setting-dropdown__search input,
   .file-browser-card__tree-search input,
@@ -607,6 +639,7 @@
 ),
 [data-app-skin]:not([data-app-skin="classic"]) :is(
   .canvas-command-palette__search input,
+  .agent-chat-history__search input,
   .settings-search__input,
   .setting-dropdown__search input,
   .file-browser-card__tree-search input,

@@ -23,15 +23,22 @@ async function persistenceStartup() {
     let resolve, reject;
     const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
     loads[name] = { resolve, reject };
-    return { [method]: () => { started.push(name); return promise; }, get: () => ({}) };
+    return {
+      [method](resolveAvailability) {
+        started.push(name);
+        if (name === "settings") loads.settings.resolveAvailability = resolveAvailability;
+        return promise;
+      },
+      get: () => ({})
+    };
   };
   const context = {
     session: { defaultSession: {
       setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, setDevicePermissionHandler() {}
     } },
     providerClis: null,
-    buildProviderCliRegistry: () => ({ setOverrides() {} }),
-    providerCliAvailability: () => ({}),
+    buildProviderCliRegistry: () => ({ setOverrides(overrides) { this.overrides = overrides; } }),
+    providerCliAvailability: registry => ({ codex: registry.overrides?.codex === "/custom/my-codex" }),
     resolveHermesHomeDirectory: () => "/fixture/hermes",
     resolveKimiHomeDirectory: () => "/fixture/kimi",
     recoverHermesConfigurationOnStartup() {},
@@ -58,6 +65,8 @@ test("initializeServices starts every independent load before waiting and propag
   let finished = false;
   const running = startup.initialize({}).then(() => { finished = true; });
   assert.deepEqual(startup.started.toSorted(), ["borders", "pixel", "plugins", "settings", "wallpapers"]);
+  const availability = startup.loads.settings.resolveAvailability({ codex: "/custom/my-codex" });
+  assert.equal(availability.codex, true, "settings.load must see availability with the saved CLI path");
   startup.loads.settings.resolve();
   startup.loads.borders.resolve();
   startup.loads.pixel.resolve();

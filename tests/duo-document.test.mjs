@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { FileAccessService } from '../src/main/services/FileAccessService.ts';
+import { classifyFileRead } from '../src/renderer/src/features/files/fileViewer.ts';
+import { createMarkdownElement } from '../src/renderer/src/features/files/markdownPipeline.ts';
 import { WallpaperRegistry } from '../src/main/services/WallpaperRegistry.ts';
 import { DEFAULT_WALLPAPER_RECIPE, MAX_WALLPAPER_BYTES } from '../src/shared/wallpaper.ts';
 import { readDuoResource } from '../src/shared/readDuoResource.ts';
@@ -476,4 +480,53 @@ test('Duo lists only registered and currently readable Files roots', async () =>
   assert.deepEqual((await request(IPC.filesListRoots)).value, [shared]);
   doc.setSharedFolders([]);
   assert.deepEqual((await request(IPC.filesListRoots)).value, []);
+});
+
+test('a shared Markdown file renders its embedded APNG in the Files preview', async t => {
+  const shared = await mkdtemp(join(tmpdir(), 'duo-apng-'));
+  t.after(() => rm(shared, {recursive:true, force:true}));
+  const fixture = await readFile(new URL('./fixtures/live-skins/frame.apng', import.meta.url));
+  const dataUrl = `data:image/apng;base64,${fixture.toString('base64')}`;
+  const relativePath = 'preview.md';
+  await writeFile(join(shared, relativePath), `![Animated preview](${dataUrl})`);
+
+  const files = new FileAccessService({resolveSessionCwd: () => undefined});
+  const doc = new DuoDocumentService({get: initial}, async (channel, args) => {
+    if (channel === IPC.filesRegisterRoot) return files.registerRoot(args[0]);
+    if (channel === IPC.filesRead) return files.read(args[0], args[1]);
+    throw Error('Unexpected capability: ' + channel);
+  }, async () => new Response(), () => {}, async () => null);
+  doc.setSharedFolders([shared]);
+
+  const request = async (channel, args) => (await doc.resource(channel, args, () => false, false)).value;
+  const root = await request(IPC.filesRegisterRoot, [{rootType:'folder', folderPath:shared}]);
+  const result = await request(IPC.filesRead, [root.rootId, relativePath]);
+  const viewer = classifyFileRead(result, relativePath);
+  assert.equal(viewer.renderKind, 'markdown');
+  const html = renderToStaticMarkup(createMarkdownElement(viewer.content));
+  assert.ok(html.includes(`<img src="${dataUrl}" alt="Animated preview"`), 'the APNG bytes and MIME type reach the rendered img');
+});
+
+test('guest agent recheck refreshes private settings without replacing shared notes on the next save', async t => {
+  const p = pair(t);
+  await connect(p, true);
+  const hostNotes = initial().stickyNotes;
+  const guestLocal = {...initial(), locale:'en', stickyNotes:[note('guest-private')], homeLauncherProviders:['claude']};
+  const router = createDuoDocumentRouter(async (channel, request) => {
+    if (channel === IPC.settingsGet) return {...guestLocal, homeLauncherProviders:['codex']};
+    if (channel === IPC.materialsSnapshot) return materials;
+    if (channel === IPC.browserGetState) return browser;
+    if (channel === IPC.duoCommand) return p.guest.command(request);
+    if (channel === IPC.agentsRecheck) return {availability:{claude:true}, settings:guestLocal};
+    throw Error('Unexpected local capability ' + channel);
+  }, () => {});
+  await router.invoke(IPC.duoCommand, {action:'snapshot'});
+  const rechecked = await router.invoke(IPC.agentsRecheck);
+  assert.deepEqual(rechecked.availability, {claude:true});
+  assert.deepEqual(rechecked.settings.stickyNotes, hostNotes);
+  assert.deepEqual(rechecked.settings.homeLauncherProviders, ['claude']);
+  assert.equal(rechecked.settings.locale, 'en');
+
+  await router.invoke(IPC.settingsUpdate, {stickyNotes:[...rechecked.settings.stickyNotes, note('c', 'Added')]});
+  assert.deepEqual(p.get().stickyNotes, [...hostNotes, note('c', 'Added')]);
 });

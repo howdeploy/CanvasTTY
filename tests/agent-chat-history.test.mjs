@@ -3,8 +3,10 @@ import test from "node:test";
 import { mkdtemp, mkdir, writeFile, utimes, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { antigravityHistory } from "../src/main/services/agent-history/antigravityHistory.ts";
 import { jsonlHistory } from "../src/main/services/agent-history/jsonlHistory.ts";
 import { kimiHistory } from "../src/main/services/agent-history/kimiHistory.ts";
 import { minimaxHistory } from "../src/main/services/agent-history/minimaxHistory.ts";
@@ -94,6 +96,21 @@ test("OpenCode activity stays in milliseconds", async t => {
   db.close();
   const result = await sqliteHistory(path, "opencode", signal());
   assert.deepEqual(result.items, [{ provider: "opencode", id: "ses_abc123", title: "Project chat", cwd: root, lastActivityAt: at }]);
+});
+
+test("OpenCode v2 reads session_v2 and omits child and archived sessions", async t => {
+  const root = await directory(t);
+  const path = join(root, "opencode.db");
+  const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE session_v2 (id TEXT, parent_id TEXT, title TEXT, directory TEXT, time_updated INTEGER, time_archived INTEGER)");
+  const insert = db.prepare("INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?)");
+  insert.run("ses_top123", null, "Top-level chat", root, at, null);
+  insert.run("ses_child1", "ses_top123", "Subagent chat", root, at, null);
+  insert.run("ses_arch01", null, "Archived chat", root, at, at);
+  db.close();
+  const result = await sqliteHistory(path, "opencode", signal());
+  assert.deepEqual(result.items, [{ provider: "opencode", id: "ses_top123", title: "Top-level chat", cwd: root, lastActivityAt: at }]);
+  assert.equal(result.skipped, 0);
 });
 
 test("Kimi Code reads current session metadata, omits child sessions and prefers it over migrated legacy copies", async t => {
@@ -230,4 +247,36 @@ test("Cursor sidecars exclude empty conversations and subagents, preserving exac
     await writeFile(join(dir, "meta.json"), JSON.stringify({ schemaVersion: 1, hasConversation: true, ...extra, title: "Renamed", cwd: root, updatedAtMs: at }));
     assert.equal((await cursorHistory(root).read(signal())).items.length, 0);
   }
+});
+
+test("Antigravity reads conversation_summaries, decodes file URIs and Go timestamps, and filters non-CLI or child rows", async t => {
+  const root = await directory(t);
+  const cliHome = join(root, "antigravity-cli");
+  await mkdir(cliHome, { recursive: true });
+  const workspaceUris = JSON.stringify([pathToFileURL(root).href]);
+  const secondId = "22222222-2222-4222-8222-222222222222";
+  const db = new DatabaseSync(join(cliHome, "conversation_summaries.db"));
+  db.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, preview TEXT, step_count INTEGER,
+    last_modified_time TEXT, last_user_input_time TEXT, workspace_uris TEXT,
+    parent_conversation_id TEXT, nesting_depth INTEGER, app_data_dir TEXT
+  )`);
+  const insert = db.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  insert.run(id, "Titled chat", "First prompt", 5, "2026-09-28 12:00:00.000000+00:00", "2026-09-28 11:59:00+00:00", workspaceUris, "", 0, "antigravity-cli");
+  insert.run(secondId, "", "Preview fallback", 2, "2026-09-28 16:00:00 +0400 +04", "0001-01-01 00:00:00+00:00", workspaceUris, "", 0, "");
+  insert.run("33333333-3333-4333-8333-333333333333", "Subagent", "", 4, "2026-09-28 12:00:00+00:00", "2026-09-28 12:00:00+00:00", workspaceUris, id, 1, "antigravity-cli");
+  insert.run("44444444-4444-4444-8444-444444444444", "", "", 0, "0001-01-01 00:00:00+00:00", "0001-01-01 00:00:00+00:00", workspaceUris, "", 0, "antigravity-cli");
+  insert.run("55555555-5555-4555-8555-555555555555", "Desktop IDE", "", 3, "2026-09-28 12:00:00+00:00", "2026-09-28 12:00:00+00:00", workspaceUris, "", 0, "antigravity");
+  db.close();
+  const result = await antigravityHistory(cliHome).read(signal());
+  assert.deepEqual(result.items, [
+    { provider: "antigravity", id, title: "Titled chat", cwd: root, lastActivityAt: at },
+    { provider: "antigravity", id: secondId, title: "Preview fallback", cwd: root, lastActivityAt: at }
+  ]);
+  assert.equal(result.skipped, 0);
+  const launch = resolveTerminalLaunch("antigravity", "normal", [], {
+    providerCli: { provider: "antigravity", state: "available", executable: "/resolved/agy", launcher: "native", environment: {} },
+    resumePrevious: true, resumeThreadId: id
+  });
+  assert.deepEqual(launch.args, ["--resume", id]);
 });

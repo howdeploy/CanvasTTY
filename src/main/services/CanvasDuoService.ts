@@ -45,6 +45,7 @@ const DOCUMENT_PAGE_SIZE = 384_000;
 const MAX_DOCUMENT_BYTES = 32 * 1024 * 1024;
 export const DUO_INVITATION_TTL_MS = 60 * 60 * 1000;
 const PEER_LEASE_MS = 15_000;
+const DRAG_LOCK_MS = 3500;
 const MAX_RECONNECT_ATTEMPTS = 2;
 const RECONNECT_JOIN_TIMEOUT_MS = 8_000;
 const LAN_DISCONNECT_GRACE_MS = 10_000;
@@ -365,7 +366,7 @@ export class CanvasDuoService {
     this.options.document?.clear();
     this.focus.delete("guest"); this.profiles.delete("guest");
     this.cursors.delete("guest");
-    for (const [cardId, drag] of this.drags) if (drag.author === "guest") this.drags.delete(cardId);
+    this.refreshDragAccess();
   }
   state(): DuoState {
     if (!this.demo) this.expirePeer();
@@ -479,6 +480,7 @@ export class CanvasDuoService {
       if (command.demoRole === "host" || command.demoRole === "guest") this.demoRole = command.demoRole;
       if (typeof command.manage === "boolean") {
         this.manage = command.manage;
+        this.refreshDragAccess();
         if (!this.manage) this.options.document?.revokeControl?.();
       }
       if (command.sharedFolders !== undefined) {
@@ -564,13 +566,14 @@ export class CanvasDuoService {
       if (!this.hosting()) throw new Error("Start hosting first.");
       this.select(command.selected, command.controlled);
       this.manage = command.manage === true;
+      this.refreshDragAccess();
       if (command.sharedFolders !== undefined) {
         this.sharedFolders = this.resolveSharedFolders(command.sharedFolders);
         this.sharedFoldersConfigured = true;
         this.options.document?.setSharedFolders?.(this.sharedFolders);
       }
       if (!this.manage) { this.options.surface?.release(); this.options.document?.revokeControl?.(); }
-      const reply = { state: this.state() };
+      const reply = { state: this.state(), snapshot: this.dragSnapshot() };
       this.publish(reply);
       return reply;
     }
@@ -810,11 +813,33 @@ export class CanvasDuoService {
       .map(cursor => ({ ...cursor, ...this.identity(cursor.author) }));
   }
 
+  isDraggedByPeer(cardId: string, author: DuoDrag["author"]): boolean {
+    const drag = this.drags.get(cardId);
+    return !!drag && drag.author !== author && Date.now() - drag.at < DRAG_LOCK_MS;
+  }
+
+  private refreshDragAccess(): void {
+    for (const [cardId, drag] of this.drags) {
+      if ((!this.manage && drag.author === "guest") || (!this.fullCanvas && !this.selected.has(cardId))) {
+        this.drags.delete(cardId);
+      }
+    }
+    this.updateSnapshot = mergeDuoSnapshot(this.updateSnapshot, this.dragSnapshot());
+  }
+
+  private dragSnapshot(): DuoSnapshot {
+    return {
+      partial: true, dragUpdate: true, cards: [], comments: [], cursors: this.visibleCursors(),
+      drags: this.visibleDrags(), expiresAt: this.expiresAt, workspaceId: this.workspaceId,
+      manage: this.manage, fullCanvas: this.fullCanvas, documentSync: this.documentSync
+    };
+  }
+
   private visibleDrags(): DuoDrag[] {
     const now = Date.now();
     const active: DuoDrag[] = [];
     for (const [cardId, drag] of this.drags) {
-      if (now - drag.at >= 3500) {
+      if (now - drag.at >= DRAG_LOCK_MS) {
         this.drags.delete(cardId);
         continue;
       }
@@ -957,12 +982,11 @@ export class CanvasDuoService {
         if (author === "guest" && !this.manage) throw new Error("The host has not granted shared workspace control.");
         const now = Date.now();
         const existing = this.drags.get(id);
-        const existingActive = existing && now - existing.at < 3500;
         if (command.active === false) {
           if (existing?.author === author) this.drags.delete(id);
         } else {
           if (!finite(command.x) || !finite(command.y)) throw new Error("Invalid drag position.");
-          if (!existingActive || existing.author === author) {
+          if (!this.isDraggedByPeer(id, author)) {
             if (command.design !== undefined || command.nickname !== undefined) {
               this.profiles.set(author, {
                 design: normalizeDuoCursorDesign(command.design) ?? this.profiles.get(author)?.design,
@@ -980,20 +1004,7 @@ export class CanvasDuoService {
             });
           }
         }
-        const drags = this.visibleDrags();
-        const replySnapshot: DuoSnapshot = {
-          partial: true,
-          dragUpdate: true,
-          cards: [],
-          comments: [],
-          cursors: this.visibleCursors(),
-          drags,
-          expiresAt: this.expiresAt,
-          workspaceId: this.workspaceId,
-          manage: this.manage,
-          fullCanvas: this.fullCanvas,
-          documentSync: this.documentSync
-        };
+        const replySnapshot = this.dragSnapshot();
         if (author === "guest" && this.hosting()) {
           this.publish({ state: this.state(), snapshot: replySnapshot });
         }
@@ -1010,11 +1021,8 @@ export class CanvasDuoService {
         if(command.action==='bounds') {
           const b=command.bounds;
           if(!b||!finite(b.position?.x)||!finite(b.position?.y)||!finite(b.size?.width)||!finite(b.size?.height)||b.size.width<200||b.size.height<100||b.size.width>5000||b.size.height>5000||!this.terminals.setBounds)throw new Error("Invalid shared card bounds.");
-          const activeDrag = this.drags.get(id);
-          if (activeDrag && activeDrag.author !== author && Date.now() - activeDrag.at < 3500) {
-            // Peer currently holds the drag lock for this card; ignore conflicting commit.
-          } else {
-            if (activeDrag?.author === author) this.drags.delete(id);
+          if (!this.isDraggedByPeer(id, author)) {
+            if (this.drags.get(id)?.author === author) this.drags.delete(id);
             this.terminals.setBounds(id,b);
           }
         }else if(command.action==='rename') {

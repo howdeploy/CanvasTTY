@@ -62,7 +62,7 @@ test("only Hermes ever receives a profile flag", () => {
 });
 
 test("a malformed profile name is refused instead of reaching the CLI", () => {
-  for (const hermesProfile of ["has space", "-p", "sudo", "UPPER", "../escape"]) {
+  for (const hermesProfile of ["has space", "-p", "sudo", ".hidden", "../escape"]) {
     assert.throws(
       () => resolveTerminalLaunch("hermes", "normal", [], {
         providerCli: available("hermes", "/resolved/hermes"),

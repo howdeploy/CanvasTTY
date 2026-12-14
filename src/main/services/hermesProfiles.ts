@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { HermesProfileSummary } from "../../shared/contracts.ts";
 
@@ -12,7 +12,7 @@ import type { HermesProfileSummary } from "../../shared/contracts.ts";
  * offers. Divergence here means either a launch that dies on an unknown profile or a live
  * profile the operator cannot pick.
  */
-const PROFILE_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const PROFILE_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 /** `hermes_constants._PROFILE_IDENTITY_MARKERS`: a directory is a profile only with one of these. */
 const IDENTITY_MARKERS = [
@@ -95,9 +95,9 @@ export function listHermesProfiles(
   return profiles;
 }
 
-/** `default` plus a valid non-reserved name. Hermes reserves names that collide with system binaries. */
+/** Valid non-reserved named profile under `profiles/`. Excludes `default` (the root home alias). */
 function isNamedProfileName(value: string): boolean {
-  return PROFILE_NAME_PATTERN.test(value) && !RESERVED_NAMES.has(value);
+  return value !== DEFAULT_HERMES_PROFILE && PROFILE_NAME_PATTERN.test(value) && !RESERVED_NAMES.has(value);
 }
 
 function tombstonedProfileNames(rootDirectory: string): Set<string> {
@@ -113,9 +113,14 @@ function tombstonedProfileNames(rootDirectory: string): Set<string> {
 function hasIdentity(profileHome: string): boolean {
   return IDENTITY_MARKERS.some((marker) => {
     const candidate = join(profileHome, marker);
-    // `is_file()` follows links: a dangling symlinked marker is still an identity claim, which
-    // matches `hermes_constants.named_profile_has_identity` and keeps cloned profiles listable.
-    return existsSync(candidate) && (lstatSync(candidate).isSymbolicLink() || statSync(candidate).isFile());
+    // A dangling symlinked marker is still an identity claim, which matches
+    // `hermes_constants.named_profile_has_identity` and keeps cloned profiles listable.
+    try {
+      const entry = lstatSync(candidate);
+      return entry.isSymbolicLink() || entry.isFile();
+    } catch {
+      return false;
+    }
   });
 }
 

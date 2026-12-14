@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -27,12 +27,12 @@ async function createProfile(root, name, options = {}) {
 }
 
 test("only names Hermes itself accepts are valid profile selectors", () => {
-  for (const name of ["default", "yuta", "visor-coder", "sol", "a", "a1_b-c"]) {
+  for (const name of ["default", "yuta", "visor-coder", "sol", "a", "a1_b-c", "Default", "UPPER", "work.v2"]) {
     assert.equal(isValidHermesProfileName(name), true, name);
   }
   // Reserved names collide with the installation or common system binaries; Hermes rejects them,
   // so offering one would produce a launch that exits before the agent starts.
-  for (const name of ["hermes", "test", "tmp", "root", "sudo", "Default", "UPPER", "-lead", "has space", "", null, 7]) {
+  for (const name of ["hermes", "test", "tmp", "root", "sudo", "-lead", ".hidden", "has space", "", null, 7]) {
     assert.equal(isValidHermesProfileName(name), false, String(name));
   }
 });
@@ -92,4 +92,23 @@ test("a multi-line or overlong profile description is reduced to one bounded dis
   const bounded = listHermesProfiles(root)[1].description;
   assert.equal(typeof bounded, "string");
   assert.ok(bounded.length <= 120, `description length ${bounded.length}`);
+});
+
+test("a profiles/default directory on disk does not duplicate the synthetic default entry", async (t) => {
+  const root = await fixture(t);
+  await createProfile(root, "default");
+  await createProfile(root, "Work.Profile");
+
+  const profiles = listHermesProfiles(root);
+  assert.deepEqual(profiles.map((profile) => profile.name), ["default", "Work.Profile"]);
+  assert.equal(profiles[0].home, root);
+});
+
+test("a dangling symlinked identity marker still counts as a live profile", async (t) => {
+  const root = await fixture(t);
+  const home = await createProfile(root, "cloned", { identity: false });
+  await symlink(join(root, "nonexistent-target.yaml"), join(home, "config.yaml"));
+
+  const names = listHermesProfiles(root).map((profile) => profile.name);
+  assert.deepEqual(names, ["default", "cloned"]);
 });

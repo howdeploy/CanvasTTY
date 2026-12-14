@@ -48,7 +48,7 @@ import type {
 } from "../../shared/contracts";
 import { IPC, PROVIDER_SECRET_IDS, isProviderId } from "../../shared/contracts";
 import { isCanvasNavigationMouseButton } from "../../shared/canvasNavigation";
-import { createWindowStateObserver, readWindowState } from "../windowState";
+import { createWindowStateObserver, disconnectOpenAni, readWindowState } from "../windowState";
 import type { SettingsStore } from "../services/SettingsStore";
 import { isCustomTerminalBorderSkinId, type SkinRegistry } from "../services/SkinRegistry";
 import { isPixelSkinSlot, isPixelTerminalBorderSkinId, type PixelSkinPackRegistry } from "../services/PixelSkinPackRegistry";
@@ -236,12 +236,15 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
 
   // Window controls come only from the app's own renderer; a foreign sender is dropped or refused.
   ipcMain.on(IPC.windowMinimize, (event) => {
-    if (isMainRenderer(event, getMainWindow)) BrowserWindow.fromWebContents(event.sender)?.minimize();
+    if (isMainRenderer(event, getMainWindow) && !event.sender.isOffscreen()) BrowserWindow.fromWebContents(event.sender)?.minimize();
+  });
+  ipcMain.on(IPC.windowDisconnectOpenAni, (event) => {
+    if (isMainRenderer(event, getMainWindow)) disconnectOpenAni(getMainWindow());
   });
   ipcMain.handle(IPC.windowToggleMaximize, (event) => {
     assertMainRenderer(event, getMainWindow);
     const window = BrowserWindow.fromWebContents(event.sender);
-    if (!window) return readWindowState(null);
+    if (!window || event.sender.isOffscreen()) return readWindowState(window);
     window.isMaximized() ? window.unmaximize() : window.maximize();
     return readWindowState(window);
   });

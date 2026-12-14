@@ -2579,6 +2579,7 @@ export function App(): React.JSX.Element {
     };
     window.addEventListener('canvas-duo-action',action);return()=>window.removeEventListener('canvas-duo-action',action);
   },[openTerminal,goHome,createStickyNote,cameraStore]);
+  const fullscreenHud = windowState.isMacOS && windowState.fullscreen && !windowState.openAniConnected;
   const rootClasses = useMemo(
     () => [
       "app",
@@ -2586,9 +2587,9 @@ export function App(): React.JSX.Element {
       `app--home-${appearance.homeAccentPreset}`,
       `app--canvas-${appearance.canvasColor}`,
       windowState.isMacOS ? "app--macos" : "",
-      windowState.isMacOS && windowState.fullscreen ? "app--macos-fullscreen" : ""
+      fullscreenHud ? "app--macos-fullscreen" : ""
     ].filter(Boolean).join(" "),
-    [appearance.canvasColor, appearance.homeAccentPreset, settings.palette, windowState.fullscreen, windowState.isMacOS]
+    [appearance.canvasColor, appearance.homeAccentPreset, settings.palette, fullscreenHud, windowState.isMacOS]
   );
   const closeDialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -2633,12 +2634,12 @@ export function App(): React.JSX.Element {
       return ({
         ...(appearance.homeAccentPreset === "custom" ? customHomeAccentStyle(appearance.homeAccentColors) : {}),
         "--ui-scale": settings.uiScale,
-        "--titlebar-height": `${canvasTitlebarHeight(windowState.isMacOS, windowState.fullscreen)}px`,
+        "--titlebar-height": `${canvasTitlebarHeight(windowState.isMacOS, fullscreenHud)}px`,
         "--terminal-padding-y": padding.y,
         "--terminal-padding-x": padding.x
       }) as React.CSSProperties;
     },
-    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.terminalPadding, settings.terminalPaddingPx, settings.uiScale, windowState.isMacOS, windowState.fullscreen]
+    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.terminalPadding, settings.terminalPaddingPx, settings.uiScale, windowState.isMacOS, fullscreenHud]
   );
 
   useEffect(() => {
@@ -2677,7 +2678,6 @@ export function App(): React.JSX.Element {
     && pendingTerminalUrl === null
     && handoffRemarkIds === null;
 
-  const fullscreenHud = windowState.isMacOS && windowState.fullscreen;
   const otherWindowDialogOpen = topLayerDialogOpen || usageHistoryOpen || duoOpen
     || launchProvider !== null || pendingTerminalUrl !== null || handoffRemarkIds !== null;
   const windowDialogOpen = settingsModal || otherWindowDialogOpen;

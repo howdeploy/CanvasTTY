@@ -410,6 +410,7 @@ const api: CanvasTTYApi = {
       return () => { openUpdateListeners.delete(listener); };
     },
     minimize: () => send(IPC.windowMinimize),
+    disconnectOpenAni: () => send(IPC.windowDisconnectOpenAni),
     toggleMaximize: () => invoke(IPC.windowToggleMaximize),
     close: () => send(IPC.windowClose),
     getState: () => invoke(IPC.windowGetState),

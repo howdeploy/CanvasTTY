@@ -1,6 +1,7 @@
 import type { WindowState } from "../shared/contracts";
 
 export interface WindowStateSource {
+  webContents?: { isOffscreen?(): boolean };
   isMaximized(): boolean;
   isFullScreen(): boolean;
   isVisible?(): boolean;
@@ -14,15 +15,31 @@ export interface WindowStateObservable extends WindowStateSource {
   off(event: WindowStateEvent, listener: () => void): void;
 }
 
+const openAniSessions = new WeakMap<WindowStateSource, { disconnect(): void; streaming: boolean }>();
+
+export function setOpenAniSession(window: WindowStateSource, session?: { disconnect(): void; streaming: boolean }): void {
+  if (session) openAniSessions.set(window, session);
+  else openAniSessions.delete(window);
+}
+
+export function disconnectOpenAni(window: WindowStateSource | null): void {
+  if (window) openAniSessions.get(window)?.disconnect();
+}
+
 export function readWindowState(
   window: WindowStateSource | null,
   platform: NodeJS.Platform = process.platform
 ): WindowState {
+  if (window?.webContents?.isOffscreen?.()) {
+    return { embedded: true, isMacOS: platform === "darwin", visible: true, maximized: true, fullscreen: false };
+  }
+  const session = window && openAniSessions.get(window);
   return {
+    ...(session && { openAniConnected: true }),
     isMacOS: platform === "darwin",
     maximized: window?.isMaximized() ?? false,
     fullscreen: window?.isFullScreen() ?? false,
-    ...(window?.isVisible ? { visible: window.isVisible() && !window.isMinimized?.() } : {})
+    ...(window?.isVisible ? { visible: !!session?.streaming || (window.isVisible() && !window.isMinimized?.()) } : {})
   };
 }
 

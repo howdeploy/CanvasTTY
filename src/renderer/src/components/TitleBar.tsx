@@ -24,31 +24,37 @@ export function TitleBar({ actionsRef, locale, windowState, onWindowStateChange,
     onWindowStateChange(state);
   };
 
-  if (windowState.isMacOS && windowState.fullscreen) return null;
+  if (windowState.isMacOS && windowState.fullscreen && !windowState.openAniConnected) return null;
 
   const controls = (
     <div className="titlebar__controls">
-      <button type="button" onClick={() => window.canvasTTY.window.minimize()} aria-label="Minimize"><UiIcon name="minimize" size={17} /></button>
-      <button type="button" onClick={() => void toggleMaximize()} aria-label="Maximize">
-        <UiIcon name={windowState.maximized ? "restore" : "maximize"} size={16} />
-      </button>
+      {!windowState.embedded && <>
+        <button type="button" onClick={() => window.canvasTTY.window.minimize()} aria-label="Minimize"><UiIcon name="minimize" size={17} /></button>
+        <button type="button" onClick={() => void toggleMaximize()} aria-label="Maximize">
+          <UiIcon name={windowState.maximized ? "restore" : "maximize"} size={16} />
+        </button>
+      </>}
       <button className="titlebar__close" type="button" onClick={(event) => (onRequestClose ? onRequestClose(event.currentTarget) : window.canvasTTY.window.close())} aria-label="Close"><UiIcon name="close" size={18} /></button>
     </div>
   );
 
   return (
     <CanvasHudPanel id="titlebar">
-      <header className={windowState.isMacOS ? "titlebar titlebar--macos" : "titlebar"}>
-        {windowState.isMacOS && <div className="titlebar__macos-controls-space" aria-hidden="true" />}
+      <header className={windowState.isMacOS && !windowState.embedded ? "titlebar titlebar--macos" : "titlebar"}>
+        {windowState.isMacOS && !windowState.embedded && <div className="titlebar__macos-controls-space" aria-hidden="true" />}
         <div className="titlebar__brand">
           <img className="titlebar__logo" src={appLogo} alt="" aria-hidden="true" />
           <strong>{APP_NAME}</strong>
           <span className={`titlebar__build titlebar__build--${BUILD_CHANNEL.toLowerCase()}`}>{BUILD_LABEL}</span>
-          <span className="titlebar__subtitle">{t(locale, "appSubtitle")}</span>
+          {windowState.openAniConnected ? (
+            <button type="button" className="titlebar__openani" onClick={() => window.canvasTTY.window.disconnectOpenAni()}>
+              {locale === "ru" ? "Отключить OpenANI" : "Disconnect OpenANI"}
+            </button>
+          ) : <span className="titlebar__subtitle">{t(locale, "appSubtitle")}</span>}
         </div>
         <div className="titlebar__drag" />
         <div ref={actionsRef} className="titlebar__actions" />
-        {!windowState.isMacOS && controls}
+        {(!windowState.isMacOS || windowState.embedded) && controls}
       </header>
     </CanvasHudPanel>
   );

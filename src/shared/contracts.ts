@@ -896,6 +896,10 @@ export interface MediaSelection {
 }
 
 export interface WindowState {
+  /** Canvas is a surface of an OpenANI OS monitor, with its own dock. */
+  embedded?: boolean;
+  /** The user granted a live, local OpenANI OS connection. */
+  openAniConnected?: boolean;
   /** Native visibility remains reliable when browser background throttling is disabled. */
   visible?: boolean;
   isMacOS: boolean;
@@ -2327,6 +2331,7 @@ export interface CanvasTTYApi {
     platform: string;
     onOpenUpdates(listener: () => void): () => void;
     minimize(): void;
+    disconnectOpenAni(): void;
     toggleMaximize(): Promise<WindowState>;
     close(): void;
     getState(): Promise<WindowState>;
@@ -2556,6 +2561,7 @@ export const IPC = {
   terminalGitRisk: "terminal:git-risk",
   terminalResolveGitRisk: "terminal:resolve-git-risk",
   windowMinimize: "window:minimize",
+  windowDisconnectOpenAni: "window:disconnect-openani",
   windowToggleMaximize: "window:toggle-maximize",
   windowClose: "window:close",
   windowGetState: "window:get-state",

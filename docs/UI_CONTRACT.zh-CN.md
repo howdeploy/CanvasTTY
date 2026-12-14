@@ -37,6 +37,10 @@
 - Keyboard shortcut 可由用户重映射并在本地持久化。默认 `Home` 聚焦 Home 区域，`F2` 重命名选中的终端窗口。Rename 在 header 内联完成，不会重建 PTY。Canvas 右下角的紧凑被动提示立即反映持久化 binding，并可在 Appearance 中隐藏。
 - Snapping 默认开启，关闭时不改变现有 window bounds。Edge panning 默认关闭，速度可选 slow/normal/fast。Terminal scroll 与 canvas navigation 的滚轮方向分别配置；canvas inversion 同时作用于两个 pan 轴和历史 wheel zoom。新配置使用普通 scroll 进行 pan，迁移后的配置保留 wheel zoom、方向与灵敏度。
 
+## OpenANI OS
+
+手机先显示主屏幕。点击 CanvasTTY 后，用户在 CanvasTTY 中确认共享常用工作区，可随时点击标题栏的 **Disconnect OpenANI** 撤销授权。游戏保持主窗口的原始比例，系统对话框和其他窗口留在桌面。**Esc** 返回游戏，**Shift + Esc** 将 Escape 发送给 CanvasTTY。关闭虚拟屏幕不会关闭实际工作区。
+
 ## 视觉系统
 
 - 大型扁平 pastel tile，清晰的 dark/light contrast，克制阴影；不使用装饰性 micro-control，也不给不言自明的 control 添加说明性 microcopy。

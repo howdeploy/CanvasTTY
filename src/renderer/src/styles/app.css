@@ -52,6 +52,8 @@ button { border: 0; }
 .titlebar__build--dev { border-color: rgba(239,208,132,.34); color: var(--yellow); background: rgba(239,208,132,.09); }
 .titlebar__build--release { border-color: rgba(184,207,153,.34); color: var(--primary); background: rgba(184,207,153,.09); }
 .titlebar__subtitle { color: rgba(255,255,255,.43); font-size: 11px; }
+.titlebar__openani { -webkit-app-region: no-drag; cursor: pointer; white-space: nowrap; border-radius: 6px; border: 1px solid currentColor; padding: 3px 8px; font-size: 11px; color: var(--primary); background: transparent; }
+.titlebar__openani:hover, .titlebar__openani:focus-visible { color: var(--yellow); }
 .titlebar__logo { width: 25px; height: 25px; display: block; flex: 0 0 auto; object-fit: contain; }
 .titlebar__actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; margin-inline: 10px; -webkit-app-region: no-drag; }
 .titlebar__actions:empty { display: none; }

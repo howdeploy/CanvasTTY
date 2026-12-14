@@ -11,7 +11,7 @@ const {installSettingsHost}=require('./settings-host.cjs');
 const {validateInput}=require('./native-input.cjs');
 const {selectPointerScript,closeSelectScript}=require('./remote-select.cjs');
 const {createSnapshot}=require('./snapshot.cjs');
-function install({getWindow,glasses}={}){
+function install({getWindow,glasses,onStart}={}){
  let target,panel,server,bonjour,pairing,port,frameTimer,healthTimer,enabled=false;
  const queues=new Map(),epochs=new Map(),pointer=new OwnedPointer();let bound=false,captureMode='tab',captureError='',captureQuality=null,frameSequence=0,pendingFrame=0,healthBusy=false,selectPointer=false,sourceSurface='canvas',lastHealth=0;let report={phase:'disabled'},lastFrame=0,startFallback=()=>{};
  const runtime=()=>path.join(app.getPath('userData'),'canvaslink');
@@ -106,6 +106,7 @@ function install({getWindow,glasses}={}){
    try{await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(Number(option('--canvaslink-port')||3499),'0.0.0.0',resolve);});}catch(error){server.close();throw error;}
    try{
    port=server.address().port;enabled=true;captureMode='tab';captureError='';lastFrame=0;pendingFrame=0;bindIPC();
+   onStart?.(target);
    const captureSession=session.fromPartition('canvaslink-owned-capture');
    panel=new BrowserWindow({width:600,height:700,show:false,parent:target,title:'CanvasTTY · Телефон / планшет',webPreferences:{session:captureSession,preload:path.join(__dirname,'preload.cjs'),contextIsolation:true,sandbox:true,nodeIntegration:false,backgroundThrottling:false}});
    // Older Electron reports display capture as media with an empty mediaTypes
@@ -133,6 +134,6 @@ function install({getWindow,glasses}={}){
  }
  function disable(){enabled=false;pairing?.rotate();pointer.release();closeRemoteSelect();stopFrames();bonjour?.destroy();server?.close();if(panel&&!panel.isDestroyed())panel.destroy();queues.clear();epochs.clear();}
  app.on('before-quit',()=>{disable();});
- return {open,disable};
+ return {open,disable,active:()=>enabled};
 }
 module.exports={install};

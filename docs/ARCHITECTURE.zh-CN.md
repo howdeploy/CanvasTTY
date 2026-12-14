@@ -62,6 +62,12 @@ Runtime 插件代码绝不会导入主进程或可信 renderer bundle。HOME wid
 
 内置浏览器跨两个界面分工：`BrowserCard` 渲染可信的外层 window chrome、tab、navigation、agent badge、download、dialog 与 canvas geometry；`BrowserService` 把活动 native view 定位到卡片测量出的 viewport 上。卡片或 camera 移动时 native view 保持实时渲染，并按帧合并 geometry 更新；仅在 semantic summary、编辑 HOME 或可信 modal 后方隐藏。Fractional renderer bounds 扩展到完整覆盖的 device-independent pixel；只有活动 tab 实际变化时才重新挂接 view。Typed pointer bridge 把 native page 的 click/hover activity 返回 canvas selection，并显式恢复页面焦点而不阻止页面输入。仅连接或 heartbeat 不会创建 presence：实际 browser command 后才显示 badge，获得真实 pointer position 后才显示 cursor。
 
+## OpenANI OS
+
+正式版的 [本地插件](../src/main/plugins/openani-os/local.ts) 将常用 CanvasTTY 主窗口共享到游戏。它在常用配置目录中生成私有文件 `openani-os-session.json`，通过 Unix 套接字或 Windows 本地命名管道通信。`OA-CONNECT 2 <token>` 只能发起请求。CanvasTTY 返回 `OA-WAIT` 并显示系统对话框。用户明确允许后才发送 `OA-OS 2` 并开始共享。断开后授权失效，程序和终端继续运行。CanvasLink 与 OpenANI 共用画面来源，启用 CanvasLink 会断开 OpenANI。
+
+游戏每行发送一条[经过校验的 JSON 命令](../src/shared/openAniOs.ts)，每批最多 32 个事件。当前操作的屏幕最高 60 帧/秒，其他可见屏幕 8 帧/秒，隐藏时停止。只有当前操作的屏幕可发送输入。`paste` 由当前终端处理。每行 `OA-FRAME width height x y w h` 后紧跟 `w × h × 4` 字节的 BGRA 数据。恢复共享或尺寸变化时发送完整画面，随后可只更新变化区域。同时只保留正在写入的帧和一帧待发送画面。旧版独立客户端仍可使用 [stdio 协议](../src/main/plugins/openani-os/index.ts)。
+
 ## Renderer 边界
 
 `App.tsx` 是编排边界。它加载 settings/session，订阅主进程事件，并协调 dialog 与持久化。Feature component 不调用无关 feature 的 API。

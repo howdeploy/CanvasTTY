@@ -107,7 +107,7 @@ test("the setting is exposed in Settings → Agents, honoured by the main proces
   assert.match(main, /join\(app\.getAppPath\(\), "scripts", "canvastty-control\.mjs"\)/);
 
   // Launch dialog: an explicit role choice, the endpoint-off hint, and an explicit enable button; nothing silent.
-  assert.match(dialog, /onLaunch\(provider, profile, cwd, role[,)]/);
+  assert.match(dialog, /onLaunch\(provider, profile, cwd,[\s\S]*?\brole[,)]/);
   assert.match(dialog, /const endpointMissing = role === "orchestrator" && !settings\.agentControlEnabled/);
   assert.match(dialog, /disabled=\{busy \|\| endpointMissing(?:\s*\|\|\s*hostFolderMissing)?\}/);
   assert.match(dialog, /onClick=\{\(\) => void enableEndpoint\(\)\}/);

@@ -143,5 +143,6 @@ test("project selection keeps the launch settings and favorites use shared state
   findAll(tree, (node) => node.type === "button" && node.props.className === "launch-submit")[0].props.onClick();
   await tick();
   assert.equal(launches[0][2], "/a/same");
-  assert.equal(launches[0][3], "agent");
+  assert.equal(launches[0][3], null);
+  assert.equal(launches[0][4], "agent");
 });

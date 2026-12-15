@@ -9,6 +9,7 @@ import { t } from "../../lib/i18n";
 interface AgentChatHistoryHudProps {
   settings: AppSettings;
   sessions: SessionSnapshot[];
+  onOpenSettings(): void;
   onFocusSession(session: SessionSnapshot): void;
   onResume(item: AgentChatHistoryItem): Promise<void>;
 }
@@ -99,11 +100,11 @@ function formatActivityTime(timestamp: number, locale: string): string {
   return date.toLocaleDateString(locale, { year: "numeric", month: "short", day: "numeric" });
 }
 
-export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResume }: AgentChatHistoryHudProps): React.JSX.Element {
+export function AgentChatHistoryHud({ settings, sessions, onOpenSettings, onFocusSession, onResume }: AgentChatHistoryHudProps): React.JSX.Element {
   const [providers, setProviders] = useState<AgentChatHistoryProviderId[]>([]);
   const [provider, setProvider] = useState<AgentChatHistoryProviderId | null>(null);
   const [pages, setPages] = useState<Partial<Record<AgentChatHistoryProviderId, AgentChatHistoryPage>>>({});
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useState(settings.agentChatHistoryExpandMode === "click");
   const [collapsedProjects, setCollapsedProjects] = useState<Map<string, boolean>>(() => new Map());
   const platform = typeof window !== "undefined" ? window.canvasTTY?.window?.platform ?? "" : "";
   const activeProjects = useMemo(() => new Set(
@@ -232,6 +233,10 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
   }, [provider, providers, searchAllAgents, load, refreshRevision]);
 
   useEffect(() => {
+    if (settings.agentChatHistoryExpandMode === "click") setCollapsed(true);
+  }, [settings.agentChatHistoryExpandMode]);
+
+  useEffect(() => {
     const collapse = (): void => setCollapsed(true);
     window.addEventListener("canvastty:terminal-input", collapse);
     return () => window.removeEventListener("canvastty:terminal-input", collapse);
@@ -287,6 +292,10 @@ export function AgentChatHistoryHud({ settings, sessions, onFocusSession, onResu
           {visibleCount > 0 && <span className="agent-chat-history__count">{visibleCount}</span>}
         </button>
         <div className="agent-chat-history__actions">
+          <button type="button" onClick={onOpenSettings}
+            title={t(locale, "agentChatHistorySettings")} aria-label={t(locale, "agentChatHistorySettings")}>
+            <UiIcon name="settings" size="1.15em" />
+          </button>
           <button type="button" disabled={refreshing || resuming !== null} onClick={() => void refresh()}
             title={t(locale, "agentChatHistoryRefresh")} aria-label={t(locale, "agentChatHistoryRefresh")}>
             <UiIcon name={refreshing ? "working" : "reload"} size="1.15em" />

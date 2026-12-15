@@ -1409,17 +1409,17 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ agentChatHistoryVisible: value === "on" })}
                     />
                   </SettingGroup>
+                  <SettingGroup label={t(locale, "agentChatHistoryPlacement")} layout="stacked">
+                    <PlacementChoices value={settings.agentChatHistoryPlacement} locale={locale}
+                      onChange={(agentChatHistoryPlacement) => void onChange({ agentChatHistoryPlacement })} />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "agentChatHistoryExpandMode")}>
+                    <Segmented value={settings.agentChatHistoryExpandMode}
+                      options={[["click", t(locale, "agentChatHistoryExpandClick")], ["hover", t(locale, "agentChatHistoryExpandHover")]]}
+                      onChange={(agentChatHistoryExpandMode: AppSettings["agentChatHistoryExpandMode"]) => void onChange({ agentChatHistoryExpandMode })} />
+                  </SettingGroup>
                   {settings.agentChatHistoryVisible && (
                     <>
-                      <SettingGroup label={t(locale, "agentChatHistoryExpandMode")}>
-                        <Segmented value={settings.agentChatHistoryExpandMode}
-                          options={[["hover", t(locale, "agentChatHistoryExpandHover")], ["click", t(locale, "agentChatHistoryExpandClick")]]}
-                          onChange={(agentChatHistoryExpandMode: AppSettings["agentChatHistoryExpandMode"]) => void onChange({ agentChatHistoryExpandMode })} />
-                      </SettingGroup>
-                      <SettingGroup label={t(locale, "agentChatHistoryPlacement")} layout="stacked">
-                        <PlacementChoices value={settings.agentChatHistoryPlacement} locale={locale}
-                          onChange={(agentChatHistoryPlacement) => void onChange({ agentChatHistoryPlacement })} />
-                      </SettingGroup>
                       <SettingGroup label={t(locale, "agentChatHistorySearchAgents")} layout="stacked">
                         <Segmented value={settings.agentChatHistorySearchAgents}
                           options={[["current", t(locale, "agentChatHistorySearchCurrentAgent")], ["all", t(locale, "agentChatHistorySearchAllAgents")]]}

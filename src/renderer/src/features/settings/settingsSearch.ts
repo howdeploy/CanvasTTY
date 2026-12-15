@@ -50,8 +50,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "appearance", subtab: "interface", label: "attentionQueue", description: "attentionQueueDescription" },
   { section: "appearance", subtab: "interface", label: "attentionQueuePlacement" },
   { section: "appearance", subtab: "interface", label: "agentChatHistory", description: "agentChatHistoryDescription" },
-  { section: "appearance", subtab: "interface", label: "agentChatHistoryExpandMode" },
-  { section: "appearance", subtab: "interface", label: "agentChatHistoryPlacement" },
+  { section: "appearance", subtab: "interface", label: "agentChatHistoryPlacement", keywords: ["положение", "угол", "corner", "placement"] },
+  { section: "appearance", subtab: "interface", label: "agentChatHistoryExpandMode", keywords: ["автораскрытие", "по наведению", "по клику", "on hover", "on click"] },
   { section: "appearance", subtab: "interface", label: "agentChatHistorySearchAgents" },
   { section: "appearance", subtab: "interface", label: "agentChatHistorySearchSessions" },
 

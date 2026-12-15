@@ -596,7 +596,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     attentionQueuePlacement: "bottom-right",
     agentChatHistoryVisible: false,
     agentChatHistoryPlacement: "top-left",
-    agentChatHistoryExpandMode: "hover",
+    agentChatHistoryExpandMode: "click",
     agentChatHistorySearchAgents: "current",
     agentChatHistorySearchSessions: "filtered",
     agentControlEnabled: false,
@@ -988,7 +988,7 @@ export function normalizeSettings(
     ),
     agentChatHistoryExpandMode: source.agentChatHistoryExpandMode === "hover" || source.agentChatHistoryExpandMode === "click"
       ? source.agentChatHistoryExpandMode
-      : fallback.agentChatHistoryExpandMode ?? "hover",
+      : fallback.agentChatHistoryExpandMode ?? "click",
     agentChatHistorySearchAgents: source.agentChatHistorySearchAgents === "current" || source.agentChatHistorySearchAgents === "all"
       ? source.agentChatHistorySearchAgents
       : fallback.agentChatHistorySearchAgents ?? "current",

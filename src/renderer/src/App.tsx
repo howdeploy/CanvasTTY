@@ -245,7 +245,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   attentionQueuePlacement: "bottom-right",
   agentChatHistoryVisible: false,
   agentChatHistoryPlacement: "top-left",
-  agentChatHistoryExpandMode: "hover",
+  agentChatHistoryExpandMode: "click",
   agentChatHistorySearchAgents: "current",
   agentChatHistorySearchSessions: "filtered",
   agentControlEnabled: false,

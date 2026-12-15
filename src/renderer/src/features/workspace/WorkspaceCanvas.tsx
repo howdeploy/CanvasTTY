@@ -1206,10 +1206,12 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       id: "agent-chat-history",
       placement: settings.agentChatHistoryVisible ? settings.agentChatHistoryPlacement : null,
       content: (
-        <AgentChatHistoryHud settings={settings} sessions={sessions} onFocusSession={focusSessionFromHome} onResume={async (item) => {
-          const session = await props.onResumeHistory(item, viewportCenterWorldPoint());
-          focusSessionFromHome(session);
-        }} />
+        <AgentChatHistoryHud settings={settings} sessions={sessions} onFocusSession={focusSessionFromHome}
+          onOpenSettings={() => onOpenSettings({ section: "appearance", subtab: "interface", label: "agentChatHistoryPlacement" })}
+          onResume={async (item) => {
+            const session = await props.onResumeHistory(item, viewportCenterWorldPoint());
+            focusSessionFromHome(session);
+          }} />
       )
     },
     {

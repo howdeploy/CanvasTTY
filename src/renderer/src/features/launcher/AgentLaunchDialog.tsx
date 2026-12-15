@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentProviderId,
   AppSettings,
   FileEntry,
+  HermesProfileSummary,
   LaunchProfileId,
   LaunchRole,
   PluginLaunchValues,
@@ -85,6 +86,8 @@ interface AgentLaunchDialogProps {
   hostFolders?: readonly DuoSharedFolder[];
   /** When set (Host or Demo), lets the host add/remove shared session folders directly from the picker. */
   onUpdateHostFolders?(nextFolders: string[]): Promise<void>;
+  /** Hermes profiles read from disk, or null while the read is still in flight. */
+  hermesProfiles: HermesProfileSummary[] | null;
   onClose(): void;
   onAcknowledge(provider: AgentProviderId): Promise<void>;
   /** Persists `agentControlEnabled: true`; only ever called from the explicit button. */
@@ -93,6 +96,7 @@ interface AgentLaunchDialogProps {
     provider: ProviderId,
     profile: LaunchProfileId,
     cwd: string,
+    hermesProfile: string | null,
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice
@@ -105,6 +109,7 @@ export function AgentLaunchDialog({
   projectsAvailable = true,
   hostFolders,
   onUpdateHostFolders,
+  hermesProfiles,
   onClose,
   onAcknowledge,
   onEnableAgentControl,
@@ -123,6 +128,12 @@ export function AgentLaunchDialog({
   const [loadingSubdirs, setLoadingSubdirs] = useState(false);
   const [updatingFolders, setUpdatingFolders] = useState(false);
   const [folderQuery, setFolderQuery] = useState("");
+  const [hermesProfile, setHermesProfile] = useState(settings.lastHermesProfile);
+  const [profilePickerOpen, setProfilePickerOpen] = useState(false);
+  const [activeProfileIndex, setActiveProfileIndex] = useState(0);
+  const profilePicker = useRef<HTMLDivElement>(null);
+  const profileList = useRef<HTMLDivElement>(null);
+  const profileListId = useId();
   const [confirmDanger, setConfirmDanger] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -167,6 +178,8 @@ export function AgentLaunchDialog({
     setCwd(initialPath);
     setHostPickerOpen(true);
     setFolderQuery("");
+    setHermesProfile(settings.lastHermesProfile);
+    setProfilePickerOpen(false);
     setConfirmDanger(false);
     setRecentOpen(false);
     setError(null);
@@ -259,13 +272,39 @@ export function AgentLaunchDialog({
   }, [provider, isDuoScoped, browsePath]);
 
   useEffect(() => {
+    if (!provider || provider !== "hermes" || !hermesProfiles || hermesProfiles.length === 0) return;
+    if (!hermesProfiles.some((candidate) => candidate.name === hermesProfile)) {
+      setHermesProfile(hermesProfiles[0]?.name ?? "");
+    }
+  }, [provider, hermesProfiles, hermesProfile]);
+
+  useEffect(() => {
+    if (!profilePickerOpen) return;
+    profileList.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[activeProfileIndex]?.focus();
+  }, [profilePickerOpen, activeProfileIndex]);
+
+  useEffect(() => {
+    if (!profilePickerOpen) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!profilePicker.current?.contains(event.target as Node)) {
+        setProfilePickerOpen(false);
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [profilePickerOpen]);
+
+  useEffect(() => {
     if (!provider) return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") onClose();
+      if (event.key === "Escape") {
+        if (profilePickerOpen) setProfilePickerOpen(false);
+        else onClose();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [provider, onClose]);
+  }, [provider, profilePickerOpen, onClose]);
 
   const breadcrumbs = useMemo(() => {
     if (!activeHostRoot) return [] as { label: string; path: string }[];
@@ -293,6 +332,43 @@ export function AgentLaunchDialog({
   const profiles = isTerminal ? [] : availableProfiles(provider, isolationAvailable(settings, platform));
   const acknowledged = isTerminal || settings.acknowledgedDangerousProfiles.includes(provider);
   const dangerKey = PROVIDERS[provider].dangerKey ?? "confirmLaunch";
+  const profileOptions = hermesProfiles ?? [];
+  const selectedProfile = profileOptions.find((candidate) => candidate.name === hermesProfile) ?? profileOptions[0];
+  const openProfilePicker = (): void => {
+    const index = Math.max(0, profileOptions.findIndex((candidate) => candidate.name === hermesProfile));
+    setActiveProfileIndex(index);
+    setProfilePickerOpen(true);
+    requestAnimationFrame(() => profileList.current?.focus());
+  };
+  const pickProfile = (name: string): void => {
+    setHermesProfile(name);
+    setProfilePickerOpen(false);
+  };
+  const onProfilePickerKeyDown = (event: React.KeyboardEvent): void => {
+    if (!profilePickerOpen) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        openProfilePicker();
+      }
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (profileOptions.length === 0) return;
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      setActiveProfileIndex((index) => (index + step + profileOptions.length) % profileOptions.length);
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      const chosen = profileOptions[activeProfileIndex];
+      if (chosen) pickProfile(chosen.name);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setProfilePickerOpen(false);
+    }
+  };
+  // An orchestrator without the endpoint would be a plain session with a
+  // misleading badge, so the launch waits for the explicit enable button.
   const endpointMissing = role === "orchestrator" && !settings.agentControlEnabled;
   const showProjectHistory = projectsAvailable && !isDuoScoped;
   const projects = showProjectHistory ? settings.projectHistory.filter((project) =>
@@ -415,7 +491,8 @@ export function AgentLaunchDialog({
     setError(null);
     try {
       if (profile === "yolo" && !acknowledged && !isTerminal) await onAcknowledge(provider);
-      await onLaunch(provider, profile, cwd, role, Object.keys(launchOptions).length > 0 ? launchOptions : undefined,
+      await onLaunch(provider, profile, cwd, provider === "hermes" ? hermesProfile || null : null, role,
+        Object.keys(launchOptions).length > 0 ? launchOptions : undefined,
         environment ?? undefined);
       onClose();
     } catch (reason) {
@@ -694,6 +771,61 @@ export function AgentLaunchDialog({
               </div>
             )}
           </section>
+        )}
+
+        {provider === "hermes" && (
+          <div className="field-row">
+            <span className="field-row__label" id={`${profileListId}-label`}>{t(locale, "hermesProfile")}</span>
+            <div className="profile-picker" ref={profilePicker} onKeyDown={onProfilePickerKeyDown}>
+              <button
+                className="profile-picker__trigger"
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={profilePickerOpen}
+                aria-controls={profilePickerOpen ? profileListId : undefined}
+                aria-labelledby={`${profileListId}-label`}
+                aria-label={t(locale, "hermesProfile")}
+                disabled={hermesProfiles === null || profileOptions.length === 0}
+                onClick={() => {
+                  if (profilePickerOpen) setProfilePickerOpen(false);
+                  else openProfilePicker();
+                }}
+              >
+                <span className="profile-picker__value">
+                  <strong>{selectedProfile?.label ?? hermesProfile}</strong>
+                  {selectedProfile?.description && <small>{selectedProfile.description}</small>}
+                </span>
+                <span className={`profile-picker__chevron ${profilePickerOpen ? "profile-picker__chevron--open" : ""}`}>
+                  <UiIcon name="chevron" size={18} />
+                </span>
+              </button>
+
+              {profilePickerOpen && (
+                <div className="profile-picker__list" role="listbox" id={profileListId} ref={profileList} tabIndex={-1}>
+                  {hermesProfiles?.map((candidate, index) => (
+                    <button
+                      key={candidate.name}
+                      className={`profile-picker__option ${candidate.name === hermesProfile ? "profile-picker__option--active" : ""}`}
+                      type="button"
+                      role="option"
+                      aria-selected={candidate.name === hermesProfile}
+                      title={candidate.description ?? candidate.home}
+                      onMouseEnter={() => setActiveProfileIndex(index)}
+                      onClick={() => pickProfile(candidate.name)}
+                    >
+                      <span className="profile-picker__option-copy">
+                        <strong>{candidate.label}</strong>
+                        {candidate.description && <small>{candidate.description}</small>}
+                      </span>
+                      {candidate.name === hermesProfile && <UiIcon name="done" size={16} />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {hermesProfiles === null && <small className="field-row__hint">{t(locale, "hermesProfileLoading")}</small>}
+            {hermesProfiles?.length === 0 && <small className="field-row__hint">{t(locale, "hermesProfileUnavailable")}</small>}
+          </div>
         )}
 
         {!isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>

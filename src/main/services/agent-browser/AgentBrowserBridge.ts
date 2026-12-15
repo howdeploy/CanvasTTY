@@ -19,6 +19,8 @@ export interface PrepareAgentBrowserLaunchInput {
   accountHome?: string;
   /** The card's own (already filtered) environment, which the launch builds from instead of the app's. */
   environment?: Readonly<Record<string, string | undefined>>;
+  /** Hermes: the selected profile's home directory (`~/.hermes` or `~/.hermes/profiles/<name>`). */
+  hermesHomeDirectory?: string | null;
 }
 
 export interface PreparedAgentBrowserPtyLaunch {
@@ -37,6 +39,7 @@ export interface AgentBrowserLaunchCoordinator {
 export interface AgentBrowserBridgeOptions extends ProviderLaunchOptions {
   recoverHermesOnStart?: boolean;
   recoverKimiOnStart?: boolean;
+  hermesProfileHomes?: readonly string[];
 }
 
 export class AgentBrowserBridge implements AgentBrowserLaunchCoordinator {
@@ -46,7 +49,7 @@ export class AgentBrowserBridge implements AgentBrowserLaunchCoordinator {
   constructor(gateway: AgentGateway, options: AgentBrowserBridgeOptions) {
     this.gateway = gateway;
     this.providers = new ProviderLaunchAdapters(options);
-    if (options.recoverHermesOnStart) this.providers.recoverHermesConfiguration();
+    if (options.recoverHermesOnStart) this.providers.recoverHermesConfiguration(options.hermesProfileHomes ?? []);
     if (options.recoverKimiOnStart) this.providers.recoverKimiConfiguration();
   }
 
@@ -71,11 +74,12 @@ export class AgentBrowserBridge implements AgentBrowserLaunchCoordinator {
     // Browser access off: no canvastty_browser and no browser capability, but a session that gets canvastty_agents
     // (orchestrators, plugin tools) still gets it; that server has its own capability and gateway.
     if (!this.gateway.isEnabled) return input.includeOrchestration || input.claudeChannel ? this.prepareOrchestrationOnly(input) : null;
-    const { environment, claudeChannel, ...agent } = input;
+    const { environment, claudeChannel, hermesHomeDirectory, ...agent } = input;
     const capability = this.gateway.registerAgent(agent);
     let providerLaunch;
     try {
       providerLaunch = this.providers.prepare(input.provider, capability.connectionId, {
+        ...(hermesHomeDirectory !== undefined ? { hermesHomeDirectory } : {}),
         ...(claudeChannel ? { claudeChannel } : {}),
         ...(input.includeOrchestration ? { orchestration: true } : {}),
         ...(input.orchestrationTools ? { orchestrationTools: input.orchestrationTools } : {}),
@@ -102,6 +106,7 @@ export class AgentBrowserBridge implements AgentBrowserLaunchCoordinator {
     const providerLaunch = this.providers.prepare(input.provider, connectionId, {
       orchestration: input.includeOrchestration === true,
       browser: false,
+      ...(input.hermesHomeDirectory !== undefined ? { hermesHomeDirectory: input.hermesHomeDirectory } : {}),
       ...(input.claudeChannel ? { claudeChannel: input.claudeChannel } : {}),
       ...(input.orchestrationTools ? { orchestrationTools: input.orchestrationTools } : {}),
       ...(input.accountHome ? { accountHome: input.accountHome } : {}),

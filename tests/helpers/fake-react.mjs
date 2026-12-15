@@ -37,6 +37,7 @@ export function useSyncExternalStore(_subscribe, getSnapshot) {
 }
 export function memo(component) { return component; }
 export function useMemo(factory) { return factory(); }
+export function useId() { return ":r" + (cursor++) + ":"; }
 export function jsx(type, props, key) { return { type, props, key }; }
 export const jsxs = jsx;
 export const Fragment = "fragment";

@@ -11,6 +11,7 @@ import { isWallpaperId } from "../../shared/wallpaper.ts";
 import { isHomeMediaPath } from "./homeMedia.ts";
 import { normalizeBackgroundOverrides, normalizeBackgroundPresets } from "../../shared/terminalBackgroundAppearance.ts";
 import { isTerminalBackgroundId } from "../../shared/terminalBackground.ts";
+import { DEFAULT_HERMES_PROFILE, isValidHermesProfileName } from "./hermesProfiles.ts";
 import type {
   AgentProviderId,
   AgentCliAvailability,
@@ -576,6 +577,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     mediaFit: "cover",
     lastDirectory: homedir(),
     projectHistory: [],
+    lastHermesProfile: DEFAULT_HERMES_PROFILE,
     acknowledgedDangerousProfiles: [],
     apiProfiles: [],
     homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
@@ -945,6 +947,9 @@ export function normalizeSettings(
       ? source.lastDirectory
       : fallback.lastDirectory,
     projectHistory: normalizeProjectHistory(source.projectHistory ?? fallback.projectHistory, projectPlatform),
+    lastHermesProfile: isValidHermesProfileName(source.lastHermesProfile)
+      ? source.lastHermesProfile
+      : fallback.lastHermesProfile,
     acknowledgedDangerousProfiles: [...new Set(acknowledged)],
   apiProfiles: normalizeApiProfiles(source.apiProfiles, fallback.apiProfiles ?? []),
     homeGridSize,

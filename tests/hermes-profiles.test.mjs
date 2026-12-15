@@ -37,9 +37,11 @@ test("only names Hermes itself accepts are valid profile selectors", () => {
   }
 });
 
-test("default resolves to the root home and every other name one level below", async (t) => {
+test("default resolves to the root home and a live profile one level below", async (t) => {
   const root = await fixture(t);
   assert.equal(hermesProfileHome(root, "default"), root);
+  assert.throws(() => hermesProfileHome(root, "yuta"), /Unknown Hermes profile/u);
+  await createProfile(root, "yuta");
   assert.equal(hermesProfileHome(root, "yuta"), join(root, "profiles", "yuta"));
   // A rejected name must not silently become a path: this value becomes a CLI argument.
   assert.throws(() => hermesProfileHome(root, "../escape"), /Unknown Hermes profile/u);
@@ -72,6 +74,9 @@ test("a directory without identity, a reserved name, and a tombstone are all ski
 
   const names = listHermesProfiles(root).map((profile) => profile.name);
   assert.deepEqual(names, ["default", "live"]);
+  for (const name of ["empty-shell", "sudo", "gone"]) {
+    assert.throws(() => hermesProfileHome(root, name), /Unknown Hermes profile/u);
+  }
 });
 
 test("a Hermes root with no profiles directory still offers default", async (t) => {

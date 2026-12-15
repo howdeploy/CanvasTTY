@@ -884,6 +884,7 @@ export class TerminalManager {
           control.answerCaptureGrantExpiresAt, null, request.parentSessionId);
     } finally {
       this.startingModels.delete(id);
+      this.startingHermesProfiles.delete(id);
       this.startingOwners.delete(id);
     }
     setEditorBindings(metadata, launched.nativeEditor);

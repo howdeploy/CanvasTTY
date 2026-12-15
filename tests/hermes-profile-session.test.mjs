@@ -1,12 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 import { TerminalManager } from "../src/main/services/TerminalManager.ts";
 import { TerminalSessionStore } from "../src/main/services/TerminalSessionStore.ts";
 
-const HERMES_ROOT = "/tmp/canvastty-hermes-root";
+async function rootWithProfile(t, name) {
+  const root = await mkdtemp(join(tmpdir(), "canvastty-hermes-root-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const home = join(root, "profiles", name);
+  await mkdir(home, { recursive: true });
+  await writeFile(join(home, "profile.yaml"), "description: fixture\n");
+  return root;
+}
 
 function availableRegistry() {
   return {
@@ -42,22 +49,22 @@ function fakeSpawner(calls) {
   };
 }
 
-function manager(calls) {
+function manager(calls, root = join(tmpdir(), "canvastty-hermes-root"), overlays) {
   const instance = new TerminalManager(
     () => undefined,
     availableRegistry(),
-    undefined,
-    undefined,
+    overlays,
+    overlays,
     true,
     fakeSpawner(calls)
   );
-  instance.configureHermesHome(HERMES_ROOT);
+  instance.configureHermesHome(root);
   return instance;
 }
 
-test("the launched Hermes argv carries the selected profile", () => {
+test("the launched Hermes argv carries the selected profile", async (t) => {
   const calls = [];
-  const terminals = manager(calls);
+  const terminals = manager(calls, await rootWithProfile(t, "yuta"));
   terminals.create({
     provider: "hermes",
     hermesProfile: "yuta",
@@ -80,9 +87,9 @@ test("a Hermes session without a profile launches with no profile flag", () => {
   assert.deepEqual(calls[0].args, []);
 });
 
-test("the descriptor snapshots the profile and the title names it", () => {
+test("the descriptor snapshots the profile and the title names it", async (t) => {
   const calls = [];
-  const terminals = manager(calls);
+  const terminals = manager(calls, await rootWithProfile(t, "visor-coder"));
   const session = terminals.create({
     provider: "hermes",
     hermesProfile: "visor-coder",
@@ -143,12 +150,13 @@ test("a profile set on a non-Hermes provider is ignored rather than re-homing an
   assert.equal(calls[0].args.includes("yuta"), false);
 });
 
-test("restore relaunches the same profile and keeps it in the descriptor", async () => {
+test("restore relaunches the same profile and keeps it in the descriptor", async (t) => {
+  const root = await rootWithProfile(t, "yuta");
   const directory = await mkdtemp(join(tmpdir(), "canvastty-hermes-restore-"));
   try {
     const firstCalls = [];
-    const first = manager(firstCalls);
-    first.configureSessionPersistence(new TerminalSessionStore(directory), true);
+    const first = manager(firstCalls, root);
+    first.configureSessionPersistence(new TerminalSessionStore(directory), "continue");
     await first.restorePersistedSessions();
     first.create({
       provider: "hermes",
@@ -160,8 +168,8 @@ test("restore relaunches the same profile and keeps it in the descriptor", async
     await first.shutdown();
 
     const restoredCalls = [];
-    const restored = manager(restoredCalls);
-    restored.configureSessionPersistence(new TerminalSessionStore(directory), true);
+    const restored = manager(restoredCalls, root);
+    restored.configureSessionPersistence(new TerminalSessionStore(directory), "continue");
     await restored.restorePersistedSessions();
 
     const [session] = restored.list();
@@ -169,7 +177,28 @@ test("restore relaunches the same profile and keeps it in the descriptor", async
     assert.equal(session.hermesProfile, "yuta");
     // The restored window must come back in its own profile, not the default one.
     assert.deepEqual(restoredCalls[0].args, ["-p", "yuta", "sessions", "browse"]);
+    await restored.shutdown();
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test("a missing profile restores a stopped card without preparing hooks, browser config or a PTY", async (t) => {
+  const root = await rootWithProfile(t, "yuta");
+  const first = manager([], root);
+  first.create({ provider: "hermes", hermesProfile: "yuta", profile: "normal", cwd: tmpdir(), position: { x: 0, y: 0 } });
+  const records = first.captureWorkspaceSessions();
+  await first.shutdown();
+  await rm(join(root, "profiles", "yuta"), { recursive: true });
+
+  const calls = [];
+  const restored = manager(calls, root, {
+    prepareLaunch() { calls.push("overlay"); return null; },
+    currentStatus() { return null; }
+  });
+  const [result] = await restored.restoreWorkspaceSessions(records, "continue");
+  assert.equal(result.state, "stopped");
+  assert.match(result.detail, /Unknown Hermes profile: yuta/u);
+  assert.equal(restored.list()[0].hermesProfile, "yuta");
+  assert.deepEqual(calls, []);
 });

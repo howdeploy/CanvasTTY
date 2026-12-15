@@ -40,6 +40,8 @@ async function persistenceStartup() {
     buildProviderCliRegistry: () => ({ setOverrides(overrides) { this.overrides = overrides; } }),
     providerCliAvailability: registry => ({ codex: registry.overrides?.codex === "/custom/my-codex" }),
     resolveHermesHomeDirectory: () => "/fixture/hermes",
+    DEFAULT_HERMES_PROFILE: "default",
+    listHermesProfiles: (home) => [{ name: "default", home, label: "default" }],
     resolveKimiHomeDirectory: () => "/fixture/kimi",
     recoverHermesConfigurationOnStartup() {},
     recoverKimiConfigurationOnStartup() {},

@@ -42,17 +42,12 @@ export function isValidHermesProfileName(value: unknown): value is string {
   return PROFILE_NAME_PATTERN.test(value) && !RESERVED_NAMES.has(value);
 }
 
-/**
- * The home directory a profile selector resolves to. Mirrors `resolve_profile_env`: `default`
- * is the root itself, every other name is one level down.
- */
+/** Check again before the launch overlays can recreate a deleted profile's config.yaml. */
 export function hermesProfileHome(rootDirectory: string, profileName: string): string {
-  if (!isValidHermesProfileName(profileName)) {
-    throw new Error(`Unknown Hermes profile: ${String(profileName)}`);
-  }
-  return profileName === DEFAULT_HERMES_PROFILE
-    ? rootDirectory
-    : join(rootDirectory, "profiles", profileName);
+  if (profileName === DEFAULT_HERMES_PROFILE) return rootDirectory;
+  const home = liveNamedProfileHome(rootDirectory, profileName, tombstonedProfileNames(rootDirectory));
+  if (!home) throw new Error(`Unknown Hermes profile: ${String(profileName)}`);
+  return home;
 }
 
 /**
@@ -81,9 +76,8 @@ export function listHermesProfiles(
     return profiles;
   }
   for (const name of entries) {
-    if (!isNamedProfileName(name) || tombstones.has(name)) continue;
-    const home = join(profilesDirectory, name);
-    if (!isDirectory(home) || !hasIdentity(home)) continue;
+    const home = liveNamedProfileHome(rootDirectory, name, tombstones);
+    if (!home) continue;
     const description = readDescription(home);
     profiles.push({
       name,
@@ -95,9 +89,10 @@ export function listHermesProfiles(
   return profiles;
 }
 
-/** Valid non-reserved named profile under `profiles/`. Excludes `default` (the root home alias). */
-function isNamedProfileName(value: string): boolean {
-  return value !== DEFAULT_HERMES_PROFILE && PROFILE_NAME_PATTERN.test(value) && !RESERVED_NAMES.has(value);
+function liveNamedProfileHome(rootDirectory: string, name: string, tombstones: ReadonlySet<string>): string | null {
+  if (name === DEFAULT_HERMES_PROFILE || !isValidHermesProfileName(name) || tombstones.has(name)) return null;
+  const home = join(rootDirectory, "profiles", name);
+  return isDirectory(home) && hasIdentity(home) ? home : null;
 }
 
 function tombstonedProfileNames(rootDirectory: string): Set<string> {

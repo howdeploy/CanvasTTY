@@ -12,6 +12,7 @@ const helper = Object.freeze({
   command: "/usr/bin/node",
   args: ["/app/hook-helper.mjs"]
 });
+const idleHook = process.platform === "win32" ? /"idle" "on_session_end"$/u : /'idle' 'on_session_end'$/u;
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), "canvastty-hermes-home-"));
@@ -37,7 +38,7 @@ test("a Hermes window's hooks are written into its own profile home", async (t) 
 
   const launch = adapters.prepare("hermes", "session-yuta", true, false, undefined, undefined, undefined, undefined, profileHome);
   const config = parseYaml(await readFile(join(profileHome, "config.yaml"), "utf8"));
-  assert.match(config.hooks.on_session_end[0].command, /'idle' 'on_session_end'|"idle" "on_session_end"/u);
+  assert.match(config.hooks.on_session_end[0].command, idleHook);
   // The root home must stay untouched: writing there would put hooks in a config this session
   // never reads, since `-p yuta` re-homed the process away from it.
   await assert.rejects(readFile(join(root, "hermes", "config.yaml"), "utf8"), /ENOENT/u);
@@ -61,7 +62,7 @@ test("two Hermes windows in different profiles keep their own hooks independentl
   first.releaseConfiguration();
   await assert.rejects(readFile(join(yuta, "config.yaml"), "utf8"), /ENOENT/u);
   const sol_config = parseYaml(await readFile(join(sol, "config.yaml"), "utf8"));
-  assert.match(sol_config.hooks.on_session_end[0].command, /'idle' 'on_session_end'/u);
+  assert.match(sol_config.hooks.on_session_end[0].command, idleHook);
 
   second.releaseConfiguration();
   await assert.rejects(readFile(join(sol, "config.yaml"), "utf8"), /ENOENT/u);
@@ -89,7 +90,7 @@ test("omitting the profile home falls back to the configured Hermes root", async
   const adapters = adaptersFor(root);
   const launch = adapters.prepare("hermes", "session-root", true);
   const config = parseYaml(await readFile(join(root, "hermes", "config.yaml"), "utf8"));
-  assert.match(config.hooks.on_session_end[0].command, /'idle' 'on_session_end'|"idle" "on_session_end"/u);
+  assert.match(config.hooks.on_session_end[0].command, idleHook);
   launch.releaseConfiguration();
 });
 

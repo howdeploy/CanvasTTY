@@ -7,10 +7,11 @@ import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { antigravityHistory } from "../src/main/services/agent-history/antigravityHistory.ts";
+import { codexHistory } from "../src/main/services/agent-history/codexHistory.ts";
 import { jsonlHistory } from "../src/main/services/agent-history/jsonlHistory.ts";
 import { kimiHistory } from "../src/main/services/agent-history/kimiHistory.ts";
 import { minimaxHistory } from "../src/main/services/agent-history/minimaxHistory.ts";
-import { readJsonMetadata, sqliteHistory } from "../src/main/services/agent-history/historyFiles.ts";
+import { normalizeHistoryCwd, readJsonMetadata, sqliteHistory } from "../src/main/services/agent-history/historyFiles.ts";
 import { resolveTerminalLaunch } from "../src/main/services/terminalLaunch.ts";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -279,4 +280,263 @@ test("Antigravity reads conversation_summaries, decodes file URIs and Go timesta
     resumePrevious: true, resumeThreadId: id
   });
   assert.deepEqual(launch.args, ["--resume", id]);
+});
+
+function protoVarint(n) {
+  const out = [];
+  while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n >>>= 7; }
+  out.push(n);
+  return Buffer.from(out);
+}
+function protoBytes(field, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(payload, "utf8");
+  return Buffer.concat([protoVarint((field << 3) | 2), protoVarint(buf.length), buf]);
+}
+
+test("normalizeHistoryCwd strips only native trailing separators and preserves whitespace and literal backslashes", () => {
+  assert.equal(normalizeHistoryCwd("/tmp/project///", "darwin"), "/tmp/project");
+  assert.equal(normalizeHistoryCwd("/tmp/project ", "linux"), "/tmp/project ");
+  assert.equal(normalizeHistoryCwd("/tmp/project\\", "linux"), "/tmp/project\\");
+  assert.equal(normalizeHistoryCwd("/", "linux"), "/");
+  assert.equal(normalizeHistoryCwd("///", "linux"), "/");
+  assert.equal(normalizeHistoryCwd("C:\\work\\app\\/", "win32"), "C:\\work\\app");
+  assert.equal(normalizeHistoryCwd("C://", "win32"), "C:\\");
+  assert.equal(normalizeHistoryCwd("  /tmp/project", "linux"), null);
+  assert.equal(normalizeHistoryCwd("   ", "linux"), null);
+  assert.equal(normalizeHistoryCwd("relative/path", "linux"), null);
+  assert.equal(normalizeHistoryCwd("/tmp/bad\0path", "linux"), null);
+  assert.equal(normalizeHistoryCwd(null, "linux"), null);
+});
+
+test("Codex SQLite and rollout readers skip subagents and handle schema variants", async t => {
+  const root = await directory(t);
+  const secondId = "22222222-2222-4222-8222-222222222222";
+  const thirdId = "33333333-3333-4333-8333-333333333333";
+  const dbPath = join(root, "state_1.sqlite");
+  const db = new DatabaseSync(dbPath);
+  db.exec("CREATE TABLE threads (id TEXT, name TEXT, cwd TEXT, updated_at_ms INTEGER, source TEXT, attached_thread_parent_id TEXT)");
+  const insert = db.prepare("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)");
+  insert.run(id, "Main CLI", `${root}/`, at, "cli", "");
+  insert.run(secondId, "Subagent", root, at, JSON.stringify({ subagent: "review" }), null);
+  insert.run(thirdId, "Attached", root, at, "vscode", id);
+  db.close();
+  const sqlResult = await sqliteHistory(dbPath, "codex", signal());
+  assert.deepEqual(sqlResult.items, [{ provider: "codex", id, title: "Main CLI", cwd: root, lastActivityAt: at }]);
+
+  const rolloutHome = join(root, "rollout-home");
+  await mkdir(join(rolloutHome, "sessions"), { recursive: true });
+  await jsonl(join(rolloutHome, "sessions", "rollout-1.jsonl"), [
+    { type: "session_meta", payload: { id, cwd: root, source: "{ \"subagent\": \"review\" }" } }
+  ]);
+  await jsonl(join(rolloutHome, "sessions", "rollout-2.jsonl"), [
+    { type: "session_meta", payload: { id: secondId, cwd: root, source: { subagent: { thread_spawn: {} } } } }
+  ]);
+  await jsonl(join(rolloutHome, "sessions", "rollout-3.jsonl"), [
+    { type: "session_meta", payload: { id: thirdId, cwd: `${root}/`, source: { subagent: null } } }
+  ]);
+  const rolloutResult = await codexHistory(rolloutHome).read(signal());
+  assert.deepEqual(rolloutResult.items.map(item => ({ id: item.id, cwd: item.cwd })), [{ id: thirdId, cwd: root }]);
+});
+
+test("Hermes SQLite filters child, hidden, cron, and empty sessions and supports last_activity_at-only schemas", async t => {
+  const root = await directory(t);
+  const path = join(root, "state.db");
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE sessions (
+    id TEXT, title TEXT, cwd TEXT, last_activity_at INTEGER,
+    parent_session_id TEXT, hidden INTEGER, source TEXT, message_count INTEGER
+  )`);
+  const insert = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  const sec = Math.floor(at / 1000);
+  const keepId = "20260928_120000_aaaaaa01";
+  insert.run(keepId, "Keep", root, sec, "", 0, "cli", 3);
+  insert.run("20260928_120000_aaaaaa02", "Child", root, sec, keepId, 0, "cli", 2);
+  insert.run("20260928_120000_aaaaaa03", "Hidden", root, sec, null, 1, "cli", 2);
+  insert.run("20260928_120000_aaaaaa04", "Cron", root, sec, null, 0, "cron", 2);
+  insert.run("20260928_120000_aaaaaa05", "Empty", root, sec, null, 0, "cli", 0);
+  db.close();
+  const result = await sqliteHistory(path, "hermes", signal());
+  assert.deepEqual(result.items, [{ provider: "hermes", id: keepId, title: "Keep", cwd: root, lastActivityAt: sec * 1000 }]);
+});
+
+test("Hermes follows compression chains to the current continuation while hiding delegated children", async t => {
+  const root = await directory(t);
+  const path = join(root, "state.db");
+  const oldCwd = join(root, "old-dir");
+  const tipCwd = join(root, "tip-dir");
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE sessions (
+    id TEXT, title TEXT, cwd TEXT, started_at INTEGER, last_activity_at INTEGER, ended_at INTEGER,
+    end_reason TEXT, parent_session_id TEXT, hidden INTEGER, source TEXT, created_source TEXT,
+    model_config TEXT, message_count INTEGER
+  )`);
+  const insert = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  const sec = Math.floor(at / 1000);
+  const rootId = "20260928_120000_bbbbbb01";
+  const tipId = "20260928_120500_bbbbbb02";
+  const delegatedBySource = "20260928_120600_bbbbbb03";
+  const delegatedByConfig = "20260928_120700_bbbbbb04";
+  const hiddenRootId = "20260928_120800_bbbbbb05";
+  const hiddenTipId = "20260928_120900_bbbbbb06";
+  insert.run(rootId, "Compressed root title", oldCwd, sec, sec + 10, sec + 20, "compression", null, 0, "cli", "cli", "{}", 12);
+  insert.run(tipId, "", tipCwd, sec + 21, sec + 300, null, null, rootId, 0, "cli", "cli", "{}", 4);
+  insert.run(delegatedBySource, "Delegated tool", oldCwd, sec + 22, sec + 400, null, null, rootId, 0, "tool", "subagent", "{}", 3);
+  insert.run(delegatedByConfig, "Delegated marker", oldCwd, sec + 23, sec + 500, null, null, rootId, 0, "cli", "cli", JSON.stringify({ _delegate_from: rootId }), 3);
+  insert.run(hiddenRootId, "Hidden chain root", oldCwd, sec, sec + 10, sec + 20, "compression", null, 0, "cli", "cli", "{}", 5);
+  insert.run(hiddenTipId, "Hidden tip", tipCwd, sec + 21, sec + 600, null, null, hiddenRootId, 1, "cli", "cli", "{}", 2);
+  db.close();
+  const result = await sqliteHistory(path, "hermes", signal());
+  assert.deepEqual(result.items, [{
+    provider: "hermes", id: tipId, title: "Compressed root title", cwd: tipCwd, lastActivityAt: (sec + 300) * 1000
+  }]);
+  assert.equal(result.aliases?.get(rootId), tipId);
+  assert.equal(result.aliases?.has(hiddenRootId), false);
+});
+
+test("OpenCode prioritizes directory, then session cwd, then project.worktree and tolerates missing project rows", async t => {
+  const root = await directory(t);
+  const worktree = join(root, "repo");
+  const subpkg = join(root, "repo", "packages", "api");
+
+  const pathWithDir = join(root, "opencode-dir.db");
+  const db1 = new DatabaseSync(pathWithDir);
+  db1.exec("CREATE TABLE project (id TEXT, worktree TEXT, project_id TEXT)");
+  db1.exec("CREATE TABLE session (id TEXT, title TEXT, directory TEXT, project_id TEXT, time_updated INTEGER)");
+  db1.prepare("INSERT INTO project VALUES (?, ?, ?)").run("proj_1", `${worktree}/`, "unrelated");
+  db1.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)").run("ses_fallback", "Worktree chat", "   ", "proj_1", at);
+  db1.close();
+  const res1 = await sqliteHistory(pathWithDir, "opencode", signal());
+  assert.deepEqual(res1.items, [{ provider: "opencode", id: "ses_fallback", title: "Worktree chat", cwd: worktree, lastActivityAt: at }]);
+
+  const pathWithCwd = join(root, "opencode-cwd.db");
+  const db2 = new DatabaseSync(pathWithCwd);
+  db2.exec("CREATE TABLE project (id TEXT, worktree TEXT)");
+  db2.exec("CREATE TABLE session (id TEXT, title TEXT, cwd TEXT, project_id TEXT, time_updated INTEGER)");
+  db2.prepare("INSERT INTO project VALUES (?, ?)").run("proj_1", worktree);
+  const insert2 = db2.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)");
+  insert2.run("ses_subpkg", "Subpackage cwd", subpkg, "proj_1", at);
+  insert2.run("ses_missingproj", "Missing project row", subpkg, "proj_missing", at - 1);
+  insert2.run("ses_blankcwd", "Blank cwd fallback", "  ", "proj_1", at - 2);
+  db2.close();
+  const res2 = await sqliteHistory(pathWithCwd, "opencode", signal());
+  assert.deepEqual(new Map(res2.items.map(item => [item.id, item.cwd])), new Map([
+    ["ses_subpkg", subpkg],
+    ["ses_missingproj", subpkg],
+    ["ses_blankcwd", worktree]
+  ]));
+});
+
+test("distinct POSIX directories with trailing spaces or backslashes stay intact through history readers", async t => {
+  if (process.platform === "win32") return;
+  const root = await directory(t);
+  const dirPlain = join(root, "app");
+  const dirSpace = join(root, "app ");
+  const dirBackslash = join(root, "app\\");
+
+  const dbPath = join(root, "state.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec("CREATE TABLE sessions (id TEXT, title TEXT, cwd TEXT, last_activity_at INTEGER, source TEXT, message_count INTEGER)");
+  const insert = db.prepare("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)");
+  const sec = Math.floor(at / 1000);
+  const idPlain = "20260928_120000_cccccc01";
+  const idSpace = "20260928_120000_cccccc02";
+  const idBackslash = "20260928_120000_cccccc03";
+  insert.run(idPlain, "Plain", dirPlain, sec, "cli", 1);
+  insert.run(idSpace, "Space", dirSpace, sec + 1, "cli", 1);
+  insert.run(idBackslash, "Backslash", dirBackslash, sec + 2, "cli", 1);
+  db.close();
+  assert.deepEqual(new Map((await sqliteHistory(dbPath, "hermes", signal())).items.map(item => [item.id, item.cwd])), new Map([
+    [idPlain, dirPlain],
+    [idSpace, dirSpace],
+    [idBackslash, dirBackslash]
+  ]));
+
+  const ocDb = join(root, "opencode-space.db");
+  const odb = new DatabaseSync(ocDb);
+  odb.exec("CREATE TABLE project (id TEXT, worktree TEXT); CREATE TABLE session (id TEXT, title TEXT, directory TEXT, project_id TEXT, time_updated INTEGER);");
+  odb.prepare("INSERT INTO project VALUES (?, ?)").run("p1", dirPlain);
+  odb.prepare("INSERT INTO session VALUES (?, ?, ?, ?, ?)").run("ses_space", "Space dir", dirSpace, "p1", at);
+  odb.close();
+  assert.equal((await sqliteHistory(ocDb, "opencode", signal())).items[0]?.cwd, dirSpace);
+
+  const mmRoot = join(root, "minimax-space");
+  await mkdir(join(mmRoot, "v2", "sqlite"), { recursive: true });
+  const mdb = new DatabaseSync(join(mmRoot, "v2", "sqlite", "runtime-state.sqlite"));
+  mdb.exec("CREATE TABLE local_runtime_sessions (session_id TEXT, record_json TEXT, workspace_dir TEXT, updated_at_ms INTEGER)");
+  mdb.prepare("INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?)").run("local-session_space", JSON.stringify({ title: "Space", workspaceDir: dirSpace }), dirPlain, at);
+  mdb.close();
+  assert.equal((await minimaxHistory(mmRoot).read(signal())).items[0]?.cwd, dirSpace);
+});
+
+test("MiniMax falls back to workspace_dir and filters archived and internal runtime sessions", async t => {
+  const root = await directory(t);
+  await mkdir(join(root, "v2", "sqlite"), { recursive: true });
+  const db = new DatabaseSync(join(root, "v2", "sqlite", "runtime-state.sqlite"));
+  db.exec("CREATE TABLE local_runtime_sessions (session_id TEXT, record_json TEXT, workspace_dir TEXT, updated_at_ms INTEGER)");
+  const insert = db.prepare("INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?)");
+  insert.run("local-session_keep", JSON.stringify({ title: "Fallback dir", workspaceDir: "  " }), `${root}/`, at);
+  insert.run("local-session_arch", JSON.stringify({ title: "Archived", workspaceDir: root, archived: true }), root, at);
+  insert.run("local-session_int", JSON.stringify({ title: "Internal", workspaceDir: root, agentName: "__local_runtime_v2__" }), root, at);
+  db.close();
+  const result = await minimaxHistory(root).read(signal());
+  assert.deepEqual(result.items, [{ provider: "minimax", id: "local-session_keep", title: "Fallback dir", cwd: root, lastActivityAt: at }]);
+});
+
+test("Claude skips subagents transcripts even when root path is unnormalized", async t => {
+  const root = await directory(t);
+  const secondId = "22222222-2222-4222-8222-222222222222";
+  await mkdir(join(root, "subagents"), { recursive: true });
+  await jsonl(join(root, "subagents", "agent-1.jsonl"), [{ sessionId: id, cwd: root, type: "user", message: { content: "Sub" } }]);
+  await jsonl(join(root, "main.jsonl"), [{ sessionId: secondId, cwd: root, type: "user", message: { content: "Main" } }]);
+  const result = await jsonlHistory("claude", `${root}//`).read(signal());
+  assert.deepEqual(result.items.map(item => item.id), [secondId]);
+});
+
+test("Antigravity selects specific workspace over shared project folders, ancestors, and non-git siblings", async t => {
+  const root = await directory(t);
+  const cliHome = join(root, "antigravity-cli");
+  const sharedDir = join(root, "shared-docs");
+  const appDir = join(root, "app");
+  const gitSibling = join(root, "repo-git");
+  const plainSibling = join(root, "repo-plain");
+  await mkdir(join(root, "config", "projects"), { recursive: true });
+  await mkdir(cliHome, { recursive: true });
+  await writeFile(join(root, "config", "projects", "proj_1.json"), JSON.stringify({
+    projectResources: { resources: [{ folderUri: pathToFileURL(sharedDir).href }] }
+  }));
+
+  const secondId = "22222222-2222-4222-8222-222222222222";
+  const thirdId = "33333333-3333-4333-8333-333333333333";
+  const deepRepo = join(root, "deep", "repo");
+  const backslashSibling = join(root, "a\\b\\c");
+  const rawGitSummary = protoBytes(9, Buffer.concat([
+    protoBytes(1, pathToFileURL(gitSibling).href),
+    protoBytes(2, pathToFileURL(gitSibling).href)
+  ]));
+  const db = new DatabaseSync(join(cliHome, "conversation_summaries.db"));
+  db.exec(`CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY, title TEXT, step_count INTEGER,
+    last_modified_time INTEGER, workspace_uris TEXT, project_id TEXT,
+    raw_summary BLOB, app_data_dir TEXT
+  )`);
+  const insert = db.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+  insert.run(id, "Shared + ancestor", 3, at, JSON.stringify([
+    pathToFileURL(root).href, pathToFileURL(sharedDir).href, pathToFileURL(appDir).href
+  ]), "proj_1", null, "antigravity-cli");
+  insert.run(secondId, "Git sibling", 2, at, JSON.stringify([
+    pathToFileURL(plainSibling).href, pathToFileURL(gitSibling).href
+  ]), null, rawGitSummary, "antigravity-cli");
+  if (process.platform !== "win32") {
+    insert.run(thirdId, "Backslash sibling", 2, at, JSON.stringify([
+      pathToFileURL(deepRepo).href, pathToFileURL(backslashSibling).href
+    ]), null, null, "antigravity-cli");
+  }
+  db.close();
+  const result = await antigravityHistory(cliHome).read(signal());
+  const expected = new Map([
+    [id, appDir],
+    [secondId, gitSibling]
+  ]);
+  if (process.platform !== "win32") expected.set(thirdId, deepRepo);
+  assert.deepEqual(new Map(result.items.map(item => [item.id, item.cwd])), expected);
 });

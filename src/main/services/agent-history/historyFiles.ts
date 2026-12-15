@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
-import { join, isAbsolute } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { Worker } from "node:worker_threads";
 import { normalizeThreadId } from "../../../agent-runtime/runtime-protocol.mjs";
 import type { AgentChatHistoryItem, AgentChatHistoryProviderId } from "../../../shared/contracts.ts";
@@ -8,6 +8,7 @@ import type { AgentChatHistoryItem, AgentChatHistoryProviderId } from "../../../
 export interface HistoryRecords {
   items: AgentChatHistoryItem[];
   skipped: number;
+  aliases?: ReadonlyMap<string, string>;
 }
 
 export interface HistoryAdapter {
@@ -47,12 +48,25 @@ export async function readJsonMetadata(path: string, signal: AbortSignal): Promi
   } finally { await file.close(); }
 }
 
+export function normalizeHistoryCwd(value: unknown, platform: NodeJS.Platform = process.platform): string | null {
+  if (typeof value !== "string") return null;
+  if (!value.trim() || value.length > 4096 || value.includes("\0")) return null;
+  if (platform === "win32") {
+    if (!win32.isAbsolute(value)) return null;
+    if (/^[a-zA-Z]:[\\/]+$/.test(value)) return `${value.slice(0, 2)}\\`;
+    if (/^[\\/]+$/.test(value)) return value[0]!;
+    return value.replace(/[\\/]+$/, "");
+  }
+  if (!posix.isAbsolute(value)) return null;
+  if (/^\/+$/.test(value)) return "/";
+  return value.replace(/\/+$/, "");
+}
+
 export function historyItem(provider: AgentChatHistoryProviderId, value: Record<string, unknown>): AgentChatHistoryItem | null {
   const id = normalizeThreadId(provider, value.id);
   const timestamp = typeof value.lastActivityAt === "number" ? value.lastActivityAt : NaN;
   if (!id || !Number.isFinite(timestamp) || timestamp <= 0 || timestamp > 8.64e15) return null;
-  const cwd = typeof value.cwd === "string" && value.cwd.length <= 4096 && !value.cwd.includes("\0") && isAbsolute(value.cwd)
-    ? value.cwd : null;
+  const cwd = normalizeHistoryCwd(value.cwd);
   const title = typeof value.title === "string" ? value.title.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 256) : "";
   return { provider, id, title: title || `${provider} · ${id}`, cwd, lastActivityAt: timestamp };
 }
@@ -181,29 +195,124 @@ const SQLITE_HISTORY_QUERY = `
     : workerData.provider === 'minimax' ? 'local_runtime_sessions'
     : (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'session_v2'").get() ? 'session_v2' : 'session');
   const columns = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
+  if (workerData.provider === 'minimax') {
+    const field = key => columns.has('record_json')
+      ? "CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$." + key + "') END"
+      : 'NULL';
+    const fallback = columns.has('workspace_dir') ? 'workspace_dir' : 'NULL';
+    const query = 'SELECT id, title, CASE'
+      + " WHEN trim(ws) != '' THEN CASE WHEN length(ws) <= 4096 THEN ws END"
+      + " WHEN trim(fb) != '' THEN CASE WHEN length(fb) <= 4096 THEN fb END"
+      + ' END AS cwd, lastActivityAt FROM ('
+      + 'SELECT session_id AS id, substr(' + field('title') + ', 1, 256) AS title, '
+      + field('workspaceDir') + ' AS ws, ' + fallback + ' AS fb, updated_at_ms AS lastActivityAt '
+      + 'FROM local_runtime_sessions '
+      + 'WHERE ' + field('archived') + ' IS NOT 1 AND ' + field('agentName') + " IS NOT '__local_runtime_v2__'"
+      + ')';
+    return db.prepare(query).all();
+  }
   const time = workerData.provider === 'codex'
-    ? (columns.has('updated_at_ms') ? 'COALESCE(updated_at_ms, updated_at * 1000)' : 'updated_at * 1000')
+    ? (columns.has('updated_at_ms') && !columns.has('updated_at') ? 'updated_at_ms'
+      : columns.has('updated_at_ms') ? 'COALESCE(updated_at_ms, updated_at * 1000)' : 'updated_at * 1000')
     : workerData.provider === 'hermes'
-      ? (columns.has('last_activity_at') ? 'COALESCE(last_activity_at, started_at) * 1000' : 'started_at * 1000')
+      ? (columns.has('last_activity_at') && !columns.has('started_at') ? 'last_activity_at * 1000'
+        : columns.has('last_activity_at') ? 'COALESCE(last_activity_at, started_at) * 1000' : 'started_at * 1000')
       : 'time_updated';
   const title = workerData.provider === 'codex' && columns.has('name')
-    ? "COALESCE(NULLIF(name, ''), title)" : columns.has('title') ? 'title' : 'NULL';
-  const cwd = workerData.provider === 'opencode' && columns.has('directory')
-    ? 'directory' : columns.has('cwd') ? 'cwd' : 'NULL';
+    ? (columns.has('title') ? "COALESCE(NULLIF(name, ''), title)" : 'name')
+    : columns.has('title') ? 'title' : 'NULL';
+  const opencodeProjectCwd = workerData.provider === 'opencode' && columns.has('project_id')
+    ? (() => {
+        const projectColumns = new Set(db.prepare('PRAGMA table_info(project)').all().map(row => row.name));
+        return projectColumns.has('id') && projectColumns.has('worktree')
+          ? '(SELECT project.worktree FROM project WHERE project.id = ' + table + '.project_id LIMIT 1)'
+          : null;
+      })()
+    : null;
+  let cwd = columns.has('cwd') ? 'cwd' : 'NULL';
+  if (workerData.provider === 'opencode') {
+    const candidates = [columns.has('directory') && 'directory', columns.has('cwd') && 'cwd', opencodeProjectCwd].filter(Boolean);
+    if (candidates.length === 1) cwd = candidates[0];
+    else if (candidates.length > 1) {
+      cwd = 'CASE ' + candidates.slice(0, -1).map(x => "WHEN trim(" + x + ") != '' THEN " + x).join(' ')
+        + ' ELSE ' + candidates[candidates.length - 1] + ' END';
+    }
+  }
   const filters = [];
+  if (workerData.provider === 'codex') {
+    if (columns.has('source')) {
+      filters.push("CASE WHEN json_valid(source) THEN json_extract(source, '$.subagent') END IS NULL");
+    }
+    if (columns.has('attached_thread_parent_id')) {
+      filters.push("(attached_thread_parent_id IS NULL OR attached_thread_parent_id = '')");
+    }
+  }
+  if (workerData.provider === 'hermes') {
+    if (columns.has('parent_session_id')) filters.push("(parent_session_id IS NULL OR parent_session_id = '')");
+    if (columns.has('hidden')) filters.push('COALESCE(hidden, 0) = 0');
+    if (columns.has('source')) filters.push("COALESCE(source, '') NOT IN ('cron', 'tool', 'subagent')");
+    if (columns.has('created_source')) filters.push("COALESCE(created_source, '') != 'subagent'");
+    if (columns.has('message_count')) filters.push('(message_count IS NULL OR message_count > 0)');
+  }
   if (workerData.provider === 'opencode') {
     if (columns.has('parent_id')) filters.push("(parent_id IS NULL OR parent_id = '')");
     if (columns.has('time_archived')) filters.push('time_archived IS NULL');
   }
   const where = filters.length > 0 ? ' WHERE ' + filters.join(' AND ') : '';
-  const query = workerData.provider === 'minimax'
-    ? "SELECT session_id AS id, CASE WHEN json_valid(record_json) THEN substr(json_extract(record_json, '$.title'), 1, 256) END AS title, CASE WHEN json_valid(record_json) THEN CASE WHEN length(json_extract(record_json, '$.workspaceDir')) <= 4096 THEN json_extract(record_json, '$.workspaceDir') END END AS cwd, updated_at_ms AS lastActivityAt FROM local_runtime_sessions"
-    : 'SELECT id, substr(' + title + ', 1, 256) AS title, CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' ELSE NULL END AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where;
+  if (workerData.provider === 'hermes' && columns.has('parent_session_id') && columns.has('end_reason')) {
+    const hiddenExpr = columns.has('hidden') ? 'COALESCE(hidden, 0) AS hidden, ' : '0 AS hidden, ';
+    const select = 'SELECT id, end_reason, ' + hiddenExpr + 'substr(' + title + ', 1, 256) AS title, '
+      + 'CASE WHEN length(' + cwd + ') <= 4096 THEN ' + cwd + ' END AS cwd, '
+      + time + ' AS lastActivityAt FROM sessions';
+    const childFilters = ['parent_session_id = ?'];
+    if (columns.has('source')) childFilters.push("COALESCE(source, '') NOT IN ('cron', 'tool', 'subagent')");
+    if (columns.has('created_source')) childFilters.push("COALESCE(created_source, '') != 'subagent'");
+    if (columns.has('model_config')) {
+      childFilters.push("COALESCE(CASE WHEN json_valid(model_config) THEN json_extract(model_config, '$._delegate_from') END, '') = ''");
+      childFilters.push("CASE WHEN json_valid(model_config) THEN json_extract(model_config, '$._branched_from') END IS NULL");
+      childFilters.push("CASE WHEN json_valid(model_config) THEN json_extract(model_config, '$._reset_from') END IS NULL");
+    }
+    const order = ["(end_reason IS 'compression') DESC"];
+    if (columns.has('ended_at')) order.push('(ended_at IS NULL) DESC');
+    order.push(time + ' DESC');
+    if (columns.has('started_at')) order.push('started_at DESC');
+    order.push('id DESC');
+    const child = db.prepare(select + ' WHERE ' + childFilters.join(' AND ') + ' ORDER BY ' + order.join(', ') + ' LIMIT 1');
+    return db.prepare(select + where).all().map(root => {
+      let tip = root;
+      const seen = new Set([root.id]);
+      while (tip.end_reason === 'compression' && seen.size < 1000) {
+        const next = child.get(tip.id);
+        if (!next || seen.has(next.id)) break;
+        seen.add(next.id);
+        if (typeof next.cwd !== 'string' || !next.cwd.trim()) next.cwd = tip.cwd;
+        if (typeof next.title !== 'string' || !next.title.trim()) next.title = tip.title;
+        tip = next;
+      }
+      const aliases = [...seen].filter(id => id !== tip.id);
+      return aliases.length > 0 ? { ...tip, aliases } : tip;
+    }).filter(tip => !tip.hidden);
+  }
+  const query = 'SELECT id, title, CASE WHEN length(cwd) <= 4096 THEN cwd ELSE NULL END AS cwd, lastActivityAt FROM ('
+    + 'SELECT id, substr(' + title + ', 1, 256) AS title, ' + cwd + ' AS cwd, ' + time + ' AS lastActivityAt FROM ' + table + where
+    + ')';
   return db.prepare(query).all();
 `;
 
 export async function sqliteHistory(path: string, provider: "codex" | "hermes" | "opencode" | "minimax", signal: AbortSignal): Promise<HistoryRecords> {
   const rows = await runSqliteWorker(path, SQLITE_HISTORY_QUERY, { provider }, signal);
-  const items = rows.map((row) => historyItem(provider, row)).filter((item): item is AgentChatHistoryItem => item !== null);
-  return { items, skipped: rows.length - items.length };
+  const items: AgentChatHistoryItem[] = [];
+  const aliases = new Map<string, string>();
+  for (const row of rows) {
+    const item = historyItem(provider, row);
+    if (!item) continue;
+    items.push(item);
+    if (Array.isArray(row.aliases)) {
+      for (const rawAlias of row.aliases) {
+        const alias = normalizeThreadId(provider, rawAlias);
+        if (alias && alias !== item.id) aliases.set(alias, item.id);
+      }
+    }
+  }
+  return { items, skipped: rows.length - items.length, ...(aliases.size > 0 ? { aliases } : {}) };
 }

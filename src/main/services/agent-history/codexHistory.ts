@@ -26,6 +26,13 @@ export function codexHistory(home: string): HistoryAdapter {
             const first = record(await readJson(path, true));
             if (first.type !== "session_meta") { skipped += 1; continue; }
             const meta = record(first.payload);
+            const source = meta.source;
+            let parsed = source;
+            if (typeof source === "string" && source.trimStart().startsWith("{")) {
+              try { parsed = JSON.parse(source); }
+              catch { /* Malformed source metadata does not exclude the session. */ }
+            }
+            if (record(parsed).subagent != null) continue;
             const index = titles.get(String(meta.id ?? meta.session_id));
             const item = historyItem("codex", {
               id: meta.id ?? meta.session_id, cwd: meta.cwd, title: index?.thread_name,

@@ -185,6 +185,7 @@ export const DEFAULT_HOME_LAYOUT: HomeWidgetPlacement[] = [
 export interface ShortcutBindings {
   home: string;
   renameWindow: string;
+  closeWindow: string;
   toggleFullscreen: string;
   commandPalette: string;
   openSettings: string;
@@ -232,7 +233,8 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   codexNewline: "Shift+Enter",
   codexSelectAll: "Ctrl+A",
   momEntered: "Shift+F6",
-  disableDesign: "Shift+F7"
+  disableDesign: "Shift+F7",
+  closeWindow: ""
 };
 
 export function keyboardPresetShortcuts(preset: Exclude<KeyboardPreset, "custom">): ShortcutBindings {
@@ -249,7 +251,7 @@ export function keyboardPresetShortcuts(preset: Exclude<KeyboardPreset, "custom"
 
 export function shortcutsShareContext(left: ShortcutAction, right: ShortcutAction): boolean {
   const terminal = (action: ShortcutAction) => action.startsWith("terminal") || action.startsWith("codex");
-  const global = (action: ShortcutAction) => ["toggleDetail", "momEntered", "disableDesign"].includes(action);
+  const global = (action: ShortcutAction) => ["closeWindow", "toggleDetail", "momEntered", "disableDesign"].includes(action);
   return global(left) || global(right) || terminal(left) === terminal(right);
 }
 

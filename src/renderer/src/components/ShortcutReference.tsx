@@ -17,6 +17,7 @@ export function ShortcutReference({ settings, editor, onClose }: {
     { title: "keyboardCanvas", shortcuts: [
       [[bindings.home], "homeShortcut"],
       [[bindings.renameWindow], "renameWindow"],
+      [[bindings.closeWindow], "closeWindow"],
       [[bindings.toggleFullscreen], "toggleFullscreen"],
       [[bindings.commandPalette], "commandPalette"],
       [[bindings.openSettings], "settings"],

@@ -149,6 +149,8 @@ interface TerminalCardProps {
   onSelect(id: string): void;
   onRename(id: string, title: string): Promise<void>;
   onRenameEnd(): void;
+  closeRequested?: boolean;
+  onCloseRequestHandled?(): void;
   onBoundsChange(id: string, bounds: SessionBounds): void;
   onRestart(id: string, resume?: boolean): Promise<void>;
   /** `keepEnvironmentData` is the answer to "Keep environment data?" for a card in a plugin environment. */
@@ -247,6 +249,8 @@ function TerminalCardView({
   onSelect,
   onRename,
   onRenameEnd,
+  closeRequested = false,
+  onCloseRequestHandled,
   onBoundsChange,
   onRestart,
   onDispose,
@@ -323,6 +327,12 @@ function TerminalCardView({
   const [position, setPosition] = useState(session.position);
   const [size, setSize] = useState(session.size);
   const [fullscreenSize, setFullscreenSize] = useState<Size | null>(null);
+  useEffect(() => {
+    if (!closeRequested) return;
+    onCloseRequestHandled?.();
+    if (session.environment) setConfirmClose(true);
+    else onDispose(session.id);
+  }, [closeRequested, onCloseRequestHandled, onDispose, session.environment, session.id]);
   const measureFullscreenSkin = fullscreen && pixelSkinTheme !== null;
   useLayoutEffect(() => {
     const element = card.current;
@@ -661,6 +671,9 @@ function TerminalCardView({
         event.stopPropagation();
         terminal.clearSelection();
         terminalRuntime.input(session.id, CODEX_SELECT_ALL_SEQUENCE);
+        return false;
+      }
+      if (matchesShortcut(event, shortcutsRef.current.closeWindow)) {
         return false;
       }
       if (matchesShortcut(event, shortcutsRef.current.toggleDetail)

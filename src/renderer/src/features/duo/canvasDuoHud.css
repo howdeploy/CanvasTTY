@@ -112,6 +112,10 @@
   cursor: pointer;
 }
 .duo-info-banner__btn:hover:not(:disabled) { background: color-mix(in srgb, var(--text) 16%, transparent); }
+.duo-info-banner__btn--switch { background: var(--primary); color: var(--text-dark); }
+.duo-info-banner__btn--switch:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 85%, white); }
+.duo-info-banner__btn--switch:disabled { opacity: .6; cursor: wait; }
+.duo-panel .duo-info-banner__btn--switch { padding: .5em 1em; }
 .duo-info-banner__btn--danger { color: var(--danger); }
 .duo-info-banner__btn--danger:hover:not(:disabled) { color: white; background: var(--danger); }
 

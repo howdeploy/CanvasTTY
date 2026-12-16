@@ -13,8 +13,9 @@ import { DuoDiagnostics } from "./DuoDiagnostics.ts";
 import type { DuoDiagnosticEvent } from "../../shared/duoDiagnostics.ts";
 import { DuoPeerTransport, type PeerInvite } from "./DuoPeerTransport.ts";
 import { SessionScreen, type ScreenPort } from "./materials/sessionScreen.ts";
+import { TerminalReplayState } from "./terminalReplayState.ts";
 import type { DuoDocumentPort, DuoDocumentOp } from '../../shared/duoDocument';
-import { DUO_CURSOR_DESIGNS, DUO_CURSOR_NICKNAME_MAX_LENGTH, mergeDuoSnapshot, normalizeDuoCursorDesign, normalizeDuoCursorNickname } from '../../shared/canvasDuo.ts';
+import { DUO_CURSOR_DESIGNS, DUO_CURSOR_NICKNAME_MAX_LENGTH, DUO_OUTPUT_CHARS, duoTextChunk, mergeDuoSnapshot, normalizeDuoCursorDesign, normalizeDuoCursorNickname } from '../../shared/canvasDuo.ts';
 import { DUO_READ_CHANNELS } from '../../shared/duoResources.ts';
 
 type TerminalMetadata = import("../../shared/contracts").SessionMetadata;
@@ -128,6 +129,7 @@ export class CanvasDuoService {
   private requests = new Map<string, number[]>();
   private documentPages = new Map<string, { text: string; peer: string; expires: number }>();
   private outputCursor = 0;
+  private replayPoints = new Map<string, { offset: number; state: TerminalReplayState }>();
   private comments: DuoComment[] = [];
   private focus = new Map<string, string>();
   private profiles = new Map<string, Pick<DuoCursor, 'nickname' | 'design'>>();
@@ -143,6 +145,7 @@ export class CanvasDuoService {
   private manage = false;
   private fullCanvas = false;
   private documentSync = false;
+  private personalCanvas = false;
   private demo = false;
   private demoRole: "host" | "guest" = "guest";
   private demoPeerTimer: ReturnType<typeof setInterval> | null = null;
@@ -227,6 +230,8 @@ export class CanvasDuoService {
 
   private publish(reply:DuoReply):void {
     if (!this.options.onChanged) return;
+    // Keep the latest remote document in main while the guest works locally.
+    if (reply.state.personalCanvas) reply = { state: reply.state, error: reply.error };
     const signature = JSON.stringify(reply, (key,value) => key === 'sequence' || key === 'latencyMs' ? undefined : value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(k=>[k,value[k]])) : value);
     if (signature === this.published) return;
     this.published = signature;
@@ -245,7 +250,6 @@ export class CanvasDuoService {
           reply = await this.execute(this.documentSync ? { action:'updates', outputOffsets:offsets, documentVersion:this.updateSnapshot?.documentVersion } : { action:'snapshot' });
         } else reply = { state:this.state() };
         if (generation !== this.generation) return;
-        if (reply.snapshot) this.updateSnapshot = mergeDuoSnapshot(this.updateSnapshot, reply.snapshot);
         this.publish({ ...reply, snapshot:this.updateSnapshot });
       } catch (error) {
         if (generation !== this.generation) return;
@@ -375,6 +379,7 @@ export class CanvasDuoService {
     const participants = this.participantSummary();
     return {
       role: this.demo ? this.demoRole : this.hosting() ? "host" : this.guest ? "guest" : "idle",
+      ...(this.personalCanvas ? { personalCanvas: true } : {}),
       invites: [...this.invites],
       expiresAt: this.expiresAt,
       status: this.demo ? "connected"
@@ -400,6 +405,20 @@ export class CanvasDuoService {
     if (!command || typeof command !== "object") return Promise.reject(new Error("Invalid Duo command."));
     // Emergency stop is independent of an outstanding connect/RPC.
     if (command.action === "stop") { this.lifecycleEpoch++; return this.execute(command); }
+    if (command.action === "switch-canvas") {
+      if (this.state().role !== "guest" || !this.workspaceId || command.workspaceId !== this.workspaceId
+        || typeof command.personal !== "boolean" || !this.updateSnapshot) {
+        return Promise.reject(new Error("Duo workspace changed."));
+      }
+      this.personalCanvas = command.personal;
+      return this.execute({ action: "state" });
+    }
+    if (this.personalCanvas && command.action !== "state") {
+      // The legacy screen surface releases held keys and buttons when it unmounts.
+      if (command.action === "surface-input" && !this.documentSync && Array.isArray(command.events)
+        && command.events.length === 1 && command.events[0]?.type === "release") return this.execute(command);
+      return Promise.reject(new Error("Duo workspace changed."));
+    }
     // Serialize lifecycle changes, so double-clicking Start cannot leave an orphan listener.
     if (["host", "join", "stop", "select", "demo", "demo-switch"].includes(command.action)) {
       const epoch = this.lifecycleEpoch;
@@ -423,6 +442,7 @@ export class CanvasDuoService {
   private async execute(command: DuoCommand): Promise<DuoReply> {
     if (command.action === "state") {
       const state=this.state();
+      if (state.personalCanvas) return { state };
       // A reloaded renderer must receive the current workspace even if the
       // deduplicated main-process stream has no new changes to publish.
       return { state, ...(this.updateSnapshot?{snapshot:mergeDuoSnapshot(this.updateSnapshot,{partial:true,cards:[],comments:[],cursors:[],expiresAt:this.expiresAt,manage:this.manage})}:{}) };
@@ -607,6 +627,8 @@ export class CanvasDuoService {
     const generation = this.generation;
     const snapshot = this.guest ? await this.remote(command) : await this.perform(command, this.demo ? this.demoRole : "host");
     if (generation !== this.generation) throw new Error("Duo session changed.");
+    // A confirmed card edit can be newer than the last poll when the guest switches back.
+    if (!snapshot.partial && !snapshot.surface) this.updateSnapshot = mergeDuoSnapshot(this.updateSnapshot, snapshot);
     return { state: this.state(), snapshot };
   }
   private async receive(packet: unknown, key: Buffer): Promise<unknown> {
@@ -1076,10 +1098,28 @@ export class CanvasDuoService {
       ...(this.latencyMs !== undefined ? { latencyMs: this.latencyMs } : {}),
       createdId, cards: snapshot.cards.filter(c => this.fullCanvas||this.selected.has(c.id)).map(c => ({ ...c, control: this.documentSync?this.manage:this.controlled.has(c.id) })), comments: this.comments.filter(c => c.cardId==="canvas"||this.fullCanvas||this.selected.has(c.cardId)), cursors: this.visibleCursors(), drags: this.visibleDrags() };
   }
+  /** Advance the parser checkpoint to the start of Duo's shorter history, including partial ANSI sequences. */
+  private replayPrefix(id: string, raw: ReturnType<ScreenPort["readBuffer"]>, end = raw.outputOffset): string | undefined {
+    const start = raw.outputOffset - raw.buffer.length;
+    const target = end - DUO_OUTPUT_CHARS;
+    if (target <= start) return raw.restorePrefix?.slice(-8192);
+    let point = this.replayPoints.get(id);
+    if (!point || point.offset < start || point.offset > target) {
+      point = { offset: start, state: new TerminalReplayState() };
+      if (raw.restorePrefix) point.state.feed(raw.restorePrefix);
+      this.replayPoints.set(id, point);
+    }
+    if (point.offset < target) {
+      point.state.feed(raw.buffer.slice(point.offset - start, target - start));
+      point.offset = target;
+    }
+    return point.state.prefix().slice(-8192);
+  }
   private async snapshot(updates?:RemoteAction): Promise<DuoSnapshot> {
     const sequence = ++this.snapshotSequence;
     if(this.fullCanvas&&!this.documentSync)return {sequence,cards:this.available(),comments:[],cursors:[],expiresAt:this.expiresAt,fullCanvas:true};
     const cards = this.available().filter(card => this.documentSync || this.selected.has(card.id));
+    for (const id of this.replayPoints.keys()) if (!cards.some(card => card.id === id)) this.replayPoints.delete(id);
     let budget = OUTPUT_BUDGET_BYTES;
     const cursor = this.outputCursor % Math.max(1, cards.length);
     for (let i = 0; i < cards.length; i++) {
@@ -1089,11 +1129,16 @@ export class CanvasDuoService {
         const raw=this.terminals.readBuffer(card.id);const geometry=this.terminals.geometry(card.id);
         if (this.documentSync) {
           const offset = updates?.outputOffsets?.[card.id];
-          const unchanged = offset === raw.outputOffset;
-          const count = offset !== undefined && offset <= raw.outputOffset ? Math.min(32768, raw.outputOffset-offset) : 32768;
-          const buffer = count ? raw.buffer.slice(-count) : "";
-          if (!unchanged) {
-            const output = { buffer, outputOffset: raw.outputOffset, startOffset: raw.outputOffset - buffer.length, restorePrefix: raw.restorePrefix?.slice(-8192), ...geometry };
+          if (offset === raw.outputOffset) {
+            cards[index] = { ...card, grid: geometry };
+          } else {
+            // Page bursts from the first unread character while the host still has it.
+            const oldest = raw.outputOffset - raw.buffer.length;
+            const startOffset = offset !== undefined && offset >= oldest && offset < raw.outputOffset
+              ? offset : Math.max(oldest, raw.outputOffset - DUO_OUTPUT_CHARS);
+            const buffer = duoTextChunk(raw.buffer, startOffset - oldest, DUO_OUTPUT_CHARS);
+            const outputOffset = startOffset + buffer.length;
+            const output = { buffer, outputOffset, startOffset, restorePrefix: this.replayPrefix(card.id, raw, outputOffset), ...geometry };
             const bytes = Buffer.byteLength(JSON.stringify(output));
             if (bytes > budget) {
               // Leave offsets untouched for skipped cards. The next update starts here.
@@ -1108,7 +1153,7 @@ export class CanvasDuoService {
         let screen = this.screens.get(card.id);
         if (!screen) { screen = new SessionScreen(this.terminals, card.id); this.screens.set(card.id, screen); }
         else screen.feed({ id: card.id, data: raw.buffer, outputOffset: raw.outputOffset });
-        const output = { buffer: raw.buffer.slice(-32768), outputOffset: raw.outputOffset, restorePrefix: raw.restorePrefix?.slice(-8192), ...geometry };
+        const output = { buffer: raw.buffer.slice(-DUO_OUTPUT_CHARS), outputOffset: raw.outputOffset, restorePrefix: this.replayPrefix(card.id, raw), ...geometry };
         const text = (await screen.text()).slice(-16 * 1024);
         const bytes = Buffer.byteLength(JSON.stringify({ output, text }));
         if (bytes <= budget) { cards[index] = { ...card, output, text }; budget -= bytes; }
@@ -1127,6 +1172,8 @@ export class CanvasDuoService {
     this.trace?.record("stopped"); this.trace=undefined;
     this.receivedMutations = Promise.resolve();
     this.generation++; this.options.surface?.release(); this.options.document?.clear(); this.fullCanvas=false; this.documentSync=false;
+    this.personalCanvas = false;
+    this.replayPoints.clear();
     this.demo = false; this.demoRole = "guest"; this.demoPeerPhase = 0;
     this.sharedFolders = []; this.sharedFoldersConfigured = false;
     this.remoteSharedFolders = undefined; this.remoteAvailableProviders = undefined;

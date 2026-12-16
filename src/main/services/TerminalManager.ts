@@ -141,6 +141,7 @@ interface ManagedSession {
   /** The renderer confirms bytes only after xterm's asynchronous parser consumed them. */
   parsedOutputOffset?: number;
   outputPausedProcess?: IPty;
+  rendererDetached?: boolean;
   agentBrowser: PreparedAgentBrowserPtyLaunch | null;
   agentRuntime: PreparedAgentRuntimePtyLaunch | null;
   agentOrchestration: PreparedOrchestrationPtyLaunch | null;
@@ -1702,10 +1703,15 @@ export class TerminalManager {
    * stays canonical, and keeps emitting terminalData for the in-process
    * observers; only the renderer's delivery of that stream is gated.
    */
-  setVisible(id: string, visible: boolean): void {
+  setVisible(id: string, visible: boolean, detached = false): void {
     if (typeof id !== "string" || typeof visible !== "boolean") return;
     const session = this.sessions.get(id);
     if (!session) return;
+    session.rendererDetached = !visible && detached;
+    // Leaving the local canvas removes the parser. Never wait for its credits or invent a parsed offset.
+    const paused = session.outputPausedProcess;
+    if (session.rendererDetached && paused && paused === session.process && this.liveProcesses.has(paused)
+      && tryPtyOperation(() => paused.resume())) session.outputPausedProcess = undefined;
     const hiddenSince = this.hiddenSinceOffset.get(id);
     if (visible === (hiddenSince === undefined)) return;
 
@@ -2843,7 +2849,7 @@ export class TerminalManager {
       appendScrollback(current, data);
       this.keepHiddenCardWhole(id, current, null, data);
       this.queueOutput(id, current, data);
-      if (!current.outputPausedProcess
+      if (!current.rendererDetached && !current.outputPausedProcess
         && current.outputOffset - (current.parsedOutputOffset ?? 0) >= MAX_UNPARSED_OUTPUT_CHARS) {
         if (tryPtyOperation(() => process.pause())) current.outputPausedProcess = process;
       }
@@ -2915,6 +2921,7 @@ export class TerminalManager {
    * Called before the chunk joins the ring (`before`) and after it (`after`: a single chunk longer than the ring).
    */
   private keepHiddenCardWhole(id: string, session: ManagedSession, before: string | null, after?: string): void {
+    if (session.rendererDetached) return;
     const since = this.hiddenSinceOffset.get(id);
     if (since === undefined) return;
     const missed = session.outputOffset - since;

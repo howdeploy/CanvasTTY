@@ -9,6 +9,7 @@ import {
   type GhosttyThemeColors,
 } from "./ghosttyVt";
 import type { TerminalBufferLike, TerminalBufferLineLike } from "../terminalPinnedInput";
+import { scaleTerminalGrid } from "../terminalViewport";
 import { findTerminalFileLinks, parseTerminalFileLink } from "../../../../../shared/terminalFileLink";
 import { terminalLinkTarget } from "../terminalLinkTarget";
 import "./ghosttyTerminal.css";
@@ -37,6 +38,7 @@ export interface GhosttySurfaceOptions {
   host: HTMLElement;
   initialCols: number;
   initialRows: number;
+  getFixedGrid?: () => { cols: number; rows: number } | undefined;
   fontFamily: string;
   fontSize?: number;
   lineHeight?: number;
@@ -656,6 +658,11 @@ export class GhosttyTerminalSurface {
   }
 
   private computeGridDimensions(): { cols: number; rows: number } | null {
+    const fixed = this.opts.getFixedGrid?.();
+    if (fixed) {
+      scaleTerminalGrid(this.opts.host, this.root, fixed.cols * this.metrics.cellWidthCss, fixed.rows * this.metrics.cellHeightCss);
+      return fixed;
+    }
     const widthCss = this.root.clientWidth;
     const heightCss = this.root.clientHeight;
     if (!widthCss || !heightCss || widthCss < 16 || heightCss < 16) return null;
@@ -678,7 +685,7 @@ export class GhosttyTerminalSurface {
 
   fit(): void {
     if (this.disposed || !this.engine) return;
-    if (this.scrollbarDragging) {
+    if (this.scrollbarDragging && !this.opts.getFixedGrid?.()) {
       this.pendingFitAfterDrag = true;
       return;
     }

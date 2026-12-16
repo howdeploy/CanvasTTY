@@ -86,5 +86,5 @@ export function createTerminalDeliveryGate(
   api: Pick<CanvasTTYApi["terminal"], "setVisible">,
   id: string
 ): SurfaceGate {
-  return createSurfaceGate((live) => api.setVisible(id, live));
+  return createSurfaceGate((live) => api.setVisible(id, live), () => api.setVisible(id, false, true));
 }

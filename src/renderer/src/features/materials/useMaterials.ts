@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   CanvasMaterial,
   MaterialRemark,
@@ -33,14 +33,19 @@ export interface MaterialsController {
   deleteRemark(id: string): Promise<void>;
 }
 
-export function useMaterials(): MaterialsController {
-  const [snapshot, setSnapshot] = useState<MaterialsSnapshot>(EMPTY_MATERIALS_SNAPSHOT);
-  const pendingBounds = useRef(new Map<string, SessionBounds>());
+export function useMaterials(workspaceId?: string): MaterialsController {
+  // Revision counters and optimistic moves belong to one document.
+  const [state, setState] = useState({ workspaceId, snapshot: EMPTY_MATERIALS_SNAPSHOT });
+  const snapshot = state.workspaceId === workspaceId ? state.snapshot : EMPTY_MATERIALS_SNAPSHOT;
+  const pendingBounds = useMemo(() => new Map<string, SessionBounds>(), [workspaceId]);
 
   useEffect(() => {
     let active = true;
     const apply = (next: MaterialsSnapshot): void => {
-      if (active) setSnapshot((current) => acceptMaterialsSnapshot(current, next));
+      if (active) setState((current) => ({
+        workspaceId,
+        snapshot: current.workspaceId === workspaceId ? acceptMaterialsSnapshot(current.snapshot, next) : next
+      }));
     };
     const unsubscribe = window.canvasTTY.materials.onChanged(apply);
     void window.canvasTTY.materials.snapshot().then(apply).catch(() => undefined);
@@ -48,26 +53,26 @@ export function useMaterials(): MaterialsController {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [workspaceId]);
 
   const materials = useMemo(
-    () => withPendingBounds(snapshot.materials, pendingBounds.current),
-    [snapshot]
+    () => withPendingBounds(snapshot.materials, pendingBounds),
+    [snapshot, pendingBounds]
   );
 
   const setBounds = useCallback((id: string, bounds: SessionBounds): void => {
-    pendingBounds.current.set(id, { position: { ...bounds.position }, size: { ...bounds.size } });
-    setSnapshot((current) => ({ ...current }));
+    pendingBounds.set(id, { position: { ...bounds.position }, size: { ...bounds.size } });
+    setState((current) => ({ ...current, snapshot: { ...current.snapshot } }));
     window.canvasTTY.materials.setBounds(id, bounds);
-  }, []);
+  }, [pendingBounds]);
 
   const setBoundsBatch = useCallback((entries: { id: string; bounds: SessionBounds }[]): void => {
     for (const entry of entries) {
-      pendingBounds.current.set(entry.id, { position: { ...entry.bounds.position }, size: { ...entry.bounds.size } });
+      pendingBounds.set(entry.id, { position: { ...entry.bounds.position }, size: { ...entry.bounds.size } });
     }
-    setSnapshot((current) => ({ ...current }));
+    setState((current) => ({ ...current, snapshot: { ...current.snapshot } }));
     window.canvasTTY.materials.setBoundsBatch(entries);
-  }, []);
+  }, [pendingBounds]);
 
   return useMemo(() => ({
     materials,

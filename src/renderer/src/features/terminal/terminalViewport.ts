@@ -1,5 +1,27 @@
 import type { Terminal } from "@xterm/xterm";
 
+/** Fit a fixed PTY grid in card space, independently of the canvas zoom and the local font metrics. */
+export function scaleTerminalGrid(host: HTMLElement, surface: HTMLElement, width: number, height: number, gutter = 0): void {
+  if (width <= 0 || height <= 0) return;
+  const style = getComputedStyle(host);
+  const availableWidth = host.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const availableHeight = host.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  const scale = Math.min(availableWidth / (width + gutter), availableHeight / height);
+  if (!Number.isFinite(scale) || scale <= 0) return;
+  surface.style.width = `${width + gutter}px`;
+  surface.style.height = `${height}px`;
+  surface.style.transformOrigin = "top left";
+  surface.style.transform = `scale(${scale})`;
+  // The pinned prompt is a sibling of the terminal, outside its transform.
+  const pinned = host.querySelector<HTMLElement>(".terminal-card__pinned-input");
+  if (pinned) {
+    pinned.style.left = style.paddingLeft;
+    pinned.style.width = `${width}px`;
+    pinned.style.transformOrigin = "bottom left";
+    pinned.style.transform = surface.style.transform;
+  }
+}
+
 interface TerminalViewportLine {
   readonly isWrapped: boolean;
 }

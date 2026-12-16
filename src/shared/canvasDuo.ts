@@ -18,6 +18,8 @@ export function normalizeDuoCursorNickname(value: unknown): string | undefined {
   return nickname.length <= DUO_CURSOR_NICKNAME_MAX_LENGTH ? nickname || undefined : undefined;
 }
 
+export const DUO_OUTPUT_CHARS = 32_768;
+export interface DuoTerminalGrid { cols: number; rows: number }
 export interface DuoCard {
   participant?: "host" | "guest" | "previous-guest";
   focusedBy?: string[];
@@ -34,7 +36,9 @@ export interface DuoCard {
   size: { width: number; height: number };
   revision?: number;
   nativeEditor?: SessionMetadata["nativeEditor"];
-  output?: { buffer: string; outputOffset: number; startOffset?: number; restorePrefix?: string; cols: number; rows: number };
+  /** A PTY resize can arrive without new output. Older hosts send geometry only with output. */
+  grid?: DuoTerminalGrid;
+  output?: DuoTerminalGrid & { buffer: string; outputOffset: number; startOffset?: number; restorePrefix?: string };
 }
 export interface DuoComment { id: string; cardId: string; author: string; text: string; at: number }
 export interface DuoCursor { cardId: string; x: number; y: number; at: number; author: string; design?: DuoCursorDesign; nickname?: string }
@@ -59,6 +63,8 @@ export interface DuoSnapshot {
   cursorUpdate?: boolean; surface?: DuoSurfaceFrame; fullCanvas?: boolean; sequence?: number; cards: DuoCard[]; comments: DuoComment[]; cursors: DuoCursor[]; expiresAt: number; workspaceId?: string; manage?: boolean; createdId?: string }
 export interface DuoState {
   role: "idle" | "host" | "guest";
+  /** Local guest view only. The peer connection remains active. */
+  personalCanvas?: boolean;
   invites: string[];
   expiresAt: number;
   available: DuoCard[];
@@ -79,6 +85,7 @@ export interface DuoState {
 }
 export type DuoCommand =
   | { action: "state" }
+  | { action: "switch-canvas"; workspaceId: string; personal: boolean }
   | { action: "invitation" }
   | { action: "host"; selected: string[]; controlled: string[]; manage?: boolean; fullCanvas?: boolean; documentSync?: boolean; sharedFolders?: string[]; cursorDesign?: DuoCursorDesign; cursorNickname?: string; transport?: "p2p" | "lan" }
   | { action: "select"; selected: string[]; controlled: string[]; manage?: boolean; sharedFolders?: string[] }
@@ -106,9 +113,13 @@ export type DuoCommand =
   | { action: "cursor"; cardId: string; x: number; y: number; design?: DuoCursorDesign; nickname?: string };
 export interface DuoReply { state: DuoState; snapshot?: DuoSnapshot; invitation?: string; error?: string }
 
-/** Duo input is limited in UTF-16 units, but each chunk is encoded separately as UTF-8. */
 export function duoInputChunk(text: string, start = 0): string {
-  let end = Math.min(start + 4096, text.length);
+  return duoTextChunk(text, start, 4096);
+}
+
+/** Duo offsets count UTF-16 units, but each chunk is encoded separately as UTF-8. */
+export function duoTextChunk(text: string, start: number, limit: number): string {
+  let end = Math.min(start + limit, text.length);
   if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end--;
   return text.slice(start, end);
 }
@@ -134,17 +145,21 @@ export function mergeDuoSnapshot(previous: DuoSnapshot | undefined, next: DuoSna
   const cards = next.cards.map(card => {
     const old = previous.cards.find(item => item.id === card.id);
     let output = card.output ?? old?.output;
+    if (!card.output && output && card.grid) {
+      output = { ...output, cols: card.grid.cols, rows: card.grid.rows };
+    }
     if (card.output && old?.output && card.output.startOffset !== undefined) {
       const start = card.output.startOffset;
       const oldStart = old.output.outputOffset - old.output.buffer.length;
       if (start >= oldStart && start <= old.output.outputOffset) {
-        const buffer = (old.output.buffer.slice(0, start - oldStart) + card.output.buffer).slice(-32768);
+        const buffer = (old.output.buffer.slice(0, start - oldStart) + card.output.buffer).slice(-DUO_OUTPUT_CHARS);
         output = { ...card.output, buffer, startOffset: card.output.outputOffset - buffer.length, restorePrefix: card.output.restorePrefix ?? old.output.restorePrefix };
       }
     }
     return { ...card, ...(output ? { output } : {}) };
   });
-  return { ...next, cards, document: next.document ?? previous.document, documentVersion: next.documentVersion ?? previous.documentVersion,
+  return { ...next, cards, document: next.document ?? previous.document,
+    documentVersion: next.documentVersion ?? (next.document ? undefined : previous.documentVersion),
     drags: next.drags ?? previous.drags,
     sharedFolders: next.sharedFolders ?? previous.sharedFolders,
     availableProviders: next.availableProviders ?? previous.availableProviders,

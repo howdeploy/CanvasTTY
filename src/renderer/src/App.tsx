@@ -394,6 +394,9 @@ export function App(): React.JSX.Element {
   const duoActive = Boolean(duoView.reply && duoView.reply.state.role !== "idle" && (!duoFullCanvas || duoDocument));
   const duoRestricted = duoActive && !duoDocument;
   const duoGuest = duoView.reply?.state.role === "guest";
+  const documentId = duoGuest && duoDocument ? duoView.reply?.state.workspaceId ?? "" : "";
+  const [settingsWorkspace, setSettingsWorkspace] = useState("");
+  const settingsReady = settingsWorkspace === documentId;
   const duoDemo = Boolean(duoView.reply?.state.demo);
   const rawDuoSharedFolders = duoActive && duoView.reply?.state.sharedFolders !== undefined
     ? duoView.reply.state.sharedFolders
@@ -425,7 +428,8 @@ export function App(): React.JSX.Element {
       });
     }
   }, []);
-  const [terminalApi] = useState(() => duoTerminalTransport(window.canvasTTY.terminal));
+  const terminalApi = useMemo(() => duoTerminalTransport(window.canvasTTY.terminal),
+    [duoView.reply?.state.role, duoView.reply?.state.workspaceId, duoFullCanvas, duoDemo]);
   const sessions = useMemo(() => !duoActive || (duoDocument && !duoGuest) ? localSessions : (duoView.reply?.snapshot?.cards ?? []).map(card =>
     (!duoGuest && localSessions.find(s => s.id === card.id)) || duoSession(card)), [duoActive, duoDocument, duoGuest, duoView.reply, localSessions]);
   const sessionsRef = useRef(sessions);
@@ -578,6 +582,29 @@ export function App(): React.JSX.Element {
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [closeRequestedSessionId, setCloseRequestedSessionId] = useState<string | null>(null);
   const [fullscreenSessionId, setFullscreenSessionId] = useState<string | null>(null);
+  const sharedViewId = duoGuest || duoRestricted ? duoView.reply?.state.workspaceId ?? "" : "";
+  const visibleViewId = useRef("");
+  const savedViews = useRef(new Map<string, {
+    camera: CameraState; home: boolean; active: string | null; fullscreen: string | null; browser: boolean;
+  }>());
+  useLayoutEffect(() => {
+    const previous = visibleViewId.current;
+    if (!settingsReady || previous === sharedViewId) return;
+    const saved = savedViews.current.get(sharedViewId);
+    // Keep only the personal view and the most recent shared view.
+    if (!previous) savedViews.current.clear();
+    savedViews.current.set(previous, { camera: cameraStore.get(), home: isHomeCamera.current,
+      active: activeSessionId, fullscreen: fullscreenSessionId, browser: browserSelected });
+    visibleViewId.current = sharedViewId;
+    isHomeCamera.current = saved?.home ?? true;
+    setCamera(saved?.camera ?? homeCamera(settings.homeGridSize));
+    if (saved && sharedViewId) focusedDuoWorkspace.current = sharedViewId;
+    setActiveSessionId(saved && sessions.some(s => s.id === saved.active) ? saved.active : null);
+    setFullscreenSessionId(saved && sessions.some(s => s.id === saved.fullscreen) ? saved.fullscreen : null);
+    setBrowserSelected(saved?.browser ?? false);
+    setRenamingSessionId(null);
+    setCloseRequestedSessionId(null);
+  }, [sharedViewId, settingsReady, cameraStore, setCamera, activeSessionId, fullscreenSessionId, browserSelected, sessions, settings.homeGridSize]);
   const [pendingTerminalUrl, setPendingTerminalUrl] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [toastAction, setToastAction] = useState<{ label: string; run(): void } | null>(null);
@@ -591,7 +618,9 @@ export function App(): React.JSX.Element {
   // metadata, installed plugins) is in and the canvas may mount; `surfacesMounted` once that first stable frame
   // was painted, when restored terminals, plugin and browser cards mount and deferred work (browser runtime,
   // HOME media, limits) starts.
-  const [ready, setReady] = useState(false);
+  const [bootReady, setReady] = useState(false);
+  // The external Duo store and settings events can commit in separate React renders.
+  const ready = bootReady && settingsReady;
   const [surfacesMounted, setSurfacesMounted] = useState(false);
   const [windowState, setWindowState] = useState<WindowState>({
     isMacOS: window.canvasTTY.window.isMacOS,
@@ -605,11 +634,12 @@ export function App(): React.JSX.Element {
   }, []);
   const wasDuoGuestRef = useRef(false);
   useEffect(() => {
+    if (!duoView.reply) return; // A background Duo session can still end while the personal canvas is open.
     if (wasDuoGuestRef.current && !duoGuest && duoView.error) {
       showToast(duoView.error);
     }
     wasDuoGuestRef.current = duoGuest;
-  }, [duoGuest, duoView.error, showToast]);
+  }, [duoGuest, duoView.error, duoView.reply?.state.role, showToast]);
   const clockDesignOfferShown = useRef(false);
   useEffect(() => {
     if (!ready || duoActive || !settings.isNewProfile || settings.homeClockDesign === "new" || clockDesignOfferShown.current) return;
@@ -645,7 +675,7 @@ export function App(): React.JSX.Element {
       }
     });
   }, [settings.locale, showToast]);
-  const materials = useMaterials();
+  const materials = useMaterials(documentId);
   const materialsRef = useRef(materials.materials);
   materialsRef.current = materials.materials;
   const [handoffRemarkIds, setHandoffRemarkIds] = useState<string[] | null>(null);
@@ -707,13 +737,13 @@ export function App(): React.JSX.Element {
     // second callback runs after the first frame with this commit was produced. HOME is actionable in
     // that same frame when it is on screen: its data (settings, availability, sessions) is loaded and
     // the main process answered, so a launcher click reaches a live service.
-    if (!ready) return;
+    if (!bootReady) return;
     return afterNextPaint(() => {
       markBootOnce("firstStableFrame");
       if (document.querySelector(".home-zone") && !document.querySelector(".loading-screen")) markBootOnce("homeActionable");
       setSurfacesMounted(true);
     });
-  }, [ready]);
+  }, [bootReady]);
 
   useEffect(() => {
     if (!toast) return;
@@ -733,7 +763,7 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     let active = true;
-    // Cards removed before the startup list arrives: that list is older and must not restore them.
+    // A delayed startup or post-Duo list must never resurrect a closed card.
     const removedBeforeList = new Set<string>();
     const unsubscribeSession = window.canvasTTY.terminal.onSession(({ session, rejectedBounds }) => {
       if (!active) return;
@@ -763,10 +793,33 @@ export function App(): React.JSX.Element {
       });
       setActiveSessionId((current) => current === id ? null : current);
       setRenamingSessionId((current) => current === id ? null : current);
+      setFullscreenSessionId((current) => current === id ? null : current);
     });
 
-    const unsubscribeSettings = window.canvasTTY.settings.onChanged((next) => {
+    let guest = duoWorkspace.get().reply?.state.role === "guest";
+    const unsubscribeDuo = duoWorkspace.subscribe(() => {
+      const wasGuest = guest;
+      guest = duoWorkspace.get().reply?.state.role === "guest";
+      if (!wasGuest || guest) return;
+      void window.canvasTTY.terminal.list().then((local) => {
+        if (!active) return;
+        // Only backfill missing sessions. Live revisions and pending moves take precedence.
+        setSessions((current) => mergeSessionSnapshots(current,
+          local.filter(({ id }) => !current.some(session => session.id === id)), removedBeforeList));
+      }).catch((error) => { if (active) showToast(String(error)); });
+    });
+
+    const unsubscribeSettings = window.canvasTTY.settings.onChanged((next, workspaceId) => {
       if (!active) return;
+      if (workspaceId !== undefined) {
+        // Retire pending saves from the previous document before installing this one.
+        minFallbackSettingsSequenceRef.current = ++settingsSaveSequenceRef.current;
+        skippedSavedSettingsRef.current = null;
+        latestSettingsSaveFailedRef.current = false;
+        setSettingsWorkspace(workspaceId);
+        setSettings(next);
+        return;
+      }
       if (dispatchingSettingsUpdateRef.current) {
         setSettings(next);
         return;
@@ -803,6 +856,7 @@ export function App(): React.JSX.Element {
       active = false;
       unsubscribeSession();
       unsubscribeRemoved();
+      unsubscribeDuo();
       unsubscribeGitRisk();
       unsubscribeSettings();
     };
@@ -822,13 +876,12 @@ export function App(): React.JSX.Element {
     return () => { active = false; };
   }, [showToast, surfacesMounted]);
 
-  const duoMediaSource = duoView.reply?.state.role === "guest" && duoView.reply.state.documentSync
-    ? (duoView.reply.state.workspaceId ?? "guest")
-    : "local";
+  const duoMediaSource = documentId || "local";
 
   useEffect(() => {
     // HOME media remains deferred until after the first stable frame, then follows settings changes.
     if (!surfacesMounted) return;
+    if (!settingsReady) return;
     const path = settings.mediaPath;
     if (!path) {
       setMediaData(null);
@@ -845,7 +898,7 @@ export function App(): React.JSX.Element {
       setMediaData,
       duoMediaSource !== "local"
     );
-  }, [settings.mediaPath, surfacesMounted, duoMediaSource]);
+  }, [settings.mediaPath, surfacesMounted, duoMediaSource, settingsReady]);
 
   useEffect(() => {
     const browserApi = window.canvasTTY.browser;
@@ -1079,14 +1132,20 @@ export function App(): React.JSX.Element {
     hermesProfile?: string | null
   ): Promise<SessionSnapshot> => {
     const currentSettings = settingsRef.current;
-    const duoRole = duoWorkspace.get().reply?.state.role;
-    if (isContainerEnvironment(environment) && duoRole && duoRole !== "idle") throw new Error(t(currentSettings.locale, "containerLocalOnly"));
-    if ((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && (duoWorkspace.get().reply?.state.role === "guest" || duoWorkspace.get().reply?.state.demo))) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
+    const workspace = duoWorkspace.get().reply?.state;
+    if ((workspace?.workspaceId ?? "") !== (duoView.reply?.state.workspaceId ?? "")
+      || (workspace?.role ?? "idle") !== (duoView.reply?.state.role ?? "idle")) {
+      throw new Error("Duo workspace changed.");
+    }
+    if (isContainerEnvironment(environment) && workspace && workspace.role !== "idle") {
+      throw new Error(t(currentSettings.locale, "containerLocalOnly"));
+    }
+    if (workspace && workspace.role !== "idle" && (workspace.role === "guest" || !workspace.fullCanvas || workspace.demo)) {
       const existing=duoWorkspace.get().reply?.snapshot?.cards ?? [];
       const cardSize = DEFAULT_SESSION_SIZE;
       const position = requestedCenter
         ? centeredWindowPosition(requestedCenter, cardSize)
-        : duoWorkspace.get().reply?.state.documentSync
+        : workspace.documentSync
           ? findNearHomeSessionPosition(
               { position: { x: 0, y: 0 }, size: homeGridPixelSize(currentSettings.homeGridSize) },
               [
@@ -1101,6 +1160,7 @@ export function App(): React.JSX.Element {
             )
           : { x: existing.length ? Math.max(...existing.map(c=>c.position.x+c.size.width))+40 : 80, y: 80 };
       const shared=await terminalApi.create({provider,profile,cwd,position,role});
+      if (duoWorkspace.get().reply?.state.workspaceId !== workspace.workspaceId) return shared;
       setActiveSessionId(shared.id);isHomeCamera.current=false;setCamera(focusCamera(shared.position,shared.size));
       return shared;
     }
@@ -1128,23 +1188,23 @@ export function App(): React.JSX.Element {
       : { position, size: cardSize };
     if (reservation) pendingSessionPlacements.current.push(reservation);
     try {
-      const session = await terminalApi.create({
+      const session = await window.canvasTTY.terminal.create({
         provider, profile, cwd, position, role, ...(launchOptions ? { launchOptions } : {}),
         ...(environment ? { environment } : {}),
         ...(provider === "hermes" && hermesProfile ? { hermesProfile } : {}),
         ...(initial ?? {})
       });
       const sizedSession = pixelSkin ? { ...session, size: { ...cardSize } } : session;
-      if (pixelSkin) terminalApi.setBounds(session.id, { position, size: sizedSession.size });
-      sessionsRef.current = upsertSnapshot(sessionsRef.current, sizedSession);
+      if (pixelSkin) window.canvasTTY.terminal.setBounds(session.id, { position, size: sizedSession.size });
       setSessions((current) => upsertSnapshot(current, sizedSession));
+      if (duoWorkspace.get().reply?.state.role === "guest") return sizedSession;
+      sessionsRef.current = upsertSnapshot(sessionsRef.current, sizedSession);
       setActiveSessionId(session.id);
-      if (duoWorkspace.get().reply?.state.role !== "guest") {
-        await saveSettings({
-          lastDirectory: cwd,
-          ...(provider === "hermes" && hermesProfile ? { lastHermesProfile: hermesProfile } : {})
-        });
-      }
+      await saveSettings({
+        lastDirectory: cwd,
+        ...(provider === "hermes" && hermesProfile ? { lastHermesProfile: hermesProfile } : {})
+      });
+      if (duoWorkspace.get().reply?.state.role === "guest") return sizedSession;
       isHomeCamera.current = false;
       setCamera(focusCamera(position, sizedSession.size));
       return sizedSession;
@@ -1153,7 +1213,7 @@ export function App(): React.JSX.Element {
         pendingSessionPlacements.current = pendingSessionPlacements.current.filter((item) => item !== reservation);
       }
     }
-  }, [saveSettings]);
+  }, [duoView.reply?.state.role, duoView.reply?.state.workspaceId, saveSettings, terminalApi]);
 
   const openTerminal = useCallback(async (position?: Point): Promise<void> => {
     const state = duoWorkspace.get().reply?.state;
@@ -1230,7 +1290,8 @@ export function App(): React.JSX.Element {
     if (resume?.cardId && environment && isContainerEnvironment(environment)) {
       const state = duoWorkspace.get().reply?.state;
       if (state && state.role !== "idle") throw new Error(t(settings.locale, "containerLocalOnly"));
-      const card = await terminalApi.restart(resume.cardId, { resume: true, container: { target: environment.kind, threadId: resume.threadId } });
+      const card = await window.canvasTTY.terminal.restart(resume.cardId, { resume: true, container: { target: environment.kind, threadId: resume.threadId } });
+      if (duoWorkspace.get().reply?.state.role === "guest") return;
       setActiveSessionId(card.id);
       isHomeCamera.current = false;
       setCamera(focusCamera(card.position, card.size));
@@ -1249,7 +1310,7 @@ export function App(): React.JSX.Element {
     } catch (error) {
       showToast(error instanceof Error ? error.message : t(settings.locale, "restartFailed"));
     }
-  }, [settings.locale, showToast]);
+  }, [settings.locale, showToast, terminalApi]);
 
   const acknowledgeDanger = useCallback(async (provider: AgentProviderId): Promise<void> => {
     if (settings.acknowledgedDangerousProfiles.includes(provider)) return;
@@ -1308,7 +1369,7 @@ export function App(): React.JSX.Element {
       ? { ...session, position: bounds.position, size: bounds.size }
       : session));
     terminalApi.setBounds(id, bounds);
-  }, []);
+  }, [terminalApi]);
 
   const toggleSessionFullscreen = useCallback((id: string): void => {
     if (fullscreenSessionId === id) {
@@ -1331,9 +1392,11 @@ export function App(): React.JSX.Element {
     }
   }, [fullscreenSessionId, sessions]);
 
+  const moveVisibleSession = duoGuest ? terminalApi.setBounds : changeSessionBounds;
   const previousBorderSkin = useRef<AppSettings["terminalBorderSkin"] | null>(null);
   useEffect(() => {
     if (!ready) return;
+    if (duoGuest) { previousBorderSkin.current = null; return; }
     const previous = previousBorderSkin.current;
     previousBorderSkin.current = settings.terminalBorderSkin;
     // Expand only when entering pixel styling; preserve restored and manually resized bounds.
@@ -1345,7 +1408,7 @@ export function App(): React.JSX.Element {
     for (const { id, bounds } of expanded) changeSessionBounds(id, bounds);
     const active = expanded.find(({ id }) => id === activeSessionId);
     if (active && !isHomeCamera.current) setCamera(focusCamera(active.bounds.position, active.bounds.size));
-  }, [activeSessionId, changeSessionBounds, ready, sessions, settings.terminalBorderSkin]);
+  }, [activeSessionId, changeSessionBounds, duoGuest, ready, sessions, settings.terminalBorderSkin]);
 
   const changePluginCanvasBounds = useCallback((id: string, bounds: SessionBounds): void => {
     const pluginCanvas = settingsRef.current.pluginCanvas.map((instance) => instance.id === id
@@ -1425,16 +1488,10 @@ export function App(): React.JSX.Element {
         y: bounds.position.y - previous.position.y
       };
       if (delta.x !== 0 || delta.y !== 0) {
-        const movedSessions = sessions.map((session) => {
-          if (!boundsInsideRegion(session, previous)) return session;
-          const moved = translateBounds(session, delta);
-          pendingSessionBoundsRef.current.set(session.id, {
-            bounds: { position: { ...moved.position }, size: { ...moved.size } },
-            expiresAt: Date.now() + 2_000
-          });
-          terminalApi.setBounds(session.id, moved);
-          return { ...session, ...moved };
-        });
+        // The visible cards may be a host's selection or an entirely different guest workspace.
+        for (const session of sessions) {
+          if (boundsInsideRegion(session, previous)) moveVisibleSession(session.id, translateBounds(session, delta));
+        }
         const pluginCanvas = settingsRef.current.pluginCanvas.map((instance) => {
           if (!boundsInsideRegion(instance, previous)) return instance;
           const moved = translateBounds(instance, delta);
@@ -1454,7 +1511,6 @@ export function App(): React.JSX.Element {
           if (boundsInsideRegion(material, previous)) materials.setBounds(material.id, translateBounds(material, delta));
         }
 
-        setSessions(movedSessions);
         patch.pluginCanvas = pluginCanvas;
         patch.browserCanvas = browserCanvas;
         patch.stickyNotes = stickyNotes;
@@ -1466,7 +1522,7 @@ export function App(): React.JSX.Element {
     settingsRef.current = { ...settingsRef.current, ...patch };
     setSettings((current) => ({ ...current, ...patch }));
     void saveSettings(patch);
-  }, [materials, saveSettings, sessions]);
+  }, [materials, moveVisibleSession, saveSettings, sessions]);
 
   const reportMaterialsAdded = useCallback((result: MaterialsAddResult): void => {
     if (!addResultNeedsNotice(result)) return;
@@ -1898,7 +1954,7 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     if (!ready) return;
-    const workspace=duoGuest&&duoDocument?duoView.reply?.state.workspaceId??'':'local';
+    const workspace = documentId || "local";
     if(fileRuntimeWorkspace.current!==workspace){fileRuntimeWorkspace.current=workspace;fileRuntimeSpecs.current.clear();}
     const ids=new Set(settings.fileCards.map(card=>card.id));
     for(const id of fileRuntimeSpecs.current.keys())if(!ids.has(id)){
@@ -1910,7 +1966,7 @@ export function App(): React.JSX.Element {
       if(fileRuntimeSpecs.current.get(card.id)===spec)continue;
       fileRuntimeSpecs.current.set(card.id,spec);releaseFileCardRoot(card.id);void restoreFileCard(card);
     }
-  }, [ready,settings.fileCards,duoGuest,duoDocument,duoView.reply?.state.workspaceId,releaseFileCardRoot,restoreFileCard]);
+  }, [ready, settings.fileCards, documentId, releaseFileCardRoot, restoreFileCard]);
 
   const changeFileCardBounds = useCallback((id: string, bounds: SessionBounds): void => {
     updateFileCard(id, { position: bounds.position, size: bounds.size });
@@ -2137,7 +2193,7 @@ export function App(): React.JSX.Element {
     void terminalApi.dispose(id, keepEnvironmentData === undefined ? undefined : { keepEnvironmentData }).catch(error => showToast(String(error)));
     setCloseRequestedSessionId((current) => current === id ? null : current);
     setFullscreenSessionId((current) => current === id ? null : current);
-    if (duoWorkspace.get().reply?.state.role === "guest") return;
+    if (duoGuest) return;
     setSessions((current) => current.filter((session) => session.id !== id));
     setSettings((current) => {
       if (!current.terminalBackgroundOverrides[id]) return current;
@@ -2146,7 +2202,7 @@ export function App(): React.JSX.Element {
     });
     setActiveSessionId((current) => current === id ? null : current);
     setRenamingSessionId((current) => current === id ? null : current);
-  }, []);
+  }, [duoGuest, showToast, terminalApi]);
 
   const focusSession = useCallback((session: Pick<SessionSnapshot, "id" | "position" | "size">): void => {
     setBrowserSelected(false);
@@ -2164,8 +2220,8 @@ export function App(): React.JSX.Element {
     if ("error" in result) throw new Error(result.error.message);
     const { session, reused: alreadyOpen } = result;
     const sized = pixelSkin && !alreadyOpen ? { ...session, size: { ...size } } : session;
-    if (pixelSkin && !alreadyOpen) terminalApi.setBounds(session.id, { position: session.position, size });
-    sessionsRef.current = upsertSnapshot(sessionsRef.current, sized);
+    if (pixelSkin && !alreadyOpen) window.canvasTTY.terminal.setBounds(session.id, { position: session.position, size });
+    if (duoWorkspace.get().reply?.state.role !== "guest") sessionsRef.current = upsertSnapshot(sessionsRef.current, sized);
     setSessions((sessions) => upsertSnapshot(sessions, sized));
     if (!alreadyOpen && session.status === "failed") throw new Error(session.failureDetails || "The conversation could not be resumed. Check the terminal card.");
     return sized;
@@ -2174,12 +2230,12 @@ export function App(): React.JSX.Element {
   const renameSession = useCallback(async (id: string, title: string): Promise<void> => {
     try {
       const metadata = await terminalApi.rename(id, title);
-      if (duoWorkspace.get().reply?.state.role === "guest") return;
+      if (duoGuest) return;
       setSessions((current) => upsertSession(current, metadata));
     } catch {
       showToast(t(settings.locale, "renameFailed"));
     }
-  }, [settings.locale, showToast]);
+  }, [duoGuest, settings.locale, showToast, terminalApi]);
 
   const changeCamera = useCallback((nextCamera: CameraState): void => {
     isHomeCamera.current = false;
@@ -2787,7 +2843,7 @@ export function App(): React.JSX.Element {
         windowDialogOpen={windowDialogOpen}
         onOpenChange={changeUsageHistoryOpen}
       />
-      {ready && <Suspense fallback={null}><CanvasDuo titlebarSlot={titlebarActions} locale={settings.locale}
+      {bootReady && <Suspense fallback={null}><CanvasDuo titlebarSlot={titlebarActions} locale={settings.locale}
         fullscreenHud={fullscreenHud}
         windowDialogOpen={windowDialogOpen}
         defaultSharedFolder={settings.lastDirectory}
@@ -2798,7 +2854,7 @@ export function App(): React.JSX.Element {
         {!ready && <div className="loading-screen"><span>{t(settings.locale, "loading")}</span></div>}
         {ready && duoFullCanvas && duoGuest && !duoDocument && <Suspense fallback={null}><DuoCanvasSurface locale={settings.locale} /></Suspense>}
         {ready && !(duoFullCanvas && duoGuest && !duoDocument) && <WorkspaceCanvas
-          key={duoActive ? `duo-${duoView.reply?.state.workspaceId}` : "local-workspace"}
+          key={duoActive ? `duo-${duoView.reply?.state.role}-${duoView.reply?.state.workspaceId}` : "local-workspace"}
           sharedWorkspace={duoActive}
           onBrowserHudChange={setWorkspaceHud}
           onHomeTimeEditorPresenceChange={setClockEditorPresent}
@@ -2806,7 +2862,7 @@ export function App(): React.JSX.Element {
           sharedDocument={duoDocument}
           duoSharedFolders={duoSharedFolders}
           duoCursorEnabled={duoCursorEnabled}
-          terminalRuntime={terminalApi}
+          terminalRuntime={duoGuest ? terminalApi : window.canvasTTY.terminal}
           surfacesMounted={surfacesMounted}
           settings={duoRestricted ? { ...workspaceSettings, browserCanvas:null, pluginCanvas:[], fileCards:[], stickyNotes:[], canvasRegions:[], homeLauncherProviders:[], canvasLauncherItems:["terminal"], radialLauncherItems:["terminal","settings"] } : workspaceSettings}
           backgroundsSuspended={backgroundsSuspended || designDisabled}
@@ -2864,7 +2920,7 @@ export function App(): React.JSX.Element {
           onRenameSession={renameSession}
           onRenameEnd={() => setRenamingSessionId(null)}
           onCloseRequestHandled={() => setCloseRequestedSessionId(null)}
-          onSessionBoundsChange={changeSessionBounds}
+          onSessionBoundsChange={moveVisibleSession}
           onRestartSession={restartSession}
           onDisposeSession={disposeSession}
           onBrowserBoundsChange={changeBrowserBounds}

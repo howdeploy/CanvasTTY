@@ -1,5 +1,5 @@
 import "./canvasDuo.css";
-import { duoWorkspace, useDuoWorkspace } from "./duoWorkspaceRuntime";
+import { duoWorkspace, useDuoConnection } from "./duoWorkspaceRuntime";
 import { createPortal } from "react-dom";
 import { CanvasHudPanel } from "../workspace/CanvasHudPanel";
 import { openHudDialog, useHudActionButton } from "../workspace/browserHudFocus";
@@ -70,7 +70,7 @@ export default function CanvasDuo({
   const [sharedFolders, setSharedFolders] = useState<string[]>(() => (defaultSharedFolder ? [defaultSharedFolder] : []));
   const [demoRole, setDemoRole] = useState<"guest" | "host">("guest");
   const [invite, setInvite] = useState("");
-  const workspace = useDuoWorkspace();
+  const workspace = useDuoConnection();
   const [fullCanvas, setFullCanvas] = useState(true);
   const [manage, setManage] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -196,6 +196,9 @@ export default function CanvasDuo({
     setBusy(true);
     setError("");
     try {
+      if (command.action === "switch-canvas" && command.personal && workspace.connected) {
+        void window.canvasTTY.duo.command({ action: "focus", design: cursorDesign, nickname: cursorNickname }).catch(() => undefined);
+      }
       const reply = await window.canvasTTY.duo.command(command);
       apply(reply);
       if (command.action === "host" && reply.state.invites[0]) {
@@ -205,7 +208,7 @@ export default function CanvasDuo({
         setCopied(true);
         setTimeout(() => setCopied(false), 2500);
       }
-      if (command.action === "join" || command.action === "host" || command.action === "demo") changeOpen(false);
+      if (command.action === "join" || command.action === "host" || command.action === "demo" || command.action === "switch-canvas") changeOpen(false);
       return true;
     } catch (e) {
       if (active.current) setError(e instanceof Error ? e.message : String(e));
@@ -251,7 +254,8 @@ export default function CanvasDuo({
   const cursorDesignLabel = ru ? "Дизайн курсора" : "Cursor design";
   const selectedCursorDesign = cursorDesign ?? defaultDuoCursorDesign(state.role === "idle" ? demoRole : state.role);
   const nextNickname = normalizeDuoCursorNickname(nicknameDraft ?? cursorNickname) ?? "";
-  const sharedFullCanvas = sharedActive && workspace.reply?.state.fullCanvas === true;
+  const personal = state.personalCanvas === true;
+  const sharedFullCanvas = sharedActive && !personal && workspace.reply?.state.fullCanvas === true;
   const launchLabel = status ? `Duo · ${status}` : "Duo";
   const participants = state.participants ?? shared?.participants;
   const hostName = participants?.host
@@ -344,7 +348,26 @@ export default function CanvasDuo({
     </button>
   );
 
-  const banner = sharedActive && (
+  const workspaceId = state.workspaceId;
+  const switchCanvas = state.role === "guest" && workspaceId && (
+    <button
+      type="button"
+      className="duo-info-banner__btn duo-info-banner__btn--switch"
+      disabled={busy}
+      onClick={() => void run({ action: "switch-canvas", workspaceId, personal: !personal })}
+      title={personal
+        ? (ru ? "Открыть общий Canvas" : "Open the shared canvas")
+        : (ru ? "Перейти на свой Canvas без отключения от Duo" : "Open your canvas and stay connected to Duo")}
+    >
+      {personal ? (ru ? "Вернуться в Duo" : "Return to Duo") : (ru ? "Мой Canvas" : "My canvas")}
+    </button>
+  );
+  const banner = sharedActive && (personal ? (
+    <aside className="duo-info-banner" role="status" aria-label={launchLabel}>
+      <span className="duo-status-dot" data-connected={workspace.connected} title={bannerStatus} />
+      {switchCanvas}
+    </aside>
+  ) : (
     <aside data-canvas-wheel-priority="local" className="duo-info-banner" role="status" aria-label={ru ? "Статус сессии Duo" : "Duo session status"}>
       <span className="duo-info-banner__item duo-info-banner__status">
         <span className="duo-status-dot" data-connected={workspace.connected} aria-hidden="true" />
@@ -391,6 +414,7 @@ export default function CanvasDuo({
           <span className="duo-info-banner__sep" aria-hidden="true" />
         </>
       )}
+      {switchCanvas}
       <button
         type="button"
         className="duo-info-banner__btn duo-info-banner__btn--danger"
@@ -400,8 +424,8 @@ export default function CanvasDuo({
         {ru ? "Отключиться" : "Disconnect"}
       </button>
     </aside>
-  );
-  const chat = sharedActive && (
+  ));
+  const chat = sharedActive && !personal && (
     <aside data-canvas-wheel-priority="local" onKeyDown={event => {
       if (!chatOpen || event.defaultPrevented || event.key !== "Escape") return;
       event.preventDefault();
@@ -574,6 +598,14 @@ export default function CanvasDuo({
             </header>
 
             <div className="settings-panel__content duo-panel__body" data-role={state.role}>
+              {switchCanvas && (
+                <section className="duo-section">
+                  <p>{personal
+                    ? (ru ? "Открыт ваш Canvas. Подключение к Duo сохранено." : "Your canvas is open. Duo is still connected.")
+                    : (ru ? "Можно работать на своём Canvas и вернуться в Duo без повторного подключения." : "Work on your own canvas and return to Duo without reconnecting.")}</p>
+                  {switchCanvas}
+                </section>
+              )}
               {state.role === "guest" && state.fullCanvas && (
                 <section className="duo-section">
                   <h3>{ru ? "Доступ к холсту" : "Canvas access"}</h3>

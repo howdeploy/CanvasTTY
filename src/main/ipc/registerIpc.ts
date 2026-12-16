@@ -372,7 +372,10 @@ export function registerIpc(ipcMain: IpcRegistrar, {
       const window = getMainWindow();
       if (window && !window.isDestroyed()) window.webContents.send(IPC.settingsChanged, updated);
     }).catch((error) => console.warn("CanvasTTY project history could not be saved.", error));
-  }, () => duo.state().role !== "guest");
+  }, () => {
+    const state = duo.state();
+    return state.role !== "guest" || state.personalCanvas === true;
+  });
   let authorThemes: AuthorThemeService | undefined;
   const authorThemeService = () => authorThemes ??= new AuthorThemeService(
     app.isPackaged ? join(process.resourcesPath, "appearance-presets") : join(app.getAppPath(), "assets"),
@@ -393,7 +396,7 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     const updated = await authorThemeService().apply(id, () => {
       const state = duo.state();
-      return state.role !== "guest" || !state.documentSync;
+      return state.role !== "guest" || state.personalCanvas === true || !state.documentSync;
     });
     const window = getMainWindow();
     if (window && !window.isDestroyed()) window.webContents.send(IPC.settingsChanged, updated);
@@ -401,11 +404,12 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   });
   setDuoAssetProxy(async request=>{
     const state = duo.state();
-    if (state.role !== 'guest' || !state.documentSync) return null;
+    if (state.role !== 'guest' || state.personalCanvas || !state.documentSync) return null;
     const call = async (channel: string, args: unknown[]) => {
-      if (duo.state().workspaceId !== state.workspaceId) throw Error('Duo workspace changed.');
+      const current = duo.state();
+      if (current.personalCanvas || current.workspaceId !== state.workspaceId) throw Error('Duo workspace changed.');
       const reply = await duo.command({action:'resource', channel, args});
-      if (reply.state.workspaceId !== state.workspaceId) throw Error('Duo workspace changed.');
+      if (reply.state.personalCanvas || reply.state.workspaceId !== state.workspaceId) throw Error('Duo workspace changed.');
       return reply.snapshot?.result;
     };
     try{
@@ -434,7 +438,7 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   ipcMain.handle(IPC.duoUploadFiles, async(event,paths:unknown)=>{
     assertMainRenderer(event,getMainWindow);
     const workspace=duo.state().workspaceId;
-    const authorized=()=>{const state=duo.state();return state.role==='guest'&&state.status==='connected'&&state.manage===true&&state.documentSync===true&&state.workspaceId===workspace;};
+    const authorized=()=>{const state=duo.state();return state.role==='guest'&&!state.personalCanvas&&state.status==='connected'&&state.manage===true&&state.documentSync===true&&state.workspaceId===workspace;};
     return sendDuoFiles(paths,async args=>{
       if(!authorized())throw Error('Duo: connection or permission changed.');
       const reply=await duo.command({action:'resource',channel:'file-upload',args});
@@ -1356,9 +1360,9 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   });
   // Fire-and-forget, like the other stream-reporting channels: a malformed
   // report is ignored rather than rejecting into the renderer.
-  ipcMain.on(IPC.terminalSetVisible, (event, id: unknown, visible: unknown) => {
+  ipcMain.on(IPC.terminalSetVisible, (event, id: unknown, visible: unknown, detached?: unknown) => {
     if (!isMainRenderer(event, getMainWindow) || typeof id !== "string" || typeof visible !== "boolean") return;
-    terminals.setVisible(id, visible);
+    terminals.setVisible(id, visible, !visible && detached === true);
   });
   ipcMain.on(IPC.terminalOutputParsed, (event, id: unknown, outputOffset: unknown) => {
     if (!isMainRenderer(event, getMainWindow) || typeof id !== "string" || typeof outputOffset !== "number") return;

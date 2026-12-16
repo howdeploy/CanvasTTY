@@ -146,7 +146,19 @@ const api: CanvasTTYApi = {
     update: (patch: Partial<AppSettings>) => invoke(IPC.settingsUpdate, patch),
     setProjectFavorite: (key, favorite) => invoke(IPC.settingsProjectFavorite, key, favorite),
     projectEnvironmentKey: (environment) => invoke(IPC.settingsProjectEnvironment, environment),
-    onChanged: (listener: (settings: AppSettings) => void) => subscribe(IPC.settingsChanged, listener)
+    onChanged: listener => {
+      let workspace = "";
+      const apply = (settings: AppSettings): void => {
+        const next = documentRouter.settingsWorkspace();
+        const changed = next !== workspace;
+        workspace = next;
+        listener(settings, changed ? next : undefined);
+      };
+      const off = subscribe(IPC.settingsChanged, apply);
+      const current = documentRouter.currentProjection();
+      if (current) apply(current);
+      return off;
+    }
   },
   authorThemes: {
     list: () => invoke(IPC.authorThemesList),
@@ -398,7 +410,7 @@ const api: CanvasTTYApi = {
     rename: (id: string, title: string) => invoke(IPC.terminalRename, id, title),
     setRestore: (id: string, restore: boolean) => invoke(IPC.terminalSetRestore, id, restore),
     dispose: (id: string, options?: { keepEnvironmentData?: boolean }) => invoke(IPC.terminalDispose, id, options),
-    setVisible: (id: string, visible: boolean) => send(IPC.terminalSetVisible, id, visible),
+    setVisible: (id, visible, detached) => send(IPC.terminalSetVisible, id, visible, detached),
     acknowledgeOutput: (id: string, outputOffset: number) => send(IPC.terminalOutputParsed, id, outputOffset),
     onData: (listener: (event: TerminalDataEvent) => void, id?: string) => terminalData.subscribe(listener, id),
     onSession: (listener: (event: SessionEvent) => void) => subscribe(IPC.terminalSession, listener),

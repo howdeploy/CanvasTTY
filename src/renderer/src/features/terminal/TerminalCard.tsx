@@ -1,5 +1,6 @@
 import { useSyncExternalStore as useDuoStore } from "react";
-import { duoWorkspace } from "../duo/duoWorkspaceRuntime";
+import { duoWorkspace, followDuoTerminalGrid } from "../duo/duoWorkspaceRuntime";
+import type { DuoTerminalGrid } from "../../../../shared/canvasDuo";
 import { isContainerEnvironment } from "../../../../shared/containerTargets";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { TerminalBackgroundId } from "../../../../shared/terminalBackground";
@@ -60,7 +61,7 @@ import {
   shouldSelectCodexDraft,
   shouldSendTerminalLineBreak
 } from "./terminalShortcuts";
-import { attachTerminalRedrawViewport, fitTerminalPreservingViewport } from "./terminalViewport";
+import { attachTerminalRedrawViewport, fitTerminalPreservingViewport, scaleTerminalGrid } from "./terminalViewport";
 import { attachTerminalOutput, createTerminalDeliveryGate } from "./terminalOutput";
 import { terminalWriteScheduler } from "./terminalWriteScheduler";
 import { surfaceIsLive, surfaceLifecycle, type SurfaceGate } from "../workspace/surfaceLifecycle";
@@ -622,6 +623,11 @@ function TerminalCardView({
   useEffect(() => {
     const host = terminalHost.current;
     if (!host) return;
+    let hostGrid: DuoTerminalGrid | undefined;
+    const detachGrid = followDuoTerminalGrid(session.id, (grid) => {
+      hostGrid = grid;
+      fitRef.current?.();
+    });
 
     const openFile = (event: MouseEvent, reference: string): void => {
       event.preventDefault();
@@ -816,7 +822,7 @@ function TerminalCardView({
             host.style.setProperty("--pinned-input-height", `calc(${nextRows} * 1.2em)`);
             pinnedInput.style.setProperty("--pinned-row-count", String(nextRows));
           }
-          if (layoutChanged) {
+          if (layoutChanged && !pinnedInput.style.transform) {
             pinnedInput.style.left = "0px";
             pinnedInput.style.width = `${width}px`;
           }
@@ -858,6 +864,7 @@ function TerminalCardView({
 
       ghosttySurface = new GhosttyTerminalSurface({
         host,
+        getFixedGrid: () => hostGrid,
         initialCols: INITIAL_TERMINAL_COLS,
         initialRows: INITIAL_TERMINAL_ROWS,
         fontFamily: resolveMonoFont(),
@@ -882,7 +889,7 @@ function TerminalCardView({
           terminalRuntime.input(session.id, data, isReply);
         },
         onResize: (cols, rows) => {
-          reportGrid(cols, rows);
+          if (!hostGrid) reportGrid(cols, rows);
           invalidatePinnedLayout();
         },
         onTitleChange: (title) => setOscTitle(title),
@@ -943,6 +950,7 @@ function TerminalCardView({
 
       return () => {
         fitRef.current = null;
+        detachGrid();
         unsubscribe();
         if (terminalWriterRef.current === outputWriter.write) terminalWriterRef.current = null;
         outputWriter.dispose();
@@ -1055,7 +1063,7 @@ function TerminalCardView({
           host.style.setProperty("--pinned-input-height", `calc(${nextRows} * 1.2em)`);
           pinnedInput.style.setProperty("--pinned-row-count", String(nextRows));
         }
-        if (layoutChanged) {
+        if (layoutChanged && !pinnedInput.style.transform) {
           pinnedInput.style.left = `${left}px`;
           pinnedInput.style.width = `${width}px`;
         }
@@ -1131,7 +1139,7 @@ function TerminalCardView({
       terminalRuntime.resize(session.id, cols, rows);
     };
     const resize = terminal.onResize(({ cols, rows }) => {
-      reportGrid(cols, rows);
+      if (!hostGrid) reportGrid(cols, rows);
       invalidatePinnedLayout();
     });
     const pool = webglContextPool();
@@ -1155,18 +1163,36 @@ function TerminalCardView({
       // Same locale capture as the notice above: this effect is scoped to the session.
       (missing) => t(locale, "terminalReplayTrimmed").replace("{count}", String(missing))
     );
-    const fit = (): void => {
-      try {
-        const dimensions = fitAddon.proposeDimensions();
-        if (!dimensions || !Number.isFinite(dimensions.cols) || !Number.isFinite(dimensions.rows)) return;
-        fitTerminalPreservingViewport(terminal, () => fitAddon.fit());
-        reportGrid(terminal.cols, terminal.rows);
+    const guestGrid = duoWorkspace.get().reply?.state.role === "guest";
+    if (guestGrid) {
+      fitRef.current = () => {
+        if (!hostGrid) return;
+        const { cols, rows } = hostGrid;
+        if (terminal.cols !== cols || terminal.rows !== rows) {
+          fitTerminalPreservingViewport(terminal, () => terminal.resize(cols, rows));
+        }
+        if (screen && terminal.element && screen.clientWidth && screen.clientHeight) {
+          // Same scrollbar allowance as xterm's FitAddon.
+          const gutter = terminal.options.overviewRuler?.width || 14;
+          scaleTerminalGrid(host, terminal.element, screen.clientWidth, screen.clientHeight, gutter);
+        }
         invalidatePinnedLayout();
-      } catch {
-        // A hidden semantic-zoom surface has no measurable rows yet.
-      }
-    };
-    fitRef.current = fit;
+      };
+    } else {
+      const fit = (): void => {
+        try {
+          const dimensions = fitAddon.proposeDimensions();
+          if (!dimensions || !Number.isFinite(dimensions.cols) || !Number.isFinite(dimensions.rows)) return;
+          fitTerminalPreservingViewport(terminal, () => fitAddon.fit());
+          reportGrid(terminal.cols, terminal.rows);
+          invalidatePinnedLayout();
+        } catch {
+          // A hidden semantic-zoom surface has no measurable rows yet.
+        }
+      };
+      fitRef.current = fit;
+    }
+    const fit = fitRef.current;
     terminal.attachCustomKeyEventHandler((event) => handleTerminalKeyEvent(event, {
       hasSelection: () => terminal.hasSelection(),
       getSelection: () => terminal.getSelection(),
@@ -1206,6 +1232,7 @@ function TerminalCardView({
       pool.viewportChanged();
     });
     resizeObserver.observe(host);
+    if (screen && guestGrid) resizeObserver.observe(screen);
     // Renderer choice: the pool decides which on-screen cards draw with WebGL; the rest keep the DOM renderer.
     const unregisterWebgl = pool.register(session.id, {
       measure: () => host.checkVisibility({ visibilityProperty: true }) ? host.getBoundingClientRect() : null,
@@ -1243,6 +1270,7 @@ function TerminalCardView({
     return () => {
       // No refit on the way out: the card is going away, its PTY size must not change.
       fitRef.current = null;
+      detachGrid();
       restoreRendererTransition();
       unregisterWebgl();
       cancelAnimationFrame(frame);

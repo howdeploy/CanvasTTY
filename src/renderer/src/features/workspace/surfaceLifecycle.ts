@@ -56,7 +56,7 @@ export interface SurfaceGate {
  * (the producer's default may differ from the surface's first state); repeating the same liveness is free;
  * disposing a live surface applies "not live" once.
  */
-export function createSurfaceGate(apply: (live: boolean) => void): SurfaceGate {
+export function createSurfaceGate(apply: (live: boolean) => void, detach?: () => void): SurfaceGate {
   let state: SurfaceLifecycle = "mounted";
   let applied: boolean | null = null;
   let disposed = false;
@@ -77,7 +77,8 @@ export function createSurfaceGate(apply: (live: boolean) => void): SurfaceGate {
       if (disposed) return;
       disposed = true;
       state = "mounted";
-      if (applied !== false) apply(false);
+      if (detach) detach();
+      else if (applied !== false) apply(false);
       applied = false;
     }
   };

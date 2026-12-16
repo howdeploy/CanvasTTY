@@ -36,7 +36,7 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
   };
   const acceptNow=async(reply:DuoReply):Promise<DuoReply>=>{
     demo=Boolean(reply.state.demo);
-    if(reply.state.role==='guest'&&reply.state.documentSync){
+    if(reply.state.role==='guest'&&!reply.state.personalCanvas&&reply.state.documentSync){
       const switchedWorkspace = workspace!==reply.state.workspaceId;
       if(switchedWorkspace){matchingPacks=undefined;hostWallpapers=undefined;workspace=reply.state.workspaceId??'';sequence=0;document=null;confirmed=null;pending.length=0;localSettings=await raw(IPC.settingsGet);}
       if(reply.snapshot?.document&&(reply.snapshot.sequence??0)>=sequence){
@@ -50,8 +50,8 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
         }
       }
     }else if(workspace){
-      matchingPacks=undefined;hostWallpapers=undefined;workspace='';document=null;confirmed=null;pending.length=0;sequence=0;demo=false;
       const [settings,materials,browser]=await Promise.all([raw(IPC.settingsGet),raw(IPC.materialsSnapshot),raw(IPC.browserGetState)]);
+      matchingPacks=undefined;hostWallpapers=undefined;workspace='';document=null;confirmed=null;pending.length=0;sequence=0;demo=false;
       localSettings=settings;emit(IPC.settingsChanged,settings);emit(IPC.materialsChanged,materials);emit(IPC.browserState,{snapshot:browser});
       emit(IPC.wallpapersChanged,{});emit(IPC.pixelSkinsChanged,{});
     }
@@ -61,13 +61,17 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
   const accept=(reply:DuoReply):Promise<DuoReply>=>{
     const task=acceptance.catch(()=>undefined).then(()=>acceptNow(reply));acceptance=task;return task;
   };
-  const command=async(command:unknown):Promise<DuoReply>=>accept(await raw(IPC.duoCommand,command));
+  const command=async(command:unknown):Promise<DuoReply>=>{
+    // Let pending card edits settle under the document that owns them.
+    if ((command as { action?: string } | null)?.action === 'switch-canvas') await settingsQueue.catch(() => undefined);
+    return accept(await raw(IPC.duoCommand,command));
+  };
   const readResource=async(channel:string,args:unknown[]):Promise<any>=>{
     const active=workspace;
     const value = await readDuoResource(async (name, parameters) => {
       if (workspace !== active) throw Error('Duo workspace changed.');
       const reply = await raw(IPC.duoCommand, {action:'resource', channel:name, args:parameters}) as DuoReply;
-      if (workspace !== active || reply.state.workspaceId !== active) throw Error('Duo workspace changed.');
+      if (workspace !== active || reply.state.personalCanvas || reply.state.workspaceId !== active) throw Error('Duo workspace changed.');
       return reply.snapshot?.result;
     }, channel, args, channel === IPC.wallpapersRead ? MAX_WALLPAPER_PACKAGE_BYTES : undefined);
     if (workspace !== active) throw Error('Duo workspace changed.');
@@ -117,6 +121,11 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
       if(document&&result?.settings)return {...result,settings:{...result.settings,...document.settings}};
       return result;
     }
+    if (!document && (channel === IPC.settingsGet || channel === IPC.settingsUpdate)) {
+      const settings = await raw(channel, ...args);
+      // A local write can finish after the guest has opened a shared document.
+      return localEvent(IPC.settingsChanged, settings);
+    }
     if(!document)return raw(channel,...args);
     if(channel===IPC.authorThemesApply){
       const active=workspace;
@@ -137,13 +146,19 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
       const task=settingsQueue.catch(()=>undefined).then(async()=>{
         if(workspace!==active)throw Error('Duo workspace changed.');
         if(Object.keys(privatePatch).length)localSettings=await raw(IPC.settingsUpdate,privatePatch);
+        if(workspace!==active)throw Error('Duo workspace changed.');
         if(ops.length)try{
           const reply=await raw(IPC.duoCommand,{action:'document-edit',ops});
+          if (workspace !== active || !pending.includes(edit)) throw Error('Duo workspace changed.');
           pending.splice(pending.indexOf(edit),1);await accept(reply);
         }catch(error){
           const index=pending.indexOf(edit);if(index>=0)pending.splice(index,1);
-          document=project();if(document&&localSettings)emit(IPC.settingsChanged,{...localSettings,...document.settings});throw error;
+          if (workspace === active) {
+            document=project();if(document&&localSettings)emit(IPC.settingsChanged,{...localSettings,...document.settings});
+          }
+          throw error;
         }
+        if(workspace!==active || !document)throw Error('Duo workspace changed.');
         return {...localSettings,...document!.settings};
       });settingsQueue=task;return task;
     }
@@ -192,12 +207,16 @@ export function createDuoDocumentRouter(raw:(channel:string,...args:any[])=>Prom
     if(channel.startsWith('plugins:')||channel===IPC.filesOpenFolder||channel===IPC.dialogPickDirectory||channel===IPC.materialsPick||channel===IPC.materialsPaste||DUO_HOST_ONLY_CHANNELS.has(channel))throw Error('Это действие выполняется хозяином общего Canvas.');
     return raw(channel,...args);
   };
-  return {invoke,resource,accept,localEvent:(channel:string,payload:any):any=>{
+  const localEvent = (channel:string,payload:any):any=>{
     if(!document)return payload;
     if(channel===IPC.settingsChanged){localSettings=payload;return {...payload,...document.settings};}
     if(channel===IPC.materialsChanged)return document.materials;
     if(channel===IPC.browserState)return {snapshot:document.browser};
     return payload;
-  },active:()=>Boolean(document),ignoreSend:(channel:string)=>Boolean(document&&DUO_LOCAL_BROWSER_SENDS.has(channel)),
+  };
+  return {invoke,resource,accept,localEvent,
+    settingsWorkspace: () => document ? workspace : "",
+    currentProjection: () => document && localSettings ? { ...localSettings, ...document.settings } : null,
+    active:()=>Boolean(document),ignoreSend:(channel:string)=>Boolean(document&&DUO_LOCAL_BROWSER_SENDS.has(channel)),
     send:(channel:string,args:unknown[]):boolean=>{if(!document||!DUO_WRITE_CHANNELS.has(channel))return false;void resource(channel,args).catch(error=>emit('duo-document-error',String(error)));return true;}};
 }

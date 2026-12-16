@@ -2132,7 +2132,8 @@ export interface CanvasTTYApi {
     update(patch: Partial<AppSettings>): Promise<AppSettings>;
     setProjectFavorite(key: string, favorite: boolean): Promise<void>;
     projectEnvironmentKey(environment: SessionEnvironmentChoice | null): Promise<string>;
-    onChanged(listener: (settings: AppSettings) => void): () => void;
+    /** A workspace transition carries its document ID (empty for the personal canvas). */
+    onChanged(listener: (settings: AppSettings, workspaceId?: string) => void): () => void;
   };
   authorThemes: {
     list(): Promise<AuthorThemeSummary[]>;
@@ -2349,8 +2350,8 @@ export interface CanvasTTYApi {
     setRestore(id: string, restore: boolean): Promise<SessionMetadata>;
     /** `keepEnvironmentData` answers "Keep environment data?" for a card that runs in a plugin environment. */
     dispose(id: string, options?: { keepEnvironmentData?: boolean }): Promise<void>;
-    /** Report whether the card renders live output; hidden cards keep history but skip streaming. */
-    setVisible(id: string, visible: boolean): void;
+    /** A hidden card still has a parser. A detached card rehydrates from readBuffer on remount. */
+    setVisible(id: string, visible: boolean, detached?: boolean): void;
     /** Confirm an absolute producer offset only after xterm has parsed it. */
     acknowledgeOutput?(id: string, outputOffset: number): void;
     /** With `id`, only that session's output (one context-bridge call per batch instead of one per card). */

@@ -563,7 +563,7 @@ export function App(): React.JSX.Element {
   const [shortcutReferenceOpen, setShortcutReferenceOpen] = useState(false);
   const [usageHistoryOpen, setUsageHistoryOpen] = useState(false);
   const settingsModal = settingsOpen || settingsPresent;
-  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen || closeConfirmOpen || launchProvider === "containers";
+  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen || closeConfirmOpen;
   /** App root outside the canvas transform; overlays portal here to inherit the theme tokens. */
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const [workspaceHud, setWorkspaceHud] = useState<WorkspaceBrowserHud | null>(null);
@@ -2660,7 +2660,7 @@ export function App(): React.JSX.Element {
 
     const handlePointerShortcut = (event: PointerEvent): void => {
       if (topLayerDialogOpen || settingsModal || usageHistoryOpen || handoffRemarkIds !== null) return;
-      if (duoOpen) return;
+      if (duoOpen || launchProvider === "containers") return;
       if (isShortcutCaptureTarget(event.target) || isRenameInputTarget(event.target)) return;
       const action = matchesPointerShortcut(event, settings.shortcuts.home)
         ? "home"

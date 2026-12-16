@@ -1,6 +1,7 @@
 import { codexTerminalComposerReady } from "../codexInput.ts";
 import { codexPromptSubmit } from "../../../shared/codexKeyboard.ts";
 import { containerChoice, delegatedContainerDefaults, isContainerEnvironment } from "../../../shared/containerTargets.ts";
+import { findAgentSessionPosition, type AgentPlacementCanvas } from "../../../shared/sessionPlacement.ts";
 import type { InputDelivery } from "../TerminalManager.ts";
 import { claudeTerminalComposerReady, type PromptDeliveryReceipt } from "../promptDelivery.ts";
 import { kimiComposerReady } from "../kimiInput.ts";
@@ -58,6 +59,7 @@ const SECRET = /^[a-f0-9]{64}$/;
 interface TerminalPort {
   create(request: CreateSessionRequest, options?: { captureResult?: boolean; origin?: "control" }): SessionSnapshot;
   listMetadata(): SessionMetadata[];
+  readonly lastInputSessionId?: string;
   readBuffer(id: string): TerminalBufferSnapshot;
   inputChecked(id: string, text: string): boolean;
   deliverPrompt(id: string, text: string, submit?: boolean, signal?: AbortSignal,
@@ -127,6 +129,7 @@ interface OwnedSession {
 export interface AgentControlGatewayOptions {
   userDataPath: string;
   terminals: TerminalPort;
+  placementCanvas?(): AgentPlacementCanvas;
   pixelSkinPacks?: PixelSkinPackRegistry;
   wallpapers?: WallpaperRegistry;
   settings?: SettingsStore;
@@ -238,7 +241,7 @@ export class AgentControlGateway {
     const temporary = `${connection}.${randomBytes(8).toString("hex")}.tmp`;
     try {
       await writeFile(temporary, JSON.stringify({ v: 1, service: "canvastty-agent-control", instanceId: this.instanceId,
-        endpoint, tokenFile, pid: process.pid }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+        endpoint, tokenFile, pid: process.pid, supportsPlacementSessionId: true }, null, 2) + "\n", { mode: 0o600, flag: "wx" });
       await chmod(temporary, 0o600);
       await rename(temporary, connection);
     } catch (error) {
@@ -552,7 +555,12 @@ export class AgentControlGateway {
     }
     if (request.method === "create" && agent) return this.createSubagent(owner, agent, params);
     if (request.method === "create") {
-      fields(params, ["provider", "cwd", "title", "profile", "model", "effort", "target"]);
+      fields(params, ["provider", "cwd", "title", "profile", "model", "effort", "target", "placementSessionId"]);
+      // Only a geometric hint. Delegation and ownership come from the connection.
+      const { placementSessionId: sourceId = this.options.terminals.lastInputSessionId } = params;
+      if (sourceId !== undefined && (typeof sourceId !== "string" || !ID.test(sourceId))) {
+        throw new ControlError("INVALID_PARAMS", "Invalid placementSessionId.");
+      }
       if (!isControlProvider(params.provider)) throw new ControlError("INVALID_PARAMS", `Unknown agent provider. Run the providers command to see which agents CanvasTTY can launch; provider must be one of: ${CONTROL_PROVIDERS.join(", ")}.`);
       if (!isLaunchProfile(params.profile)) throw new ControlError("INVALID_PARAMS", `Specify an explicit launch profile: ${LAUNCH_PROFILES.join(", ")}.`);
       const provider = params.provider;
@@ -580,7 +588,8 @@ export class AgentControlGateway {
           ...(target !== undefined ? { environment: containerChoice(target) } : {}),
           ...(params.model !== undefined ? { model: params.model as string } : {}),
           ...(params.effort !== undefined ? { effort: params.effort as ReasoningEffort } : {}),
-          position: { x: 1600, y: this.options.terminals.listMetadata().length * 470 } }, { captureResult: capabilities.result, origin: "control" });
+          position: findAgentSessionPosition(this.options.terminals.listMetadata(), sourceId, this.options.placementCanvas?.())
+        }, { captureResult: capabilities.result, origin: "control" });
       } catch (error) {
         if (error instanceof LaunchRefusal) throw new ControlError("REFUSED", error.message);
         throw error;

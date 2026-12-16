@@ -116,6 +116,12 @@ export async function controlRequest({ connectionPath, clientPath, autoRotateCli
       throw new Error("CanvasTTY restarted. Use a new --client-file; old session grants do not carry across app instances.");
     }
   }
+  if (method === "create" && connection.scope !== "session" && connection.supportsPlacementSessionId === true) {
+    const placementSessionId = process.env.CANVASTTY_RUNTIME_TERMINAL_SESSION_ID || process.env.CANVASTTY_TERMINAL_SESSION_ID;
+    if (placementSessionId && /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/.test(placementSessionId)) {
+      params = { placementSessionId, ...params };
+    }
+  }
   const payload = JSON.stringify({ v: 1, id: requestId, instanceId: connection.instanceId,
     token, controller: controller.controller, method, params }) + "\n";
   if (Buffer.byteLength(payload) > 128 * 1024) throw new Error("Control request is too large.");

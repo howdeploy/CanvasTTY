@@ -828,7 +828,19 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // Every delegation (spawn_agent, an orchestrator's own control connection) goes through this one service: the
   // person's limits, profile ceilings, project folder and isolation rules apply the same way to each.
   const managedTerminals = terminalManager;
+  const placementCanvas = () => {
+    const { homeGridSize, pluginCanvas, stickyNotes, fileCards, browserCanvas } = settings.get();
+    return {
+      homeGridSize,
+      occupied: [
+        ...pluginCanvas, ...stickyNotes, ...fileCards,
+        ...(browserCanvas ? [browserCanvas] : []),
+        ...(materialService?.snapshot().materials ?? [])
+      ]
+    };
+  };
   const agentControlService = new AgentControlService(managedTerminals, {
+    placementCanvas,
     limits: () => ({ maxDepth: settings.get().orchestrationMaxDepth, maxSubagents: settings.get().orchestrationMaxSubagents }),
     containment: () => managedTerminals.containment()
   });
@@ -880,7 +892,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
         ? join(process.resourcesPath, "agent-browser", WINDOWS_PIPE_HOST_FILENAME)
         : join(app.getAppPath(), "build", "windows-agent-pipe-host", WINDOWS_PIPE_HOST_FILENAME)
       : undefined;
-    const gateway = new AgentControlGateway({ userDataPath, terminals: terminalManager, pixelSkinPacks, wallpapers, settings,
+    const gateway = new AgentControlGateway({ userDataPath, terminals: terminalManager, pixelSkinPacks, wallpapers, settings, placementCanvas,
       lifecycleEnabled: () => Boolean(runtimeGateway) && settings.get().agentLifecycleHooksEnabled,
       onSettingsChanged: (updated) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.settingsChanged, updated);

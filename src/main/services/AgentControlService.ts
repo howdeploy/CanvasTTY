@@ -10,6 +10,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { PROVIDER_CAPABILITIES } from "../../shared/contracts.ts";
 import { containerChoice } from "../../shared/containerTargets.ts";
+import { findAgentSessionPosition, type AgentPlacementCanvas } from "../../shared/sessionPlacement.ts";
 import { isLaunchProfile, LAUNCH_PROFILES, PROFILE_RANK, profileAvailable, profileCeiling, type LaunchProfile } from "../../shared/autoMode.ts";
 import { isPathInside } from "../../agent-runtime/path-inside.mjs";
 import type { TerminalManager } from "./TerminalManager.ts";
@@ -40,7 +41,6 @@ const MAX_EXIT_LINES = 20;
 const MAX_SCREEN_SOURCE_CHARS = 65_536;
 /** How far before the window's start a control sequence it cuts may begin (an OSC title or hyperlink included). */
 const SEQUENCE_LOOKBACK_CHARS = 4_096;
-const CHILD_POSITION_STEP = { x: 60, y: 60 };
 
 export interface SpawnAgentRequest {
   parentSessionId: string;
@@ -102,6 +102,7 @@ export interface AgentWaitTiming {
 }
 
 export interface AgentControlOptions {
+  placementCanvas?(): AgentPlacementCanvas;
   /** waitFor timing; tests shorten it. */
   waitTiming?: AgentWaitTiming;
   /** The person's delegation limits (Settings → Agents), read at every spawn. */
@@ -198,15 +199,11 @@ export class AgentControlService {
     }
     // A call cancelled before its agent starts launches nothing.
     if (signal?.aborted) return Promise.reject(spawnCanceled());
-    const cascade = children.length;
     const created = this.terminals.create({
       provider: request.provider,
       cwd: cwd.cwd,
       profile: profile.profile,
-      position: {
-        x: parent.position.x + CHILD_POSITION_STEP.x * (cascade + 1),
-        y: parent.position.y + CHILD_POSITION_STEP.y * (cascade + 1)
-      },
+      position: findAgentSessionPosition(this.terminals.listMetadata(), parent.id, this.options.placementCanvas?.()),
       ...(request.title !== undefined ? { title: request.title } : {}),
       role: "subagent",
       parentSessionId: parent.id,

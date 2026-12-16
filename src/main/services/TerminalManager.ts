@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { containerChoice, isContainerEnvironment } from "../../shared/containerTargets.ts";
 import { ContainerRuntime, markEmptyPiSession } from "./ContainerRuntime.ts";
 import { codexPromptSubmit } from "../../shared/codexKeyboard.ts";
+import { DEFAULT_SESSION_SIZE } from "../../shared/sessionPlacement.ts";
 import { ORCHESTRATION_ENV } from "./agent-browser/orchestration-protocol.ts";
 import { connectedLaunchEnvironment } from "../../agent-runtime/launch-environment.mjs";
 import { instrumentShellCodex, resumeShellCodex } from "./shellCodexLaunch.ts";
@@ -121,7 +122,6 @@ export const MAX_UNPARSED_OUTPUT_CHARS = 1_048_576;
 const RESUME_UNPARSED_OUTPUT_CHARS = 262_144;
 /** How long repeated setBounds/rename/etc. calls are coalesced before the session store is rewritten once. */
 const PERSISTENCE_DEBOUNCE_MS = 150;
-const DEFAULT_TERMINAL_SIZE = { width: 700, height: 430 };
 const MIN_TERMINAL_SIZE = { width: 420, height: 260 };
 const MAX_TERMINAL_SIZE = { width: 1_600, height: 1_100 };
 
@@ -288,6 +288,7 @@ export class TerminalManager {
   private codexSessionLauncher?: HelperLaunch;
   private keyboardShortcuts: ShortcutBindings = { ...DEFAULT_SHORTCUTS };
   private readonly sessions = new Map<string, ManagedSession>();
+  private lastLocalInputId?: string;
   private readonly emit: Emit;
   private readonly providerClis: ProviderCliRegistry;
   private readonly agentBrowser?: AgentBrowserLaunchCoordinator;
@@ -884,7 +885,7 @@ export class TerminalManager {
       titleCustomized: Boolean(request.title?.trim()),
       cwd: request.cwd,
       position: request.position,
-      size: DEFAULT_TERMINAL_SIZE,
+      size: DEFAULT_SESSION_SIZE,
       role,
       ...(request.parentSessionId !== undefined ? { parentSessionId: request.parentSessionId } : {}),
       status: initialSessionStatus(request.provider),
@@ -1137,7 +1138,13 @@ export class TerminalManager {
   }
 
   input(id: string, data: string, protocolReply = false): void {
-    this.inputChecked(id, data, protocolReply ? "protocol" : "person");
+    const written = this.inputChecked(id, data, protocolReply ? "protocol" : "person");
+    if (written && !protocolReply) this.lastLocalInputId = id;
+  }
+
+  /** Placement fallback for older control clients that send no terminal id. */
+  get lastInputSessionId(): string | undefined {
+    return this.lastLocalInputId;
   }
 
   /** The card's launch waits for its plugins (or its measured grid): nothing can be written to it yet. */

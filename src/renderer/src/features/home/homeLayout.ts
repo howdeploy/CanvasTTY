@@ -1,8 +1,7 @@
 import type {
   HomeGridSize,
   HomeWidgetPlacement,
-  PluginGridSize,
-  Size
+  PluginGridSize
 } from "../../../../shared/contracts";
 import {
   DEFAULT_HOME_GRID_SIZE,
@@ -163,12 +162,7 @@ export function minimumHomeGridSize(placements: readonly HomeWidgetPlacement[]):
   };
 }
 
-export function homeGridPixelSize(gridSize: HomeGridSize): Size {
-  return {
-    width: gridSize.columns * HOME_GRID_CELL_WIDTH + (gridSize.columns - 1) * HOME_GRID_GAP,
-    height: gridSize.rows * HOME_GRID_CELL_HEIGHT + (gridSize.rows - 1) * HOME_GRID_GAP
-  };
-}
+export { homeGridPixelSize } from "../../../../shared/sessionPlacement.ts";
 
 export const HOME_GRID_COLUMN_STEP = HOME_GRID_CELL_WIDTH + HOME_GRID_GAP;
 export const HOME_GRID_ROW_STEP = HOME_GRID_CELL_HEIGHT + HOME_GRID_GAP;

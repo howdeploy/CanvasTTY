@@ -1,6 +1,6 @@
 import { codexTerminalComposerReady } from "../codexInput.ts";
 import { codexPromptSubmit } from "../../../shared/codexKeyboard.ts";
-import { containerChoice, isContainerEnvironment } from "../../../shared/containerTargets.ts";
+import { containerChoice, delegatedContainerDefaults, isContainerEnvironment } from "../../../shared/containerTargets.ts";
 import type { InputDelivery } from "../TerminalManager.ts";
 import { claudeTerminalComposerReady, type PromptDeliveryReceipt } from "../promptDelivery.ts";
 import { kimiComposerReady } from "../kimiInput.ts";
@@ -534,7 +534,7 @@ export class AgentControlGateway {
 
   private async perform(owner: string, request: ControlRequest): Promise<unknown> {
     if (this.closed) throw new ControlError("CLOSED", "Agent control is shutting down.");
-    const params = request.params;
+    let params = request.params;
     const agent = request.scope?.kind === "session" ? request.scope.sessionId : null;
     if (request.method === "skin-list" || request.method === "skin-install" || request.method === "skin-select") {
       // An agent's connection changes nothing of CanvasTTY's own: settings, themes, protection are the person's.
@@ -544,6 +544,11 @@ export class AgentControlGateway {
     if (request.method === "wallpaper-list" || request.method === "wallpaper-install" || request.method === "wallpaper-select") {
       if (agent) throw new ControlError("NOT_ALLOWED", "Only the person's control connection can change CanvasTTY appearance.");
       return this.performWallpaperOperation(request.method, params);
+    }
+    if (request.method === "create" && params.target !== undefined) {
+      const defaults = delegatedContainerDefaults(this.options.settings?.get().containerTargets, params.target);
+      if (!defaults) throw new ControlError("REFUSED", "Container target is unavailable. Check providers for approved ids.");
+      params = { ...defaults, ...params };
     }
     if (request.method === "create" && agent) return this.createSubagent(owner, agent, params);
     if (request.method === "create") {

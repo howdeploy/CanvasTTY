@@ -5,7 +5,10 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { containerChoice, normalizeContainerTarget, type ContainerTarget } from "../../shared/containerTargets.ts";
+import {
+  containerChoice, isContainerConnection, isContainerName, normalizeContainerTarget,
+  type ContainerConnection, type ContainerInventory, type ContainerTarget
+} from "../../shared/containerTargets.ts";
 import type { ProviderId, SessionMetadata } from "../../shared/contracts.ts";
 import { providerEffortArguments, providerModelArguments } from "../../shared/launchModel.ts";
 import { resolveCommand } from "./EnvironmentRegistry.ts";
@@ -25,7 +28,7 @@ async function runClient(client: Client, args: string[], timeout = 8_000): Promi
   return stdout.trim();
 }
 
-function clientFor(target: ContainerTarget, source: Record<string, string>): Client {
+function clientFor(target: ContainerConnection & { id?: string; cwd?: string }, source: Record<string, string>): Client {
   const env: Record<string, string> = {};
   for (const key of ["HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
     "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "DBUS_SESSION_BUS_ADDRESS",
@@ -34,7 +37,7 @@ function clientFor(target: ContainerTarget, source: Record<string, string>): Cli
   }
   const search = [env.PATH, join(homedir(), ".local", "bin")].filter(Boolean).join(delimiter);
   const command = resolveCommand(target.engine, search);
-  if (!command) throw new LaunchRefusal(`Install ${target.engine} on this computer to run ${target.id}.`);
+  if (!command) throw new LaunchRefusal(`Install ${target.engine} on this computer to run ${target.id ?? "containers"}.`);
   const args: string[] = [];
   const root = target.runtimeDir;
   if (root) {
@@ -43,14 +46,15 @@ function clientFor(target: ContainerTarget, source: Record<string, string>): Cli
     env.XDG_DATA_HOME = join(root, "data");
   }
   if (target.engine === "openshell") {
-    args.push("--gateway", target.gateway!, "--workspace", target.workspace!);
+    if (target.gateway) args.push("--gateway", target.gateway);
+    if (target.workspace) args.push("--workspace", target.workspace);
     if (root) env.OPENSHELL_LOCAL_TLS_DIR = join(root, "tls");
   } else if (root) {
     env.TMPDIR = join(root, "tmp");
     args.push("--root", join(root, "podman", "storage"), "--runroot", join(root, "podman", "run"),
       "--tmpdir", join(root, "podman", "tmp"), "--network-config-dir", join(root, "podman", "networks"));
   }
-  return { command, args, env, cwd: target.cwd };
+  return { command, args, env, cwd: target.cwd ?? homedir() };
 }
 
 interface Binding {
@@ -136,6 +140,69 @@ export class ContainerRuntime {
   constructor(targets: () => readonly ContainerTarget[], run = runClient) {
     this.targets = targets;
     this.run = run;
+  }
+
+  /** Discovery is read-only. Never pass CLI output, local endpoints or container labels to the renderer. */
+  async inventory(connection: unknown, source: Record<string, string>): Promise<ContainerInventory> {
+    if (!isContainerConnection(connection) || (connection.runtimeDir && !isAbsolute(connection.runtimeDir))) {
+      throw new LaunchRefusal("Invalid container connection.");
+    }
+    const { engine, runtimeDir, gateway, workspace } = connection;
+    const result: ContainerInventory = { gateways: [], workspaces: [], containers: [] };
+    const add = (name: unknown, state: unknown) => {
+      if (isContainerName(name)) result.containers.push({ name, state: isContainerName(state) ? state : "" });
+    };
+    let client: Client;
+    try { client = clientFor({ engine, runtimeDir }, source); }
+    catch { return { ...result, problem: "missing-client" }; }
+    const deadline = Date.now() + 20_000;
+    const read = async (args: string[]) => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error("Inventory timed out.");
+      const rows: unknown = JSON.parse(await this.run(client, args, Math.min(8_000, remaining)));
+      if (!Array.isArray(rows)) throw new Error("Invalid inventory.");
+      return rows as Record<string, unknown>[];
+    };
+    try {
+      if (engine === "podman") {
+        for (const row of await read(["ps", "--all", "--format", "json"])) {
+          add(Array.isArray(row.Names) ? row.Names[0] : row.Names, row.State);
+        }
+        return result;
+      }
+      const gateways = await read(["gateway", "list", "-o", "json"]);
+      result.gateways = gateways.map(row => row.name).filter(isContainerName);
+      const active = gateways.find(row => row.active === true)?.name;
+      result.gateway = gateway ?? (isContainerName(active) ? active : result.gateways.length === 1 ? result.gateways[0] : undefined);
+      if (!result.gateway) return result;
+      client = { ...client, args: ["--gateway", result.gateway] };
+      const list = async (resource: "workspace" | "sandbox") => {
+        const rows = new Map<string, string>();
+        for (let offset = 0; ; offset += 100) {
+          const batch = await read([resource, "list", "-o", "json", "--limit", "100", "--offset", String(offset)]);
+          const before = rows.size;
+          for (const row of batch) {
+            if (isContainerName(row.name) && (resource === "workspace" || row.workspace === result.workspace)) {
+              rows.set(row.name, isContainerName(row.phase) ? row.phase : "");
+            }
+          }
+          if (batch.length < 100 || before === rows.size) return rows;
+        }
+      };
+      try { result.workspaces = [...(await list("workspace")).keys()]; }
+      catch (error) {
+        // A scoped account can list sandboxes in its own workspace without permission to enumerate workspaces.
+        if (!workspace) throw error;
+      }
+      result.workspace = workspace ?? (result.workspaces.length === 1 ? result.workspaces[0] : undefined);
+      if (!result.workspace) return result;
+      client = { ...client, args: [...client.args, "--workspace", result.workspace] };
+      for (const [name, state] of await list("sandbox")) result.containers.push({ name, state });
+      return result;
+    } catch {
+      result.problem = "unavailable";
+      return result;
+    }
   }
 
   private target(id: string, provider: ProviderId, cwd: string, delegated: boolean): ContainerTarget {

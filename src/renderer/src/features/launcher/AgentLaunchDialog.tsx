@@ -82,6 +82,7 @@ function filterAndSortDirs(entries: readonly FileEntry[]): FileEntry[] {
 interface AgentLaunchDialogProps {
   /** "terminal" opens it in Duo mode (showing host directories) or while a plugin environment applies. */
   provider: ProviderId | null;
+  resumeTargetId?: string;
   settings: AppSettings;
   sessions?: readonly SessionMetadata[];
   localAvailable?: boolean;
@@ -110,6 +111,7 @@ interface AgentLaunchDialogProps {
 
 export function AgentLaunchDialog({
   provider,
+  resumeTargetId,
   settings,
   sessions = [],
   localAvailable = true,
@@ -151,7 +153,7 @@ export function AgentLaunchDialog({
   const changeLaunchOptions = useCallback((options: Record<string, PluginLaunchValues>) => setLaunchOptions(options), []);
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
   const targets = !isDuoScoped && projectsAvailable ? settings.containerTargets.filter(item => item.provider === provider) : [];
-  const [targetId, setTargetId] = useState("");
+  const [targetId, setTargetId] = useState(resumeTargetId ?? "");
   const [threadId, setThreadId] = useState("");
   const [cardId, setCardId] = useState("");
   const [fork, setFork] = useState(false);
@@ -185,7 +187,7 @@ export function AgentLaunchDialog({
     const initialRoot = isDuoScoped ? (hostFolders[0]?.path ?? "") : "";
     const initialPath = isDuoScoped ? initialRoot : settings.lastDirectory;
     setProfile(initialProfile(provider, settings, platform));
-    setTargetId(!localAvailable && targets.length === 1 ? targets[0].id : "");
+    setTargetId(resumeTargetId ?? (!localAvailable && targets.length === 1 ? targets[0].id : ""));
     setFork(false);
     setThreadId("");
     setCardId("");
@@ -201,7 +203,7 @@ export function AgentLaunchDialog({
     setRecentOpen(false);
     setError(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [provider]);
+  }, [provider, resumeTargetId]);
 
   useEffect(() => {
     let active = true;
@@ -348,7 +350,8 @@ export function AgentLaunchDialog({
   const isTerminal = provider === "terminal";
   const local = !target && localAvailable;
   const profiles = isTerminal || !local ? [] : availableProfiles(provider, isolationAvailable(settings, platform));
-  const targetMissing = !target && (Boolean(targetId) || !localAvailable);
+  const targetMissing = resumeTargetId ? target?.id !== resumeTargetId || !threadId.trim()
+    : !target && (Boolean(targetId) || !localAvailable);
   const stopped = target ? sessions.filter(session => session.provider === provider && session.exitCode !== null
     && session.role === "agent" && session.profile === "normal" && !session.hermesProfile
     && (!session.environment || (isContainerEnvironment(session.environment) && session.environment.kind === target.id))
@@ -605,7 +608,7 @@ export function AgentLaunchDialog({
         {targets.length > 0 && <div className="launch-advanced">
           <label className="launch-advanced__where">
             {t(locale, "launchWhere")}
-            <select value={targetId} disabled={busy} onChange={event => {
+            <select value={targetId} disabled={busy || !!resumeTargetId} onChange={event => {
               setTargetId(event.currentTarget.value);
               setFork(false);
               setCardId("");
@@ -623,7 +626,9 @@ export function AgentLaunchDialog({
             <label className="launch-advanced__where">
               {ru ? "ID диалога" : "Conversation ID"}
               <input type="text" value={threadId} disabled={busy} spellCheck={false} maxLength={128}
-                placeholder={ru ? "Оставь пустым для нового диалога" : "Leave blank for a new conversation"}
+                autoFocus={!!resumeTargetId} required={!!resumeTargetId}
+                placeholder={resumeTargetId ? (ru ? "Введите ID диалога" : "Enter a conversation ID")
+                  : ru ? "Оставь пустым для нового диалога" : "Leave blank for a new conversation"}
                 onChange={event => {
                   setThreadId(event.currentTarget.value);
                   if (!event.currentTarget.value.trim()) { setCardId(""); setFork(false); }

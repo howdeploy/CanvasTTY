@@ -62,19 +62,18 @@ export const ORCHESTRATION_TOOL_DEFINITIONS = Object.freeze([
   ),
   tool(
     "spawn_agent",
-    `Launch another provider's agent as a CanvasTTY subagent of this session and optionally deliver a first prompt. Returns the new session id. provider must be an id from list_providers (known ids: ${AGENT_PROVIDER_IDS.join(", ")}); call list_providers first to see which are installed and signed in. Give each subagent one self-contained part of the task and an absolute cwd. If the person names a model, pass it as model in the format list_providers gives for that provider (OpenCode: provider/model); effort sets the reasoning effort where that CLI has one (list_providers shows its efforts). An unsupported model or effort is refused with the reason. profile: without it the subagent inherits this session's profile, or a supported profile no higher than it; if none exists the launch is refused. The ceiling is plan/readOnly < normal/ask/askCached < acceptEdits/dontAsk < auto/autonomous; subagents never get YOLO. Only request profiles listed for that provider. normal retains CLI configuration; ask explicitly selects native approvals; askCached is OMP's approval cache; dontAsk refuses actions needing approval rather than bypassing them; readOnly is Cursor Ask; autonomous is Devin's own sandbox mode. auto uses supervised automation or, for CLIs without it, bypass only inside CanvasTTY isolation. CanvasTTY isolation and base protection apply when enabled in Settings. The answer says the profile it got. cwd must be this project's folder or a folder inside it. launchOptions passes plugin launch options exactly as a plugin tool gives them (for example the account a plugin picked), for plugins that allow an orchestrator to choose them. Refusals say why (a limit the person set, a folder outside the project, a profile above this session's): change the request instead of retrying it. Then call wait_for_agent and get_agent_result.`,
+    `Launch another provider's agent as a CanvasTTY subagent of this session and optionally deliver a first prompt. Returns the new session id. Use target alone for an approved container profile. For a local launch, cwd must be absolute and provider must be an id from list_providers (known ids: ${AGENT_PROVIDER_IDS.join(", ")}); call list_providers first to see which are installed and signed in. Give each subagent one self-contained part of the task. If the person names a model, pass it as model in the format list_providers gives for that provider (OpenCode: provider/model); effort sets the reasoning effort where that CLI has one (list_providers shows its efforts). An unsupported model or effort is refused with the reason. Container profiles use normal mode. A local subagent without an explicit profile inherits this session's profile, or a supported profile no higher than it; if none exists the launch is refused. The ceiling is plan/readOnly < normal/ask/askCached < acceptEdits/dontAsk < auto/autonomous; subagents never get YOLO. Only request profiles listed for that provider. normal retains CLI configuration; ask explicitly selects native approvals; askCached is OMP's approval cache; dontAsk refuses actions needing approval rather than bypassing them; readOnly is Cursor Ask; autonomous is Devin's own sandbox mode. auto uses supervised automation or, for CLIs without it, bypass only inside CanvasTTY isolation. CanvasTTY isolation and base protection apply when enabled in Settings. The answer says the profile it got. cwd must be this project's folder or a folder inside it. launchOptions passes plugin launch options exactly as a plugin tool gives them (for example the account a plugin picked), for plugins that allow an orchestrator to choose them. Refusals say why (a limit the person set, a folder outside the project, a profile above this session's): change the request instead of retrying it. Then call wait_for_agent and get_agent_result.`,
     {
       provider,
       cwd: string({ minLength: 1, maxLength: 4_096 }),
-      target: string({ minLength: 1, maxLength: 32, description: "An enabled OpenShell or Podman id from containerTargets. Requires the matching project cwd and normal profile." }),
+      target: string({ minLength: 1, maxLength: 32, description: "An approved OpenShell or Podman id from containerTargets. Supplies provider, cwd and normal mode. Explicit values must match." }),
       prompt,
       title,
       profile: string({ enum: ["auto", "normal", "ask", "askCached", "acceptEdits", "dontAsk", "autonomous", "plan", "readOnly"] }),
       model: string({ minLength: 1, maxLength: 200 }),
       effort: string({ enum: [...REASONING_EFFORT_IDS] }),
       launchOptions
-    },
-    ["provider", "cwd"]
+    }
   ),
   tool(
     "send_to_agent",
@@ -140,12 +139,13 @@ export function validateOrchestrationArguments(toolName, args) {
     return { ok: false, error: "Tool arguments must be an object." };
   }
   const schema = definition.inputSchema;
+  const required = toolName === "spawn_agent" && !Object.hasOwn(args, "target") ? ["provider", "cwd"] : schema.required;
   const errors = [];
   const value = {};
   for (const [key, property] of Object.entries(schema.properties)) {
     const present = Object.prototype.hasOwnProperty.call(args, key);
     if (!present) {
-      if (schema.required.includes(key)) errors.push(`Missing required argument: ${key}.`);
+      if (required.includes(key)) errors.push(`Missing required argument: ${key}.`);
       continue;
     }
     const candidate = args[key];

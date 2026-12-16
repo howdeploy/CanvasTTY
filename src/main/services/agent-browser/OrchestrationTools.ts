@@ -1,6 +1,7 @@
 import type { OrchestrationCommandHandler, OrchestrationRequest } from "./orchestration-protocol.ts";
 import { orchestrationBridgeError } from "./orchestration-protocol.ts";
 import type { AgentProviderId, ProviderId, SessionRole } from "../../../shared/contracts.ts";
+import { delegatedContainerDefaults } from "../../../shared/containerTargets.ts";
 import { launchEffortProblem, launchModelProblem } from "../../../shared/launchModel.ts";
 import { PromptNotDeliveredError, type AgentControlService, type SpawnAgentRequest } from "../AgentControlService.ts";
 import type { PromptDeliveryReceipt } from "../promptDelivery.ts";
@@ -135,6 +136,11 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
   }
 
   private async spawn(orchestratorId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    if (args.target !== undefined) {
+      const defaults = delegatedContainerDefaults(this.providers.containerTargets?.(), args.target);
+      if (!defaults) throw orchestrationBridgeError("INVALID_REQUEST", "Container target is unavailable. Call list_providers for approved ids.", false);
+      args = { ...defaults, ...args };
+    }
     if (!(AGENT_PROVIDERS as readonly unknown[]).includes(args.provider)) {
       throw orchestrationBridgeError("INVALID_REQUEST", unknownProviderMessage(args.provider), false);
     }
@@ -142,7 +148,7 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
     const problem = (args.model !== undefined ? launchModelProblem(provider, args.model) : null)
       ?? (args.effort !== undefined ? launchEffortProblem(provider, args.effort) : null);
     if (problem) throw orchestrationBridgeError("INVALID_REQUEST", `${problem} Call list_providers for what ${provider} takes.`, false);
-    const profile = this.control.profileFor(orchestratorId, provider, args.profile ?? (args.target !== undefined ? "normal" : undefined));
+    const profile = this.control.profileFor(orchestratorId, provider, args.profile);
     if ("error" in profile) throw orchestrationBridgeError("INVALID_REQUEST", profile.error, false);
     if (args.model !== undefined && args.target === undefined) {
       let unknown: string | null = null;

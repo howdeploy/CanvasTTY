@@ -161,16 +161,25 @@ test("control CLI selects an approved container by id only, preserves normal mod
   t.after(() => { process.env.PATH = previous; });
   const target = { id: "worker-pi", provider: "pi", engine: "openshell", cwd: f.root,
     name: "sandbox", gateway: "gateway", workspace: "work", workdir: "/project" };
-  f.terminals.configureContainers(new ContainerRuntime(() => [target], async () =>
+  await f.settings.update({ containerTargets: [target] });
+  f.terminals.configureContainers(new ContainerRuntime(() => f.settings.get().containerTargets, async () =>
     JSON.stringify({ id: "sandbox-123", name: target.name, workspace: target.workspace, phase: "Ready" })));
   const args = ["--connection", f.connectionPath, "--client-file", f.clientPath, "create",
     "--provider", "pi", "--cwd", f.root, "--target", "worker-pi"];
+  const shortcut = [...args.slice(0, 5), "--target", "worker-pi"];
+  await assert.rejects(runCli(["create", "--provider", "pi"]), /requires --cwd/);
   await assert.rejects(runCli(args), /unavailable/);
+  await assert.rejects(runCli(shortcut), /unavailable/);
   target.allowAgents = true;
+  await f.settings.update({ containerTargets: [target] });
+  await assert.rejects(runCli([...shortcut, "--provider", "codex"]), /unavailable/);
+  await assert.rejects(runCli([...shortcut, "--cwd", tmpdir()]), /does not match/);
   await assert.rejects(runCli([...args, "--yolo"]), /normal/);
   await assert.rejects(runCli([...args.slice(0, -1), "../other"]), /target id/);
-  const { session, capabilities } = (await runCli(args)).result;
+  const { session, capabilities } = (await runCli(shortcut)).result;
   assert.equal(session.profile, "normal");
+  assert.equal(session.provider, "pi");
+  assert.equal(session.cwd, f.root);
   assert.equal(session.environment.kind, target.id);
   assert.equal(capabilities.result, false);
   assert.equal(f.calls.length, 1);

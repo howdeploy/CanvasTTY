@@ -438,6 +438,10 @@ export class TerminalManager {
     this.containers = runtime;
   }
 
+  containerInventory(connection: unknown) {
+    return this.containers.inventory(connection, terminalEnvironment());
+  }
+
   /** The app-wide redaction registry (vault keys, plugin secrets); cards add their launch secrets to it. */
   configureRedaction(registry: SecretRedactionRegistry): void {
     this.redaction = registry;

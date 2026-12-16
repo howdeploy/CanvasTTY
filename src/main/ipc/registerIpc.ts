@@ -696,6 +696,11 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     return limits.getProviders(currentSettings.homeLimitProviders);
   });
 
+  ipcMain.handle(IPC.containerInventory, (event, connection: unknown) => {
+    assertMainRenderer(event, getMainWindow);
+    return terminals.containerInventory(connection);
+  });
+
   ipcMain.handle(IPC.hermesProfilesList, (event) => {
     assertMainRenderer(event, getMainWindow);
     return listHermesProfiles(resolveHermesHomeDirectory());

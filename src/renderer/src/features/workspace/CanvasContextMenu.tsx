@@ -43,6 +43,7 @@ interface CanvasContextMenuProps {
   onCreateRegion(): void;
   onCreateNote(): void;
   onLaunch(provider: ProviderId): void;
+  onOpenContainers?(): void;
   onOpenBrowser(): void;
   onOpenFiles(): void;
   onOpenSettings(): void;
@@ -82,6 +83,7 @@ export function CanvasContextMenu({
   onCreateRegion,
   onCreateNote,
   onLaunch,
+  onOpenContainers,
   onOpenBrowser,
   onOpenFiles,
   onOpenSettings,
@@ -211,6 +213,9 @@ export function CanvasContextMenu({
     }
   };
 
+  const containers = onOpenContainers && (
+    <CanvasMenuRow icon="blocks" role="menuitem" onClick={onOpenContainers}>OpenShell · Podman</CanvasMenuRow>
+  );
   const tools = (
     <div className="canvas-menu__submenu-anchor">
       <CanvasMenuRow
@@ -320,6 +325,7 @@ export function CanvasContextMenu({
               </div>
             )}
           </div>
+          {containers}
           <CanvasMenuRow icon="browser" role="menuitem" onClick={onOpenBrowser}>
             {t(locale, "canvasMenuOpenBrowser")}
           </CanvasMenuRow>
@@ -366,6 +372,7 @@ export function CanvasContextMenu({
           <CanvasMenuRow icon="sticky-note" role="menuitem" onClick={onCreateNote}>
             {t(locale, "canvasMenuNoteInRegion")}
           </CanvasMenuRow>
+          {containers}
           <CanvasMenuRow icon="image-plus" role="menuitem" onClick={onAddFiles}>
             {t(locale, "materialsAddFiles")}
           </CanvasMenuRow>

@@ -233,6 +233,7 @@ interface WorkspaceCanvasProps {
   onHomeTimeEditorPresenceChange?(present: boolean): void;
   onOpenShortcutReference(): void;
   onOpenAgent(provider: AgentProviderId, position?: Point): void;
+  onOpenContainers?(position?: Point): void;
   onOpenTerminal(position?: Point): void;
   onOpenBrowser(position?: Point): void;
   onOpenExplorer(): void;
@@ -315,7 +316,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   const {
     settings, backgroundsSuspended = false, mediaData, sessions, limits, limitsLoadState, plugins, browser,
     browserViewVisible, homeEditing, camera, onCameraChange, onGoHome,
-    onOpenSettings, onOpenAgent, onOpenTerminal, onOpenBrowser, onOpenExplorer, onCancelHomeEdit, onOpenTerminalUrl, onFocusSession,
+    onOpenSettings, onOpenAgent, onOpenContainers, onOpenTerminal, onOpenBrowser, onOpenExplorer, onCancelHomeEdit, onOpenTerminalUrl, onFocusSession,
     activeSessionId, browserSelected, renamingSessionId, closeRequestedSessionId, fullscreenSessionId, onToggleFullscreen, onSelectSession,
     onSelectBrowser, onClearCanvasSelection, onRenameSession, onRenameEnd,
     onRequestMedia, onRemoveMedia, onHomeSettingsChange, onHomeLayoutChange, onHomeGridSizeChange,
@@ -1433,6 +1434,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
           editing={homeEditing}
           onOpenSettings={onOpenSettings}
           onOpenAgent={onOpenAgent}
+          onOpenContainers={onOpenContainers}
           onOpenTerminal={onOpenTerminal}
           onOpenBrowser={() => onOpenBrowser()}
           onOpenExplorer={onOpenExplorer}
@@ -1688,6 +1690,10 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
           }}
           onCreateNote={() => createNote(contextMenu.worldPoint)}
           onLaunch={(provider) => launchAt(provider, contextMenu.worldPoint)}
+          onOpenContainers={onOpenContainers ? () => {
+            onOpenContainers(contextMenu.worldPoint);
+            setContextMenu(null);
+          } : undefined}
           onOpenBrowser={() => {
             onOpenBrowser(contextMenu.worldPoint);
             setContextMenu(null);

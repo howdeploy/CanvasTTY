@@ -54,7 +54,7 @@ import {
 } from "../../shared/contracts";
 import { normalizeExternalUrl } from "../../shared/externalUrl";
 import { filterUnavailableProviders } from "../../shared/providerSelections";
-import { isContainerEnvironment } from "../../shared/containerTargets";
+import { containerChoice, isContainerEnvironment } from "../../shared/containerTargets";
 import type { TerminalBackgroundId } from "../../shared/terminalBackground";
 import type { TerminalBackgroundAppearance } from "../../shared/terminalBackgroundAppearance";
 import {
@@ -139,6 +139,7 @@ interface HomeEditDraft {
 // separate chunks instead of shipping in the app's single startup bundle.
 const AgentLaunchDialog = lazy(() =>
   import("./features/launcher/AgentLaunchDialog").then((module) => ({ default: module.AgentLaunchDialog })));
+const ContainerLauncher = lazy(() => import("./features/launcher/ContainerLauncher"));
 const TerminalLinkDialog = lazy(() =>
   import("./features/terminal/TerminalLinkDialog").then((module) => ({ default: module.TerminalLinkDialog })));
 const SettingsPanel = lazy(() =>
@@ -517,8 +518,22 @@ export function App(): React.JSX.Element {
   const fileFolderPickers = useRef<Record<string, symbol>>({});
   const fileRuntimeSpecs = useRef(new Map<string,string>());
   const fileRuntimeWorkspace = useRef('');
-  const [launchProvider, setLaunchProvider] = useState<ProviderId | null>(null);
+  const [launcher, setLaunchProvider] = useState<ProviderId | "containers" | { provider: ProviderId; id: string } | null>(null);
+  const launchProvider = typeof launcher === "string" ? launcher : launcher?.provider ?? null;
+  const resumeTargetId = typeof launcher === "object" ? launcher?.id : undefined;
   const [launchPosition, setLaunchPosition] = useState<Point | null>(null);
+  const personalCanvas = !duoView.reply?.state.role || duoView.reply.state.role === "idle";
+  const closeLauncher = useCallback(() => {
+    setLaunchProvider(null);
+    setLaunchPosition(null);
+  }, []);
+  const openContainers = useCallback((position?: Point) => {
+    setLaunchPosition(position ?? null);
+    setLaunchProvider("containers");
+  }, []);
+  useEffect(() => {
+    if (!personalCanvas && (launchProvider === "containers" || resumeTargetId)) closeLauncher();
+  }, [launchProvider, resumeTargetId, personalCanvas, closeLauncher]);
   const [hermesProfiles, setHermesProfiles] = useState<HermesProfileSummary[] | null>(null);
   useEffect(() => {
     if (launchProvider !== "hermes") {
@@ -544,7 +559,7 @@ export function App(): React.JSX.Element {
   const [shortcutReferenceOpen, setShortcutReferenceOpen] = useState(false);
   const [usageHistoryOpen, setUsageHistoryOpen] = useState(false);
   const settingsModal = settingsOpen || settingsPresent;
-  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen || closeConfirmOpen;
+  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen || closeConfirmOpen || launchProvider === "containers";
   /** App root outside the canvas transform; overlays portal here to inherit the theme tokens. */
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const [workspaceHud, setWorkspaceHud] = useState<WorkspaceBrowserHud | null>(null);
@@ -2517,7 +2532,7 @@ export function App(): React.JSX.Element {
     const handleShortcut = (event: KeyboardEvent): void => {
       if (shortcutReferenceOpen || closeConfirmOpen) return;
       if (handleMacNativeSelectAll(event, window.canvasTTY.window.isMacOS)) return;
-      if (clockEditorPresent) return;
+      if (clockEditorPresent || launchProvider === "containers") return;
       if (handoffRemarkIds !== null) return;
       if (usageHistoryOpen) return;
       if (duoOpen) return;
@@ -2809,6 +2824,7 @@ export function App(): React.JSX.Element {
           onOpenSettings={(target) => { setSettingsTarget(target ?? null); setSettingsOpen(true); }}
           onOpenShortcutReference={() => setShortcutReferenceOpen(true)}
           onOpenAgent={openAgent}
+          onOpenContainers={personalCanvas ? openContainers : undefined}
           onOpenTerminal={(position) => void openTerminal(position)}
           onOpenBrowser={openBrowserFromUi}
           onOpenExplorer={openHomeExplorer}
@@ -2899,23 +2915,30 @@ export function App(): React.JSX.Element {
         {shortcutReferenceOpen && <ShortcutReference settings={settings}
           editor={sessions.find(({ id }) => id === (fullscreenSessionId ?? activeSessionId))?.nativeEditor}
           onClose={() => setShortcutReferenceOpen(false)} />}
-        <AgentLaunchDialog
+        {launchProvider === "containers" ? personalCanvas && <ContainerLauncher
+          settings={settings}
+          onChange={persistSettings}
+          onClose={closeLauncher}
+          onContinue={({ provider, id }) => setLaunchProvider({ provider, id })}
+          onLaunch={async target => {
+            await launchAgent(target.provider, "normal", target.cwd, null, "agent", undefined, containerChoice(target.id));
+            closeLauncher();
+          }}
+        /> : <AgentLaunchDialog
           provider={launchProvider}
+          resumeTargetId={resumeTargetId}
           settings={settings}
           sessions={sessions}
           localAvailable={duoGuest || launchProvider === "terminal" || Boolean(launchProvider && agentAvailability?.[launchProvider])}
-          projectsAvailable={!duoView.reply?.state.role || duoView.reply.state.role === "idle"}
+          projectsAvailable={personalCanvas}
           hostFolders={duoSharedFolders}
           onUpdateHostFolders={canManageDuoFolders ? updateDuoSharedFolders : undefined}
           hermesProfiles={hermesProfiles}
-          onClose={() => {
-            setLaunchProvider(null);
-            setLaunchPosition(null);
-          }}
+          onClose={closeLauncher}
           onAcknowledge={acknowledgeDanger}
           onEnableAgentControl={() => persistSettings({ agentControlEnabled: true })}
           onLaunch={launchAgent}
-        />
+        />}
         <TerminalLinkDialog
           locale={settings.locale}
           url={pendingTerminalUrl}

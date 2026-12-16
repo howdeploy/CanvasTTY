@@ -71,6 +71,83 @@ async function fixture(t, run = async () => response()) {
   return { cwd, calls, probes, targets, runtime, request, open, saved };
 }
 
+test("OpenShell discovery lists only the selected workspace, including stopped sandboxes, without starting anything", async t => {
+  const f = await fixture(t, async (client, args) => {
+    assert.equal(args[1], "list");
+    if (args[0] === "gateway") return JSON.stringify([{ name: "test", active: true, endpoint: "private" }, { name: "alt" }]);
+    if (args[0] === "workspace") return JSON.stringify([{ name: "work" }]);
+    if (args.at(-1) === "0") return JSON.stringify(Array.from({ length: 100 }, (_, i) =>
+      ({ name: `agent-${i}`, phase: "Ready", workspace: "work" })));
+    return JSON.stringify([{ name: "pi", phase: "Stopped", workspace: "work", policy: "private" },
+      { name: "other", phase: "Ready", workspace: "elsewhere" }, { name: "--help", workspace: "work" }]);
+  });
+  const manager = await f.open();
+  const { runtimeDir } = f.targets[0];
+  const result = await manager.containerInventory({ engine: "openshell", runtimeDir });
+  assert.deepEqual(result.gateways, ["test", "alt"]);
+  assert.deepEqual(result.workspaces, ["work"]);
+  assert.equal(result.gateway, "test");
+  assert.equal(result.workspace, "work");
+  assert.equal(result.containers.length, 101);
+  assert.deepEqual(result.containers.at(-1), { name: "pi", state: "Stopped" });
+  assert.equal(JSON.stringify(result).includes("private"), false);
+  assert.deepEqual(f.probes.map(({ client, args }) => [...client.args, ...args]), [
+    ["gateway", "list", "-o", "json"],
+    ["--gateway", "test", "workspace", "list", "-o", "json", "--limit", "100", "--offset", "0"],
+    ...["0", "100"].map(offset => ["--gateway", "test", "--workspace", "work", "sandbox", "list",
+      "-o", "json", "--limit", "100", "--offset", offset])
+  ]);
+  assert.equal(f.probes[0].client.env.OPENSHELL_LOCAL_TLS_DIR, join(runtimeDir, "tls"));
+  assert.equal(f.calls.length, 0);
+});
+
+test("discovery waits for a workspace choice and never runs a profile or forwards a raw CLI error", async t => {
+  const f = await fixture(t, async (_, args) => {
+    if (args[0] === "gateway") return '[{"name":"a","active":true},{"name":"b"}]';
+    if (args[0] === "workspace") return '[{"name":"dev"},{"name":"prod"}]';
+    throw new Error("private");
+  });
+  const read = query => f.runtime.inventory({ engine: "openshell", ...query }, { PATH: process.env.PATH });
+  for (const query of [{ engine: "bash" }, { gateway: "--help" }, { runtimeDir: "relative" }, { workspace: "unscoped" },
+    { startup: "/untrusted/program" }, { allowAgents: true }, { engine: "podman", gateway: "a" }]) {
+    await assert.rejects(read(query), /Invalid container connection/);
+  }
+  assert.equal(f.probes.length, 0);
+  const choice = await read({ gateway: "b" });
+  assert.deepEqual(choice.workspaces, ["dev", "prod"]);
+  assert.equal(choice.workspace, undefined);
+  assert.equal(f.probes.length, 2);
+  const result = await read({ gateway: "b", workspace: "dev" });
+  assert.deepEqual(f.probes.at(-1).client.args, ["--gateway", "b", "--workspace", "dev"]);
+  assert.equal(result.problem, "unavailable");
+  assert.equal(JSON.stringify(result).includes("private"), false);
+});
+
+test("a known workspace can list its sandboxes without gateway-wide workspace access", async t => {
+  const f = await fixture(t, async (_, args) => {
+    if (args[0] === "gateway") return '[{"name":"test","active":true}]';
+    if (args[0] === "workspace") throw new Error("access denied");
+    return JSON.stringify([JSON.parse(response("Stopped"))]);
+  });
+  const result = await f.runtime.inventory({ engine: "openshell", gateway: "test", workspace: "work" }, { PATH: process.env.PATH });
+  assert.deepEqual(result.containers, [{ name: sandbox.name, state: "Stopped" }]);
+  assert.deepEqual(result.workspaces, []);
+  assert.equal(result.problem, undefined);
+  assert.deepEqual(f.probes.at(-1).client.args, ["--gateway", "test", "--workspace", "work"]);
+});
+
+test("Podman discovery reads all containers and returns just their names and states", async t => {
+  const f = await fixture(t, async () => JSON.stringify([
+    { Names: ["worker"], State: "exited", Labels: { owner: "private" } }, { Names: "studio", State: "running" }
+  ]));
+  const result = await f.runtime.inventory({ engine: "podman", runtimeDir: f.cwd }, { PATH: process.env.PATH, API_KEY: "private" });
+  assert.deepEqual(result, { gateways: [], workspaces: [], containers: [{ name: "worker", state: "exited" }, { name: "studio", state: "running" }] });
+  assert.equal(f.probes.length, 1);
+  assert.deepEqual(f.probes[0].args, ["ps", "--all", "--format", "json"]);
+  assert.equal(f.probes[0].client.env.API_KEY, undefined);
+  assert.equal(getArg(f.probes[0].client, "--root"), join(f.cwd, "podman", "storage"));
+});
+
 test("only explicitly enabled targets are offered to controllers, and the launcher needs no host CLI", async t => {
   const { cwd, targets } = await fixture(t);
   const target = targets[0];
@@ -78,6 +155,7 @@ test("only explicitly enabled targets are offered to controllers, and the launch
     { workdir: "relative" }, { runtimeDir: "relative" }, { startup: "sh -c echo" }, { cwd: "a\0b" }, { model: "--flag" }];
   assert.deepEqual(normalizeContainerTargets(bad.map(entry => ({ ...target, ...entry }))), []);
   const store = new SettingsStore(cwd, "en", process.platform, { pi: false });
+  assert.deepEqual(store.get().containerTargets, []);
   await store.update({ containerTargets: [target], homeLauncherProviders: ["pi"], canvasLauncherItems: ["pi"] });
   const loaded = await new SettingsStore(cwd, "en", process.platform, { pi: false }).load();
   assert.deepEqual(loaded.containerTargets, [target]);
@@ -390,16 +468,27 @@ test("spawn_agent binds to a permitted target and rechecks access on restart", a
   t.after(() => manager.shutdown());
   manager.configureContainers(f.runtime);
   const parent = manager.create({ ...local, provider: "codex", cwd: f.cwd, role: "orchestrator" });
-  const handler = new ScopedOrchestrationHandler(new AgentControlService(manager));
+  const handler = new ScopedOrchestrationHandler(new AgentControlService(manager), null, {
+    cli: () => "unavailable", limits: () => null, containerTargets: () => f.targets
+  });
   const args = { provider: "pi", cwd: f.cwd, target: sandbox.id };
   assert.ok(validateOrchestrationArguments("spawn_agent", args).ok);
+  assert.ok(validateOrchestrationArguments("spawn_agent", { target: sandbox.id }).ok);
+  assert.equal(validateOrchestrationArguments("spawn_agent", { provider: "pi" }).ok, false);
+  assert.equal(validateOrchestrationArguments("spawn_agent", { cwd: f.cwd }).ok, false);
   assert.equal(validateOrchestrationArguments("spawn_agent", { ...args, command: "something" }).ok, false);
-  const spawn = () => handler.execute(parent.id, { id: "1", tool: "spawn_agent", arguments: args });
+  const spawn = (options = { target: sandbox.id }) => handler.execute(parent.id, { id: "1", tool: "spawn_agent", arguments: options });
   await assert.rejects(spawn(), /unavailable/);
   f.targets[0].allowAgents = true;
+  await assert.rejects(spawn({ ...args, provider: "codex" }), /unavailable/);
+  f.targets[0].cwd = tmpdir();
+  await assert.rejects(spawn(), /project/);
+  f.targets[0].cwd = f.cwd;
   const { sessionId } = await spawn();
   await setImmediate();
   const child = manager.getMetadata(sessionId);
+  assert.equal(child.cwd, f.cwd);
+  assert.equal(child.provider, "pi");
   assert.equal(child.parentSessionId, parent.id);
   assert.equal(child.profile, "normal");
   assert.equal(child.environment.kind, sandbox.id);

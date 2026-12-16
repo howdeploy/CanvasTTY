@@ -2162,6 +2162,7 @@ export interface CanvasTTYApi {
   };
   agents: {
     availability(): Promise<AgentCliAvailability>;
+    containerInventory(connection: import("./containerTargets.ts").ContainerConnection): Promise<import("./containerTargets.ts").ContainerInventory>;
     recheck(): Promise<{ availability: AgentCliAvailability; settings: AppSettings }>;
   };
   agentChatHistory: {
@@ -2577,6 +2578,7 @@ export const IPC = {
   terminalReadBuffer: "terminal:read-buffer",
   terminalCreate: "terminal:create",
   agentsAvailability: "agents:availability",
+  containerInventory: "agents:container-inventory",
   agentsRecheck: "agents:recheck",
   agentChatHistoryList: "agent-chat-history:list",
   agentChatHistoryProviders: "agent-chat-history:providers",

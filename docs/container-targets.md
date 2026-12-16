@@ -1,14 +1,22 @@
 # OpenShell and Podman targets
 
-A target connects a project on your personal canvas to an existing OpenShell sandbox or Podman container. For an OpenShell gateway backed by Podman, choose **OpenShell · Podman**. The gateway manages the container. Choose **Podman** for a standalone container.
+A profile (also called a target) connects a project on your personal canvas to an existing OpenShell sandbox or Podman container. Profiles live in your local settings. A new installation has no profiles.
 
 ## Set up a target
 
 1. Make the selected client (`openshell` or `podman`) available on the host. Install and configure the agent inside the environment. The local project directory and the directory in the environment must already exist. Set up any mounts separately.
-2. Open **Settings → Agents → OpenShell · Podman**. Select **+ Target** or copy one object below and choose **Paste JSON**. Replace the sample values and save.
-3. Open the provider from Home or the canvas menu. Choose the target under **Where**. Launch with a blank **Conversation ID** for a new conversation, or enter the agent's full session ID to resume one. A matching stopped card can be linked under **Card**. The card retains its name, size and position.
-4. If an earlier Pi is still running, choose **Open a copy of the conversation** before launching. Pi forks the saved history into a new card with a separate ID. Changes in the two conversations stay separate. To continue the original ID, first make sure no other process is writing to it.
-5. Choose **Agent sessions after restart → Continue conversations**. Leave the card open when quitting CanvasTTY. **Reopen windows** starts fresh conversations. Closing a card removes it from the canvas and leaves the sandbox and its storage in place.
+2. Click **OpenShell** on Home or right-click the canvas and choose **OpenShell · Podman → + Profile**. For a sandbox managed by an OpenShell gateway, including one backed by Podman, select **OpenShell**. Choose **Podman** for a standalone container.
+3. If applicable, pick your runtime folder. Choose a gateway and workspace for OpenShell, then a sandbox or container. The list includes stopped containers. Listing runs no startup program and launches no agent. Use **Refresh list** to reload it. If the service is offline, you can enter names manually.
+4. Choose **Agent** or **Terminal**. The agent list shows programs CanvasTTY supports. Check that the selected program is installed inside the container. Review the suggested ID, local project folder, and working directory inside the container.
+5. Click **Save and launch**. Every saved profile gets a launch button in **OpenShell**. Each click creates a new card. Use the pencil to edit a profile. **Settings → Agents → OpenShell · Podman** also manages profiles. You can import the examples below with **Paste JSON** after replacing the sample values.
+
+## Continue an existing conversation
+
+1. In **OpenShell**, click **Continue conversation** next to the saved profile and enter the agent's full **Conversation ID**. You can also open the provider from Home and choose the profile under **Where**. A matching stopped card can be linked under **Card**. The card retains its name, size and position.
+2. If an earlier Pi is still running, choose **Open a copy of the conversation** before launching. Pi forks the saved history into a new card with a separate ID. Changes in the two conversations stay separate. To continue the original ID, first make sure no other process is writing to it.
+3. Choose **Agent sessions after restart → Continue conversations**. Leave the card open when quitting CanvasTTY. **Reopen windows** starts fresh conversations. Closing a card removes it from the canvas and leaves the sandbox and its storage in place.
+
+## Example profiles
 
 ### Pi in OpenShell
 
@@ -54,7 +62,7 @@ For a dedicated runtime directory, `runtimeDir` selects `config/`, `state/` and 
 To start a new worker via the [control CLI](agent-orchestration.md), run the following command in the CanvasTTY repository with agent control enabled.
 
 ```sh
-node scripts/canvastty-control.mjs create --provider pi --target studio-pi --profile normal --cwd /home/me/studio
+node scripts/canvastty-control.mjs create --target studio-pi
 ```
 
-The equivalent `spawn_agent` arguments are `{"provider":"pi","target":"studio-pi","cwd":"/home/me/studio"}`. Existing project and delegation limits still apply.
+The equivalent `spawn_agent` arguments are `{"target":"studio-pi"}`. CanvasTTY looks up the agent and host project folder locally. Explicit provider and folder values must match the saved profile. Existing project and delegation limits still apply. The agent cannot create or edit profiles through either of these commands.

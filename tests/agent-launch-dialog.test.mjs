@@ -43,6 +43,124 @@ test("pasting a target never grants agent access or a host startup program, and 
   assert.ok(updates[0].canvasLauncherItems.includes("pi"));
 });
 
+async function targetLauncher(t, inventory) {
+  const editor = await importWithFakeReact("src/renderer/src/features/settings/ContainerTargetSettings.tsx", "ContainerTargetSettings");
+  const previous = globalThis.window;
+  const settings = new SettingsStore(tmpdir(), "en", "linux", { pi: false }).get();
+  settings.lastDirectory = "/project";
+  const calls = [];
+  globalThis.window = { canvasTTY: { agents: { containerInventory: inventory }, dialog: { pickDirectory: async () => "/custom/runtime" } } };
+  t.after(() => { editor.__unmount(); globalThis.window = previous; });
+  const find = predicate => {
+    editor.__flush();
+    return findAll(editor.__render(editor.ContainerTargetSettings, {
+      settings,
+      onChange: async patch => { await tick(); Object.assign(settings, patch); calls.push("saved"); },
+      onLaunch: async target => calls.push(target.id),
+      onContinue: target => calls.push("continue " + target.id)
+    }), predicate)[0]?.props;
+  };
+  const control = label => find(node => node.props?.ariaLabel === label || node.props?.["aria-label"] === label);
+  const click = title => find(node => node.type === "button" && (node.props.children === title ||
+    (Array.isArray(node.props.children) && node.props.children.includes(title)))).onClick();
+  return { settings, calls, control, click };
+}
+
+test("the OpenShell launcher selects an existing sandbox and agent, saves first and launches a saved profile in one click", async t => {
+  const requests = [];
+  const { click, control, settings, calls } = await targetLauncher(t, async query => {
+    requests.push(query);
+    return { gateways: ["test"], gateway: "test", workspaces: ["dev", "ops"], workspace: query.workspace,
+      containers: query.workspace ? [{ name: "My_Box", state: "Stopped" }] : [] };
+  });
+  click("+ Profile");
+  await tick();
+  assert.equal(control("Agent").value, "terminal");
+  assert.equal(control("Gateway").value, "test");
+  control("Dedicated runtime folder, if used").onClick();
+  await tick();
+  control("Workspace").onChange("dev");
+  await tick();
+  assert.deepEqual(requests.at(-1), { engine: "openshell", gateway: "test", workspace: "dev", runtimeDir: "/custom/runtime" });
+  const option = findAll(control("Sandbox").children, node => node.props?.value === "My_Box")[0];
+  assert.equal(option.props.children, "My_Box · Stopped");
+  control("Sandbox").onChange("My_Box");
+  control("Agent").onChange("pi");
+  assert.equal(control("Allow agents to launch this target").checked, false);
+  control("Allow agents to launch this target").onChange(true);
+  assert.deepEqual(calls, []);
+  click("Save and launch");
+  await tick();
+  assert.deepEqual(calls, ["saved", "my-box-pi"]);
+  assert.deepEqual(settings.containerTargets, [{ engine: "openshell", name: "My_Box", id: "my-box-pi", provider: "pi",
+    gateway: "test", workspace: "dev", runtimeDir: "/custom/runtime", cwd: "/project", workdir: "/sandbox", allowAgents: true }]);
+  click("my-box-pi");
+  await tick();
+  assert.deepEqual(calls, ["saved", "my-box-pi", "my-box-pi"]);
+  control("Continue conversation · my-box-pi").onClick();
+  assert.equal(calls.at(-1), "continue my-box-pi");
+  control("Edit my-box-pi").onClick();
+  await tick();
+  control("Workspace").onChange("ops");
+  await tick();
+  assert.equal(control("Allow agents to launch this target").checked, false);
+  assert.equal(control("Sandbox").value, "");
+  assert.equal(settings.containerTargets[0].workspace, "dev");
+});
+
+test("a late OpenShell response cannot replace the selected Podman container or launch anything", async t => {
+  const delayed = Promise.withResolvers();
+  const { click, control, settings, calls } = await targetLauncher(t, async query => query.engine === "openshell"
+    ? delayed.promise : { gateways: [], workspaces: [], containers: [{ name: "studio", state: "exited" }] });
+  click("+ Profile");
+  control("Environment").onChange("podman");
+  await tick();
+  control("Container").onChange("studio");
+  control("Agent").onChange("claude");
+  delayed.resolve({ gateway: "stale", workspace: "old", containers: [{ name: "other", state: "Ready" }] });
+  await tick();
+  assert.equal(control("Container").value, "studio");
+  click("Save");
+  await tick();
+  assert.deepEqual(calls, ["saved"]);
+  assert.deepEqual(settings.containerTargets, [{ id: "studio-claude", provider: "claude",
+    engine: "podman", cwd: "/project", name: "studio", workdir: "/" }]);
+});
+
+test("Continue from the OpenShell launcher requires an exact id and keeps the selected profile even with a host CLI", async t => {
+  const previous = globalThis.window;
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, canvasTTY: { window: { platform: "linux" } } };
+  t.after(() => { __unmount(); globalThis.window = previous; });
+  __reset();
+  const settings = new SettingsStore(tmpdir(), "en", "linux").get();
+  settings.containerTargets = ["one", "two"].map(id => ({
+    id, provider: "pi", engine: "openshell", gateway: "test", workspace: "work", cwd: "/" + id, name: id, workdir: "/project"
+  }));
+  const launches = [];
+  const render = () => {
+    __flush();
+    return __render(AgentLaunchDialog, { provider: "pi", resumeTargetId: "two", settings, localAvailable: true,
+      onClose() {}, onLaunch: async (...args) => launches.push(args) });
+  };
+  render();
+  const submit = tree => findAll(tree, node => node.props?.className === "launch-submit")[0].props;
+  const tree = render();
+  const environment = findAll(tree, node => node.type === "select")[0].props;
+  assert.equal(environment.value, "two");
+  assert.equal(environment.disabled, true);
+  assert.equal(submit(tree).disabled, true);
+  submit(tree).onClick();
+  assert.deepEqual(launches, []);
+  const threadId = "01234567-abcd-4321-8123-000000000002";
+  findAll(tree, node => node.type === "input" && node.props.required)[0].props.onChange({ currentTarget: { value: threadId } });
+  const ready = submit(render());
+  assert.equal(ready.disabled, false);
+  ready.onClick();
+  await tick();
+  assert.deepEqual(launches[0], ["pi", "normal", "/two", null, "agent", undefined,
+    { pluginId: "canvastty.container", kind: "two" }, { threadId }]);
+});
+
 test("a remote-only Pi can reconnect a stopped matching card with an exact id", async t => {
   const previous = globalThis.window;
   const previousDocument = globalThis.document;

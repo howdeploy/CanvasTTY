@@ -2,17 +2,29 @@ import type { SessionEnvironmentChoice } from "./contracts.ts";
 import { launchModelProblem } from "./launchModel.ts";
 import { isProviderId, type ProviderId } from "./providerCatalog.ts";
 
-/** The target itself stays in local settings. Cards and controllers refer to it by id. */
-export interface ContainerTarget {
-  id: string;
+export interface ContainerConnection {
   engine: "openshell" | "podman";
+  gateway?: string;
+  workspace?: string;
+  runtimeDir?: string;
+}
+
+export interface ContainerInventory {
+  gateways: string[];
+  workspaces: string[];
+  gateway?: string;
+  workspace?: string;
+  containers: { name: string; state: string }[];
+  problem?: "missing-client" | "unavailable";
+}
+
+/** The target itself stays in local settings. Cards and controllers refer to it by id. */
+export interface ContainerTarget extends ContainerConnection {
+  id: string;
   provider: ProviderId;
   name: string;
   cwd: string;
   workdir: string;
-  gateway?: string;
-  workspace?: string;
-  runtimeDir?: string;
   agentHome?: string;
   piProvider?: string;
   model?: string;
@@ -31,8 +43,29 @@ export function isContainerEnvironment(choice: Pick<SessionEnvironmentChoice, "p
   return choice?.pluginId === CONTAINER_ENVIRONMENT;
 }
 
+/** Only the local launch path gets the folder. Controllers list ids and still pass all delegation checks. */
+export function delegatedContainerDefaults(targets: readonly ContainerTarget[] | undefined, id: unknown) {
+  const target = targets?.find(item => item.id === id);
+  if (!target || target.allowAgents !== true || target.provider === "terminal") return null;
+  return { provider: target.provider, cwd: target.cwd, profile: "normal" as const };
+}
+
 const namePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const pathPattern = /^(?:\/|[a-zA-Z]:[\\/])[^\u0000-\u001f\u007f]{0,4095}$/u;
+
+export function isContainerName(value: unknown): value is string {
+  return typeof value === "string" && namePattern.test(value);
+}
+
+export function isContainerConnection(value: unknown): value is ContainerConnection {
+  if (!value || typeof value !== "object" || Array.isArray(value)
+    || Object.keys(value).some(key => !["engine", "gateway", "workspace", "runtimeDir"].includes(key))) return false;
+  const { engine, gateway, workspace, runtimeDir } = value as Partial<ContainerConnection>;
+  if (runtimeDir !== undefined && (typeof runtimeDir !== "string" || !pathPattern.test(runtimeDir))) return false;
+  if (engine === "podman") return gateway === undefined && workspace === undefined;
+  return engine === "openshell" && (gateway === undefined || isContainerName(gateway))
+    && (workspace === undefined || (gateway !== undefined && isContainerName(workspace)));
+}
 
 /** Validate the entire route. Dropping a malformed optional path could select the default store instead. */
 export function normalizeContainerTarget(value: unknown): ContainerTarget | null {
@@ -41,12 +74,11 @@ export function normalizeContainerTarget(value: unknown): ContainerTarget | null
     piProvider, model, startup, allowAgents } = value as Partial<ContainerTarget>;
   if (typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(id)
     || (engine !== "openshell" && engine !== "podman") || !isProviderId(provider)
-    || typeof name !== "string" || !namePattern.test(name)
+    || !isContainerName(name)
     || typeof cwd !== "string" || !pathPattern.test(cwd)
     || typeof workdir !== "string" || !workdir.startsWith("/") || !pathPattern.test(workdir)) return null;
   if (engine === "openshell") {
-    if (typeof gateway !== "string" || !namePattern.test(gateway)
-      || typeof workspace !== "string" || !namePattern.test(workspace)) return null;
+    if (!isContainerName(gateway) || !isContainerName(workspace)) return null;
   } else if (gateway || workspace || startup) return null;
   for (const path of [runtimeDir, agentHome, startup]) {
     if (path !== undefined && path !== "" && (typeof path !== "string" || !pathPattern.test(path))) return null;

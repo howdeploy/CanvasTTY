@@ -197,9 +197,10 @@ providers
   installed/available, signIn (ok, signed_out, expired or unknown). Run it first;
   do not search the filesystem for agent CLIs or their configuration.
 create --cwd <directory> [--provider <id>] [--title <name>] [--yolo | --profile auto|normal|ask|askCached|acceptEdits|dontAsk|autonomous|plan|readOnly]
-       [--model <id>] [--effort <level>] [--target <id>]
-  --target selects an enabled OpenShell or Podman id listed in containerTargets.
-  Use the matching project --cwd. Container launches always use normal mode.
+       [--model <id>] [--effort <level>]
+create --target <id> [--title <name>] [--model <id>] [--effort <level>]
+  Use an approved OpenShell or Podman id from containerTargets. The profile supplies
+  the provider and project folder. Any explicit values must match. Mode is normal.
   provider: an id from providers; codex (default), claude, qwen, kimi, opencode,
   hermes, grok, omp, pi, cursor, minimax, devin, antigravity.
   --model: the CLI's own --model for this worker (OpenCode: provider/model); if
@@ -261,7 +262,7 @@ export async function runCli(argv) {
   if (unknownOption) throw new Error(`Option --${unknownOption} does not apply to ${method}.`);
   let params = ["list", "providers", "skin-list", "skin-install", "wallpaper-list", "wallpaper-install"].includes(method) ? {} : { sessionId };
   if (method === "create") {
-    if (!options.cwd) throw new Error("create requires --cwd.");
+    if (!options.cwd && options.target === undefined) throw new Error("create requires --cwd.");
     if (options.target !== undefined) {
       if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(options.target)) throw new Error("Invalid container target id.");
       if (options.yolo || (options.profile !== undefined && options.profile !== "normal")) throw new Error("Container targets require --profile normal.");
@@ -271,7 +272,8 @@ export async function runCli(argv) {
     // An orchestrator's own connection makes subagents: no profile means the orchestrator's (never YOLO).
     const agentScope = !options.yolo && !options.profile
       && await connectionScope(resolve(options.connection || defaultConnectionPath())) === "session";
-    params = { provider: options.provider || "codex", cwd: resolve(options.cwd),
+    params = { ...(options.provider || options.target === undefined ? { provider: options.provider || "codex" } : {}),
+      ...(options.cwd ? { cwd: resolve(options.cwd) } : {}),
       ...(options.target !== undefined ? { target: options.target } : {}),
       ...(agentScope ? {} : { profile: options.yolo ? "yolo" : options.profile || "yolo" }),
       ...(options.title === undefined ? {} : { title: options.title }),

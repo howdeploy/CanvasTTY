@@ -66,6 +66,7 @@ interface HomeZoneProps {
   editing: boolean;
   onOpenSettings(target?: SettingsDestination): void;
   onOpenAgent(provider: AgentProviderId): void;
+  onOpenContainers?(): void;
   onOpenTerminal(): void;
   onOpenBrowser(): void;
   onOpenExplorer(): void;
@@ -111,6 +112,7 @@ export function HomeZone({
   editing,
   onOpenSettings,
   onOpenAgent,
+  onOpenContainers,
   onOpenTerminal,
   onOpenBrowser,
   onOpenExplorer,
@@ -353,7 +355,7 @@ export function HomeZone({
       );
     }
     if (widgetId === "core.launcher") return <Suspense fallback={<section className="tile launcher-dock" />}><HomeLauncherDock settings={settings}
-      onOpenTerminal={onOpenTerminal} onOpenAgent={onOpenAgent} onOpenBrowser={onOpenBrowser} onOpenExplorer={onOpenExplorer} /></Suspense>;
+      onOpenTerminal={onOpenTerminal} onOpenAgent={onOpenAgent} onOpenContainers={onOpenContainers} onOpenBrowser={onOpenBrowser} onOpenExplorer={onOpenExplorer} /></Suspense>;
     if (widgetId === "core.settings") {
       return (
         <button className="tile settings-button" type="button" onClick={() => onOpenSettings()} aria-label={t(locale, "settings")}>

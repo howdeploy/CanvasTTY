@@ -176,6 +176,7 @@ const api: CanvasTTYApi = {
   },
   agents: {
     availability: () => invoke(IPC.agentsAvailability),
+    containerInventory: (connection) => invoke(IPC.containerInventory, connection),
     recheck: () => invoke(IPC.agentsRecheck)
   },
   agentChatHistory: {

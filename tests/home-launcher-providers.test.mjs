@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
+import { findAll, importWithFakeReact } from "./helpers/fake-react.mjs";
 import {
   AGENT_PROVIDERS,
   LIMIT_PROVIDERS,
@@ -24,6 +25,21 @@ test("HOME terminal clicks do not pass mouse events as canvas positions", async 
   onClick({ type: "click", clientX: 500, clientY: 300 });
 
   assert.deepEqual(calls, [[]]);
+});
+
+test("HOME gives the personal canvas an independent OpenShell button and reserves exactly one column", async t => {
+  const dock = await importWithFakeReact("src/renderer/src/features/home/HomeLauncherDock.tsx", "default");
+  t.after(() => dock.__unmount());
+  const settings = { locale: "en", homeLauncherProviders: [] };
+  const calls = [];
+  const personal = dock.__render(dock.default, { settings, onOpenContainers: (...args) => calls.push(args) });
+  const button = node => node.type === "button" && node.props.title === "OpenShell · Podman";
+  assert.equal(personal.props.style["--launcher-columns"], 4);
+  findAll(personal, button)[0].props.onClick({ type: "click", clientX: 500, clientY: 300 });
+  assert.deepEqual(calls, [[]]);
+  const shared = dock.__render(dock.default, { settings });
+  assert.equal(shared.props.style["--launcher-columns"], 3);
+  assert.equal(findAll(shared, button).length, 0);
 });
 
 test("stale settings keep every current agent visible in the HOME launcher", () => {

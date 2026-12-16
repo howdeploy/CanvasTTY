@@ -510,8 +510,11 @@ test("terminal restore remains opt-in and canvas regions are bounded and normali
     title: "Backend",
     color: "#AABBCC",
     position: { x: 20, y: 30 },
-    size: { width: 360, height: 3_000 }
+    size: { width: 360, height: 9_000 }
   }]);
+  const oversized = { ...normalized.canvasRegions[0], size: { width: 30_000, height: 30_000 } };
+  assert.deepEqual(normalizeSettings({ canvasRegions: [oversized] }, fallback).canvasRegions[0].size,
+    { width: 16_000, height: 12_000 });
   assert.equal(normalizeSettings({ restoreTerminalSessions: "yes" }, fallback).sessionRestoreMode, "off");
   assert.equal(normalizeSettings({ restoreTerminalSessions: false }, fallback).sessionRestoreMode, "off");
   assert.equal(normalizeSettings({ sessionRestoreMode: "reopen", restoreTerminalSessions: true }, fallback).sessionRestoreMode, "reopen");
@@ -526,7 +529,7 @@ test("colored regions and notes use independent exit persistence gates", async (
     title: "Work",
     color: "#AABBCC",
     position: { x: 20, y: 30 },
-    size: { width: 500, height: 400 }
+    size: { width: 14_000, height: 10_000 }
   };
   const note = {
     id: "note-persisted",

@@ -67,6 +67,8 @@ import {
   isBrowserOverlapSnapshotFps,
   keyboardPresetShortcuts,
   shortcutsShareContext,
+  CANVAS_REGION_MAX_SIZE,
+  CANVAS_REGION_MIN_SIZE,
   DEFAULT_UI_SCALE,
   FILE_CARD_MAX_SIZE,
   HOME_GRID_MAX_COLUMNS,
@@ -1366,8 +1368,8 @@ function normalizeCanvasRegions(
       color: source.color.toUpperCase(),
       position: { x: source.position.x, y: source.position.y },
       size: {
-        width: clamp(source.size.width, 360, 4_000),
-        height: clamp(source.size.height, 240, 3_000)
+        width: clamp(source.size.width, CANVAS_REGION_MIN_SIZE.width, CANVAS_REGION_MAX_SIZE.width),
+        height: clamp(source.size.height, CANVAS_REGION_MIN_SIZE.height, CANVAS_REGION_MAX_SIZE.height)
       }
     });
     ids.add(source.id);

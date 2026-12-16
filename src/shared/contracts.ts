@@ -286,6 +286,9 @@ export interface SessionBounds {
   size: Size;
 }
 
+export const CANVAS_REGION_MIN_SIZE: Size = { width: 360, height: 240 };
+export const CANVAS_REGION_MAX_SIZE: Size = { width: 16_000, height: 12_000 };
+
 export interface StickyNote extends SessionBounds {
   id: string;
   text: string;

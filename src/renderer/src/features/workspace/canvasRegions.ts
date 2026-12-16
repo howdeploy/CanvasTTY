@@ -1,4 +1,10 @@
-import type { CanvasRegion, Point, SessionBounds, Size } from "../../../../shared/contracts";
+import {
+  CANVAS_REGION_MAX_SIZE,
+  CANVAS_REGION_MIN_SIZE,
+  type CanvasRegion,
+  type Point,
+  type SessionBounds
+} from "../../../../shared/contracts.ts";
 import { snapResize, type ResizeDirection } from "./snap.ts";
 
 const DEFAULT_CANVAS_REGION_SIZE = { width: 960, height: 600 } as const;
@@ -10,9 +16,6 @@ export const CANVAS_REGION_COLORS = [
   "#AEB5D8",
   "#D9A69A"
 ] as const;
-
-const MIN_REGION_SIZE: Size = { width: 360, height: 240 };
-const MAX_REGION_SIZE: Size = { width: 4_000, height: 3_000 };
 
 export function canvasRegionAtPoint(
   title: string,
@@ -50,8 +53,8 @@ export function constrainCanvasRegionBounds(
   bounds: SessionBounds,
   direction: ResizeDirection
 ): SessionBounds {
-  const nextWidth = clamp(bounds.size.width, MIN_REGION_SIZE.width, MAX_REGION_SIZE.width);
-  const nextHeight = clamp(bounds.size.height, MIN_REGION_SIZE.height, MAX_REGION_SIZE.height);
+  const nextWidth = clamp(bounds.size.width, CANVAS_REGION_MIN_SIZE.width, CANVAS_REGION_MAX_SIZE.width);
+  const nextHeight = clamp(bounds.size.height, CANVAS_REGION_MIN_SIZE.height, CANVAS_REGION_MAX_SIZE.height);
   return {
     position: {
       x: direction.includes("w") ? bounds.position.x + bounds.size.width - nextWidth : bounds.position.x,
@@ -67,8 +70,8 @@ export function snapCanvasRegionBounds(
   targets: readonly SessionBounds[]
 ): SessionBounds {
   return snapResize(bounds, direction, targets, {
-    min: MIN_REGION_SIZE,
-    max: MAX_REGION_SIZE
+    min: CANVAS_REGION_MIN_SIZE,
+    max: CANVAS_REGION_MAX_SIZE
   });
 }
 

@@ -56,6 +56,13 @@ test("region resize keeps the opposite edge while enforcing a usable minimum", (
   });
 });
 
+test("large regions keep their opposite corner at the shared limit with or without snapping", () => {
+  const bounds = { position: { x: -1_000, y: -2_000 }, size: { width: 17_000, height: 14_000 } };
+  const maximum = { position: { x: 0, y: 0 }, size: { width: 16_000, height: 12_000 } };
+  assert.deepEqual(constrainCanvasRegionBounds(bounds, "nw"), maximum);
+  assert.deepEqual(snapCanvasRegionBounds(bounds, "nw", []), maximum);
+});
+
 test("region resize preserves 1900px and 380px widths with snapping on or off", () => {
   const wide = { position: { x: 100, y: 100 }, size: { width: 1_900, height: 600 } };
   const west = { position: { x: 220, y: 100 }, size: { width: 380, height: 600 } };

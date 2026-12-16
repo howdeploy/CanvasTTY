@@ -142,9 +142,9 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
     const problem = (args.model !== undefined ? launchModelProblem(provider, args.model) : null)
       ?? (args.effort !== undefined ? launchEffortProblem(provider, args.effort) : null);
     if (problem) throw orchestrationBridgeError("INVALID_REQUEST", `${problem} Call list_providers for what ${provider} takes.`, false);
-    const profile = this.control.profileFor(orchestratorId, provider, args.profile);
+    const profile = this.control.profileFor(orchestratorId, provider, args.profile ?? (args.target !== undefined ? "normal" : undefined));
     if ("error" in profile) throw orchestrationBridgeError("INVALID_REQUEST", profile.error, false);
-    if (args.model !== undefined) {
+    if (args.model !== undefined && args.target === undefined) {
       let unknown: string | null = null;
       try { unknown = await this.providers.checkModel?.(provider, args.model as string) ?? null; } catch { unknown = null; }
       if (unknown) throw orchestrationBridgeError("INVALID_REQUEST", unknown, false);
@@ -154,6 +154,7 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
       parentSessionId: orchestratorId,
       provider: args.provider as never,
       cwd: args.cwd as string,
+      ...(args.target !== undefined ? { target: args.target as string } : {}),
       ...(args.title !== undefined ? { title: args.title as string } : {}),
       ...(args.prompt !== undefined ? { initialPrompt: args.prompt as string } : {}),
       ...(args.launchOptions !== undefined ? { launchOptions: args.launchOptions as SpawnAgentRequest["launchOptions"] } : {}),

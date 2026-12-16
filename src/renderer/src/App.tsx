@@ -54,6 +54,7 @@ import {
 } from "../../shared/contracts";
 import { normalizeExternalUrl } from "../../shared/externalUrl";
 import { filterUnavailableProviders } from "../../shared/providerSelections";
+import { isContainerEnvironment } from "../../shared/containerTargets";
 import type { TerminalBackgroundId } from "../../shared/terminalBackground";
 import type { TerminalBackgroundAppearance } from "../../shared/terminalBackgroundAppearance";
 import {
@@ -256,7 +257,8 @@ const FALLBACK_SETTINGS: AppSettings = {
   orchestrationMaxSubagents: 8,
   defaultLaunchProfile: "auto",
   defaultLaunchProfiles: {},
-  providerCliOverrides: {}
+  providerCliOverrides: {},
+  containerTargets: []
 };
 
 const EMPTY_BROWSER_SNAPSHOT: BrowserSnapshot = {
@@ -1058,10 +1060,12 @@ export function App(): React.JSX.Element {
     role: LaunchRole = "agent",
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
-    initial?: { initialPrompt: string; initialImagePath: string },
+    initial?: { initialPrompt: string; initialImagePath: string } | { resumeThreadId: string; forkConversation?: true },
     hermesProfile?: string | null
   ): Promise<SessionSnapshot> => {
     const currentSettings = settingsRef.current;
+    const duoRole = duoWorkspace.get().reply?.state.role;
+    if (isContainerEnvironment(environment) && duoRole && duoRole !== "idle") throw new Error(t(currentSettings.locale, "containerLocalOnly"));
     if ((!duoWorkspace.get().reply?.state.fullCanvas || (duoWorkspace.get().reply?.state.documentSync && (duoWorkspace.get().reply?.state.role === "guest" || duoWorkspace.get().reply?.state.demo))) && duoWorkspace.get().reply?.state.role && duoWorkspace.get().reply?.state.role !== "idle") {
       const existing=duoWorkspace.get().reply?.snapshot?.cards ?? [];
       const cardSize = DEFAULT_SESSION_SIZE;
@@ -1154,7 +1158,8 @@ export function App(): React.JSX.Element {
     }
     // With a trusted plugin environment for terminals, ask where it runs; otherwise open at once as always.
     const installed = await window.canvasTTY.plugins.list().catch(() => plugins);
-    if (environmentOptions(installed, "terminal").length > 0) {
+    if (environmentOptions(installed, "terminal").length > 0
+      || ((!state || state.role === "idle") && settingsRef.current.containerTargets.some(target => target.provider === "terminal"))) {
       setLaunchPosition(position ?? null);
       setLaunchProvider("terminal");
       return;
@@ -1182,7 +1187,8 @@ export function App(): React.JSX.Element {
       setLaunchProvider(provider);
       return;
     }
-    if (!agentAvailability?.[provider]) {
+    if (!agentAvailability?.[provider] && !((!state || state.role === "idle")
+      && settingsRef.current.containerTargets.some(target => target.provider === provider))) {
       showToast(t(settings.locale, "agentCliNotFound"));
       return;
     }
@@ -1203,9 +1209,20 @@ export function App(): React.JSX.Element {
     hermesProfile: string | null,
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
-    environment?: SessionEnvironmentChoice
+    environment?: SessionEnvironmentChoice,
+    resume?: { threadId: string; cardId?: string; fork?: true }
   ): Promise<void> => {
-    await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment, undefined, hermesProfile);
+    if (resume?.cardId && environment && isContainerEnvironment(environment)) {
+      const state = duoWorkspace.get().reply?.state;
+      if (state && state.role !== "idle") throw new Error(t(settings.locale, "containerLocalOnly"));
+      const card = await terminalApi.restart(resume.cardId, { resume: true, container: { target: environment.kind, threadId: resume.threadId } });
+      setActiveSessionId(card.id);
+      isHomeCamera.current = false;
+      setCamera(focusCamera(card.position, card.size));
+    } else {
+      await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment,
+        resume ? { resumeThreadId: resume.threadId, forkConversation: resume.fork } : undefined, hermesProfile);
+    }
     setLaunchPosition(null);
     showToast(provider === "terminal" ? t(settings.locale, "terminalStarted") : `${t(settings.locale, "sessionStarted")}: ${provider}`);
   }, [createSession, launchPosition, settings.locale, showToast]);
@@ -2614,7 +2631,7 @@ export function App(): React.JSX.Element {
   const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
   const displaySettings = useMemo(
     () => resolveDisplaySettings(
-      hostProviders ? filterUnavailableProviders(rawSettings, new Set(hostProviders)) : settings,
+      hostProviders ? filterUnavailableProviders({ ...rawSettings, containerTargets: [] }, new Set(hostProviders)) : settings,
       backgroundsSuspended,
       designDisabled
     ),
@@ -2885,6 +2902,8 @@ export function App(): React.JSX.Element {
         <AgentLaunchDialog
           provider={launchProvider}
           settings={settings}
+          sessions={sessions}
+          localAvailable={duoGuest || launchProvider === "terminal" || Boolean(launchProvider && agentAvailability?.[launchProvider])}
           projectsAvailable={!duoView.reply?.state.role || duoView.reply.state.role === "idle"}
           hostFolders={duoSharedFolders}
           onUpdateHostFolders={canManageDuoFolders ? updateDuoSharedFolders : undefined}
@@ -2940,6 +2959,7 @@ export function App(): React.JSX.Element {
           materialStorage={materials.snapshot.storage}
           onClose={() => setSettingsOpen(false)}
           onChange={saveSettings}
+          onSaveContainerTargets={persistSettings}
           onSaveCliOverrides={async (providerCliOverrides) => {
             try {
               await persistSettings({ providerCliOverrides });

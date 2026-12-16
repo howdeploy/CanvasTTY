@@ -1,5 +1,6 @@
 import type { ProviderId, SessionStatus } from "../../shared/contracts.ts";
 import { basename } from "node:path";
+import { normalizeThreadId } from "../../agent-runtime/runtime-protocol.mjs";
 
 const OSC_PREFIX = "\u001b]";
 const OSC_BEL = "\u0007";
@@ -25,6 +26,8 @@ export interface ProviderLifecycleParser {
   push(data: string): Extract<SessionStatus, "idle" | "working" | "needs_approval"> | null;
   programStatus?: "idle" | "working" | "blocked" | "done" | "error" | null;
   workingReports?: number;
+  threadId?: string;
+  emptySession?: boolean;
   takeReply?(): string | null;
 }
 
@@ -38,8 +41,8 @@ const OSC7501_APPS: Readonly<Partial<Record<ProviderId, string>>> = {
   antigravity: "antigravity"
 };
 
-export function createProviderLifecycleParser(provider: ProviderId, cwd = ""): ProviderLifecycleParser | null {
-  const app = OSC7501_APPS[provider] ?? null;
+export function createProviderLifecycleParser(provider: ProviderId, cwd = "", piApp?: string): ProviderLifecycleParser | null {
+  const app = provider === "pi" && piApp ? piApp : OSC7501_APPS[provider] ?? null;
   if (!app && provider !== "qwen") return null;
   const project = basename(cwd);
   return new OscTitleLifecycleParser(provider === "qwen" && project ? `Qwen - ${project}` : null,
@@ -55,6 +58,8 @@ class OscTitleLifecycleParser implements ProviderLifecycleParser {
   private replyPending = false;
   programStatus: ProviderLifecycleParser["programStatus"] = null;
   workingReports = 0;
+  threadId?: string;
+  emptySession?: boolean;
 
   constructor(initialBaseTitle: string | null, grammar: TitleGrammar | null, app: string | null) {
     this.activeBaseTitle = initialBaseTitle;
@@ -108,6 +113,12 @@ class OscTitleLifecycleParser implements ProviderLifecycleParser {
         const state = fields.get("state");
         if (state === "clear") { this.programStatus = null; continue; }
         if (state !== "idle" && state !== "working" && state !== "blocked" && state !== "done" && state !== "error") continue;
+        if (this.app.startsWith("canvastty-pi-")) {
+          const threadId = normalizeThreadId("pi", fields.get("session"));
+          if (!threadId || (state !== "idle" && state !== "working")) continue;
+          this.threadId = threadId;
+          this.emptySession = fields.get("empty") === "1";
+        }
         this.programStatus = state;
         if (state === "working") this.workingReports++;
         latest = state === "working" ? "working" : state === "blocked" ? "needs_approval" : "idle";

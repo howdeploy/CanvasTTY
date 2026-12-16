@@ -28,6 +28,8 @@ Use the bundled `canvastty-control.mjs` CLI with a running CanvasTTY instance wh
 
    `node scripts/canvastty-control.mjs create --provider codex --cwd <absolute-project-path> --title <task>`
 
+   For an OpenShell or Podman worker, use an id in the provider's `containerTargets`. Pass `--target <id> --profile normal` with its matching host project `--cwd`. The MCP equivalent is `spawn_agent` with `target`. If the target is missing, ask the person to enable it in Settings → Agents. Do not change host CLI paths or create temporary launcher links. See [container targets](../../docs/container-targets.md).
+
    Inside an Orchestrator session this creates a subagent of that session (its profile at most, never YOLO, in a folder inside its project). From the person's own terminal, `--yolo` is allowed only for a CLI the person acknowledged YOLO for in CanvasTTY's launcher.
 
    Run `providers` first to see which providers are installed and signed in. If the person names a model, add `--model <id>` (OpenCode: `provider/model`); `--effort <level>` works for Codex, Claude and Grok.

@@ -347,7 +347,10 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   },next=>getMainWindow()?.webContents.send(IPC.settingsChanged,next),async(channel,args,allowed)=>browser.duoDocumentResource(channel,args,allowed),transfers);
   setDuoStorageReceiver((id,key,value)=>document.storageChanged(id,key,value));
   const duo = new CanvasDuoService(terminals,{onDiagnostic:duoDiagnostic,cwd:settings.get().lastDirectory || app.getPath('home'),surface:new DuoCanvasSurface(getMainWindow,browser),document,
-    availableProviders: () => settings.get().homeLauncherProviders,
+    availableProviders: () => {
+      const { availability, settings: local } = settings.getWithAvailability();
+      return local.homeLauncherProviders.filter(provider => availability[provider]);
+    },
     files:{
       canOpen:async(id,reference)=>{const session=terminals.getMetadata(id);if(!session||!await canOpenTerminalFile(reference,session.cwd))return false;const resolved=await resolveTerminalFilePath(reference,session.cwd).catch(()=>null);return Boolean(resolved&&document.isPathAllowed(resolved));},
       open:async(id,reference,authorized)=>{
@@ -1301,9 +1304,9 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     return terminals.create(request);
   });
-  ipcMain.handle(IPC.terminalRestart, (event, id: string, options?: { resume?: unknown }) => {
+  ipcMain.handle(IPC.terminalRestart, (event, id: string, options?: import("../../shared/contracts").RestartSessionOptions) => {
     assertMainRenderer(event, getMainWindow);
-    return terminals.restart(id, { resume: options?.resume === true });
+    return terminals.restart(id, { resume: options?.resume === true, container: options?.container });
   });
   ipcMain.on(IPC.terminalInput, (event, id: string, data: string, protocolReply: unknown) => {
     // Fire-and-forget: a foreign sender is dropped instead of throwing into the IPC layer.

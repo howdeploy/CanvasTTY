@@ -9,6 +9,7 @@ import type {
 import { realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { PROVIDER_CAPABILITIES } from "../../shared/contracts.ts";
+import { containerChoice } from "../../shared/containerTargets.ts";
 import { isLaunchProfile, LAUNCH_PROFILES, PROFILE_RANK, profileAvailable, profileCeiling, type LaunchProfile } from "../../shared/autoMode.ts";
 import { isPathInside } from "../../agent-runtime/path-inside.mjs";
 import type { TerminalManager } from "./TerminalManager.ts";
@@ -45,6 +46,7 @@ export interface SpawnAgentRequest {
   parentSessionId: string;
   provider: AgentProviderId;
   cwd: string;
+  target?: string;
   profile?: LaunchProfileId;
   title?: string;
   /** Prompt written into the new agent's PTY once its launch has started (after its plugins prepared it). */
@@ -182,7 +184,8 @@ export class AgentControlService {
     // What the request asks for first (its folder, its profile), then the person's limits.
     const cwd = subagentFolder(root.cwd, parent.cwd, request.cwd);
     if ("error" in cwd) throw new DelegationRefusal(cwd.error);
-    const profile = subagentProfile(parent.profile, request.provider, request.profile, this.containment());
+    const profile = subagentProfile(parent.profile, request.provider,
+      request.profile ?? (request.target !== undefined ? "normal" : undefined), this.containment());
     if ("error" in profile) throw new DelegationRefusal(profile.error);
     const limits = this.limits();
     // The parent is at level lineage.length - 1 below its top-level agent; the new card one further down.
@@ -207,10 +210,11 @@ export class AgentControlService {
       ...(request.title !== undefined ? { title: request.title } : {}),
       role: "subagent",
       parentSessionId: parent.id,
+      ...(request.target !== undefined ? { environment: containerChoice(request.target) } : {}),
       ...(request.launchOptions !== undefined ? { launchOptions: request.launchOptions } : {}),
       ...(request.model !== undefined ? { model: request.model } : {}),
       ...(request.effort !== undefined ? { effort: request.effort } : {})
-    }, { ...(RESULT_CAPTURE_PROVIDERS.has(request.provider) ? { captureResult: true } : {}), origin: "subagent" });
+    }, { ...(request.target === undefined && RESULT_CAPTURE_PROVIDERS.has(request.provider) ? { captureResult: true } : {}), origin: "subagent" });
     if (request.initialPrompt === undefined || request.initialPrompt.length === 0) return Promise.resolve(created);
     return this.deliver(created.id, request.initialPrompt, true, "prompt", signal)
       .then(() => this.terminals.getMetadata(created.id) ?? created, (error: unknown) => {

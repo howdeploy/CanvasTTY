@@ -2,6 +2,7 @@ import { availableProfiles, type LaunchProfile } from "../../shared/autoMode.ts"
 import type { AgentProviderId, LimitsSnapshot, PluginLaunchField, ProviderLimitsSnapshot } from "../../shared/contracts.ts";
 import { AGENT_PROVIDERS, PROVIDER_CAPABILITIES } from "../../shared/contracts.ts";
 import { PROVIDER_LABELS } from "../../shared/providerCatalog.ts";
+import type { ContainerTarget } from "../../shared/containerTargets.ts";
 import { launchModelHint, reasoningEffortsFor, supportsLaunchModel } from "../../shared/launchModel.ts";
 
 /**
@@ -20,8 +21,10 @@ export interface ProviderDirectoryEntry {
   name: string;
   /** The provider's CLI was found on this computer; null when CanvasTTY cannot tell. */
   installed: boolean | null;
-  /** spawn_agent can start it now (its CLI is installed and it accepts prompts). */
+  /** A local CLI or a saved target is available. The remote CLI is checked at launch. */
   available: boolean;
+  /** Only ids explicitly enabled for agent launches. No paths or service configuration. */
+  containerTargets?: string[];
   signIn: ProviderSignIn;
   /** When the sign-in state was read (ms since the epoch); absent with signIn "unknown". */
   signInCheckedAt?: number;
@@ -49,6 +52,7 @@ export interface ProviderDirectory {
 export interface ProviderDirectorySources {
   /** "available" / "unavailable" from the provider CLI registry; null when there is none. */
   cli(provider: AgentProviderId): "available" | "unavailable" | null;
+  containerTargets?(): readonly ContainerTarget[];
   /** The cached usage-limits snapshot, or null; must not start a read. */
   limits(): LimitsSnapshot | null;
   /** Why this model would not start (its CLI lists models and not this one), or null; may wait for a first listing. */
@@ -73,6 +77,7 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
   let limits: LimitsSnapshot | null = null;
   try { limits = sources.limits(); } catch { limits = null; }
   const byProvider = new Map<string, ProviderLimitsSnapshot>((limits?.providers ?? []).map((entry) => [entry.provider, entry]));
+  const targets = sources.containerTargets?.().filter(target => target.allowAgents) ?? [];
   let contributors: ReturnType<NonNullable<ProviderDirectorySources["launchContributors"]>> = [];
   try { contributors = (sources.launchContributors?.() ?? []).filter((contributor) => contributor.launch.delegable === true); } catch { contributors = []; }
   let containment = false;
@@ -82,6 +87,7 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
     let cli: "available" | "unavailable" | null;
     try { cli = sources.cli(id); } catch { cli = null; }
     const installed = cli === null ? null : cli === "available";
+    const containerTargets = targets.filter(target => target.provider === id).map(target => target.id);
     const subagent = capabilities.send && capabilities.observe;
     const signIn = signInState(byProvider.get(id));
     const supported = supportsLaunchModel(id);
@@ -108,7 +114,8 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
       id,
       name: PROVIDER_LABELS[id],
       installed,
-      available: installed !== false && subagent,
+      available: (installed !== false || containerTargets.length > 0) && subagent,
+      ...(containerTargets.length ? { containerTargets } : {}),
       signIn: signIn.state,
       ...(signIn.checkedAt !== undefined ? { signInCheckedAt: signIn.checkedAt } : {}),
       subagent,
@@ -127,9 +134,9 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
   return {
     providers,
     ...(launchOptionTools.length > 0 ? { launchOptionTools } : {}),
-    note: launchOptionTools.length > 0
+    note: (targets.length ? "For a container pass one of containerTargets as target, profile normal and the matching project cwd. installed, signIn and model.known describe local CLIs only. " : "") + (launchOptionTools.length > 0
       ? `${NOTE} To launch through a specific plugin account or route, call ${launchOptionTools.join(" or ")} and pass what it returns as spawn_agent.launchOptions.`
-      : NOTE
+      : NOTE)
   };
 }
 

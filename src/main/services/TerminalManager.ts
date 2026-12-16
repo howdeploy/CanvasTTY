@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { containerChoice, isContainerEnvironment } from "../../shared/containerTargets.ts";
+import { ContainerRuntime, markEmptyPiSession } from "./ContainerRuntime.ts";
 import { codexPromptSubmit } from "../../shared/codexKeyboard.ts";
 import { ORCHESTRATION_ENV } from "./agent-browser/orchestration-protocol.ts";
 import { connectedLaunchEnvironment } from "../../agent-runtime/launch-environment.mjs";
@@ -15,6 +17,7 @@ import type {
   GitRiskReport,
   Point,
   ProviderId,
+  RestartSessionOptions,
   SessionBounds,
   SessionEnvironmentChoice,
   SessionRole,
@@ -96,7 +99,7 @@ import {
   type PersistedTerminalSession,
   type TerminalSessionStore
 } from "./TerminalSessionStore.ts";
-import { chooseResume, planSessionRestore, restorableRecords, type ResumeRequest, type RestoreStep } from "./sessionRestorePlan.ts";
+import { chooseResume, conversationFolder, planSessionRestore, restorableRecords, type ResumeRequest, type RestoreStep } from "./sessionRestorePlan.ts";
 import type { ProviderCliRegistry, UnavailableProviderCli } from "./providerCliRegistry.ts";
 import {
   createProviderLifecycleParser,
@@ -311,6 +314,7 @@ export class TerminalManager {
   private sessionRestoreMode: SessionRestoreMode = "off";
   // Without the registry a placed session can only come back stopped: it never runs locally.
   private environments: EnvironmentService | null = null;
+  private containers = new ContainerRuntime(() => []);
   // Every text an agent reads from another card passes through it (EP-8).
   private redaction = new SecretRedactionRegistry();
   // Where each running card was actually started (an environment may move it) and its agent config folder.
@@ -428,6 +432,10 @@ export class TerminalManager {
   /** Plugin session environments; without them a placed session is never launched. */
   configureEnvironments(registry: EnvironmentService | null): void {
     this.environments = registry;
+  }
+
+  configureContainers(runtime: ContainerRuntime): void {
+    this.containers = runtime;
   }
 
   /** The app-wide redaction registry (vault keys, plugin secrets); cards add their launch secrets to it. */
@@ -548,7 +556,7 @@ export class TerminalManager {
     if (environments) {
       const restorable = new Set(restorableRecords(persisted, mode, (id) => this.sessions.has(id)).map((record) => record.id));
       await Promise.all(persisted.map(async (record) => {
-        if (!record.environment || !environments.available(record.environment)) return;
+        if (!record.environment || isContainerEnvironment(record.environment) || !environments.available(record.environment)) return;
         if (!restorable.has(record.id)) {
           if (!this.sessions.has(record.id)) await environments.release(record.environment, record.id, { keepData: true, reason: "closed" });
           return;
@@ -560,7 +568,9 @@ export class TerminalManager {
     // Then parents come first; a subagent whose owning session is gone restores
     // as nothing, since its parent's runtime state no longer exists.
     const steps = planSessionRestore(persisted, mode, {
-      liveCards: [...this.sessions.values()].map(session => session.metadata),
+      liveCards: [...this.sessions.values()].map(({ metadata, extras }) => ({
+        id: metadata.id, provider: metadata.provider, cwd: metadata.cwd, environment: extras.environment
+      })),
       isLiveSession: (id) => this.sessions.has(id),
       environmentAvailable: (environment, record) => resumed.get(record.id)?.ok ?? this.environmentUsable(environment),
       launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
@@ -793,13 +803,24 @@ export class TerminalManager {
     // A typed path (an orchestrator's spawn_agent, the control CLI) may spell the folder in another Unicode form
     // than the disk does; the CLI would then see its own project as a foreign folder.
     request = { ...request, cwd: onDiskPath(request.cwd) };
-    const threadId = request.resumeThreadId === undefined ? undefined : normalizeThreadId(request.provider, request.resumeThreadId);
-    if (request.resumeThreadId !== undefined && (!threadId || !canResumeThreadById(request.provider) || request.environment)) {
-      throw new Error("Invalid local conversation resume request.");
+    const container = isContainerEnvironment(request.environment);
+    if (container && (origin === "plugin" || control.ownerPluginId || request.profile !== "normal"
+      || request.role === "orchestrator" || request.launchOptions || request.environment?.options
+      || request.initialPrompt !== undefined || request.initialImagePath !== undefined || request.hermesProfile)) {
+      throw new LaunchRefusal("Container targets require a normal agent or terminal without host launch options.");
     }
-    const resume: ResumeRequest = threadId ? { threadId } : null;
+    const threadId = request.resumeThreadId === undefined ? undefined : normalizeThreadId(request.provider, request.resumeThreadId);
+    if (request.resumeThreadId !== undefined && (!threadId || !canResumeThreadById(request.provider)
+      || (request.environment && (!container || origin !== "person")))) {
+      throw new Error("Invalid conversation resume request.");
+    }
+    if (request.forkConversation !== undefined && (request.forkConversation !== true || !threadId
+      || !container || request.provider !== "pi" || origin !== "person")) {
+      throw new LaunchRefusal("A conversation copy needs a Pi target and the original session id.");
+    }
+    const resume: ResumeRequest = threadId ? { threadId, ...(request.forkConversation ? { fork: true } : {}) } : null;
     const modelChoice = launchModelChoice(request.provider, request.model, request.effort);
-    if (modelChoice.model !== undefined) {
+    if (modelChoice.model !== undefined && !container) {
       let unknown: string | null = null;
       try { unknown = this.modelCheck(request.provider, modelChoice.model); } catch { unknown = null; }
       if (unknown) throw new Error(unknown);
@@ -835,7 +856,11 @@ export class TerminalManager {
     const decision = this.decideIsolation(request.provider, request.profile, delegated, null);
     if (decision.refuse) throw new LaunchRefusal(decision.refuse);
     if (decision.profile !== request.profile) request = { ...request, profile: decision.profile };
-    const environmentChoice = this.environments
+    const bound = container
+      ? this.containers.bind(request.environment!.kind, request.provider, request.cwd, origin !== "person")
+      : undefined;
+    if (bound && threadId && !request.forkConversation) this.checkContainerThread(request.provider, bound, threadId);
+    const environmentChoice = bound ? containerChoice(bound.kind) : this.environments
       ? this.environments.normalizeChoice(request.provider, request.environment) ?? null
       : request.environment === undefined ? null : failWith("Plugin environments are not available.");
 
@@ -862,10 +887,11 @@ export class TerminalManager {
       exitCode: null,
       failureDetails: null,
       ...modelChoice,
+      ...(bound ? { environment: environmentBadge(bound) } : {}),
       ...(hermesProfile ? { hermesProfile } : {}),
       ...(decision.isolation ? { isolation: decision.isolation } : {})
     };
-    const awaitMeasuredGrid = request.provider === "grok"
+    const awaitMeasuredGrid = !bound && request.provider === "grok"
       && this.providerClis.get(request.provider).state === "available";
     // With launch options, an environment or a launch policy the plugins answer first; the card waits and launches when they do.
     const contributed = (Boolean(launchOptions) || Boolean(environmentChoice) || this.policyApplies(request.provider)) && !awaitMeasuredGrid;
@@ -918,7 +944,7 @@ export class TerminalManager {
       captureResult: control.captureResult === true,
       extras: {
         ...(launchOptions ? { options: launchOptions } : {}),
-        ...(environmentChoice ? { environmentChoice } : {}),
+        ...(bound ? { environment: bound } : environmentChoice ? { environmentChoice } : {}),
         ...(control.ownerPluginId !== undefined ? { ownerPluginId: control.ownerPluginId } : {})
       },
       launchToken: 0,
@@ -948,12 +974,43 @@ export class TerminalManager {
     return session ? snapshot(session) : null;
   }
 
-  restart(id: string, options: { resume?: boolean } = {}): SessionSnapshot {
+  private checkContainerThread(provider: ProviderId, environment: PersistedEnvironmentRef, threadId: string): void {
+    const folder = conversationFolder("", environment);
+    for (const card of this.sessions.values()) {
+      if (card.metadata.exitCode === null && card.metadata.provider === provider && card.threadId === threadId
+        && conversationFolder(card.metadata.cwd, card.extras.environment) === folder) {
+        throw new LaunchRefusal("This conversation is already open in another card.");
+      }
+    }
+  }
+
+  restart(id: string, options: RestartSessionOptions = {}): SessionSnapshot {
     const session = this.sessions.get(id);
     if (!session) throw new Error("Terminal session does not exist.");
     if (session.metadata.exitCode === null) throw new Error("Terminal session is still running.");
+    if (options.container !== undefined) {
+      const { provider, cwd, profile, role } = session.metadata;
+      const previous = session.extras.environment;
+      const threadId = normalizeThreadId(provider, options.container?.threadId);
+      if (!options.resume || !threadId || !canResumeThreadById(provider) || typeof options.container.target !== "string"
+        || role !== "agent" || profile !== "normal" || session.extras.ownerPluginId
+        || (previous && (!isContainerEnvironment(previous) || previous.kind !== options.container.target))
+        || session.extras.environmentChoice || session.extras.options || session.metadata.hermesProfile) {
+        throw new LaunchRefusal("Choose a stopped agent card in the same project and a valid conversation id.");
+      }
+      const bound = previous ?? this.containers.bind(options.container.target, provider, cwd, false);
+      this.checkContainerThread(provider, bound, threadId);
+      if (threadId !== session.threadId) markEmptyPiSession(bound);
+      session.extras.environment = bound;
+      session.metadata.environment = environmentBadge(bound);
+      session.threadId = threadId;
+      this.schedulePersistence();
+    }
     delete session.projectLaunch;
     const environment = session.extras.environment;
+    if (!options.container && options.resume && session.threadId && environment && isContainerEnvironment(environment)) {
+      this.checkContainerThread(session.metadata.provider, environment, session.threadId);
+    }
     if (environment && !this.environmentUsable(environment)) {
       // Never run a placed session locally instead of where it belongs.
       throw new Error(`This card runs in ${environment.label} from plugin ${environment.pluginId}, which is not available. It was not started locally.`);
@@ -976,8 +1033,10 @@ export class TerminalManager {
     delete session.nestedInvocationId;
     if (!shellResume) delete session.extras.nestedCodex;
     if (options.resume === true && session.metadata.provider !== "terminal") {
+      const folder = conversationFolder(session.metadata.cwd, environment);
       const peers = [...this.sessions.values()].filter((candidate) => (
-        candidate.metadata.provider === session.metadata.provider && candidate.metadata.cwd === session.metadata.cwd
+        candidate.metadata.provider === session.metadata.provider
+        && conversationFolder(candidate.metadata.cwd, candidate.extras.environment) === folder
       )).length;
       const chosen = chooseResume(session.metadata.provider, session.threadId, peers);
       resume = chosen.resume;
@@ -987,7 +1046,7 @@ export class TerminalManager {
       delete session.threadId;
     }
 
-    if (session.metadata.provider === "grok") {
+    if (session.metadata.provider === "grok" && !isContainerEnvironment(environment)) {
       session.agentBrowser?.cleanup();
       session.agentRuntime?.cleanup();
       session.agentOrchestration?.cleanup();
@@ -1740,7 +1799,7 @@ export class TerminalManager {
       }
     }
     const environment = session.extras.environment;
-    if (environment && this.environments) {
+    if (environment && !isContainerEnvironment(environment) && this.environments) {
       if (!this.quitting) {
         void this.environments.release(environment, id, { keepData: options.keepEnvironmentData !== false, reason: "closed" });
       } else if (this.sessionRestoreMode === "off") {
@@ -1852,6 +1911,7 @@ export class TerminalManager {
     }
     const resume: ResumeRequest = step.launch === "stopped" ? null : step.launch;
     const awaitMeasuredGrid = directoryReady
+      && !isContainerEnvironment(extras.environment)
       && descriptor.provider === "grok"
       && this.providerClis.get(descriptor.provider).state === "available";
 
@@ -1896,7 +1956,7 @@ export class TerminalManager {
       }
     }
 
-    if (descriptor.provider === "codex" && descriptor.lastState === "running"
+    if ((descriptor.provider === "codex" || isContainerEnvironment(extras.environment)) && descriptor.lastState === "running"
       && step.launch !== "stopped" && metadata.status === "failed") extras.heldState = "running";
 
     // A card that started (or whose plugins are preparing its launch) comes back tied to
@@ -2462,7 +2522,8 @@ export class TerminalManager {
   }
 
   private environmentUsable(environment: PersistedEnvironmentRef): boolean {
-    return this.environments?.available(environment) ?? false;
+    // Built-in targets are checked asynchronously before every PTY launch, including a manual retry.
+    return isContainerEnvironment(environment) || (this.environments?.available(environment) ?? false);
   }
 
   private unavailableLaunchPlugins(options: Record<string, unknown> | undefined): string[] {
@@ -2485,6 +2546,12 @@ export class TerminalManager {
   ): void {
     const token = ++session.launchToken;
     const { metadata } = session;
+    const environment = session.extras.environment;
+    if (metadata.provider === "pi" && environment && isContainerEnvironment(environment)
+      && (!resume || (resume !== "latest" && resume.fork))) {
+      session.threadId = randomUUID();
+      if (!resume) markEmptyPiSession(environment, session.threadId);
+    }
     void this.runContributedLaunch(id, session, token, resume, restoring, answerCaptureGrantExpiresAt)
       .catch((error: unknown): LaunchOutcome => {
         metadata.failureDetails = this.redactSecrets(`Launch refused: ${error instanceof Error ? error.message : String(error)}`);
@@ -2492,7 +2559,9 @@ export class TerminalManager {
       })
       .then((outcome) => {
         if (outcome === "superseded" || this.sessions.get(id) !== session || session.launchToken !== token) return;
-        if (outcome === "failed" && restoring && metadata.provider === "codex") session.extras.heldState = "running";
+        if (outcome === "failed" && restoring && (metadata.provider === "codex" || isContainerEnvironment(session.extras.environment))) {
+          session.extras.heldState = "running";
+        }
         if (outcome === "failed" && metadata.status !== "failed") {
           metadata.status = "failed";
           metadata.exitCode = 1;
@@ -2524,6 +2593,7 @@ export class TerminalManager {
     // prepared it, so a card whose preparation was cut short (quit, crash) or failed never restores locally.
     const choice = session.extras.environmentChoice;
     if (choice && !session.extras.environment) {
+      if (isContainerEnvironment(choice)) return refuse("A saved container target needs its original binding.");
       if (!environments) return refuse("plugin environments are not available.");
       const placed = await environments.prepare({ sessionId: id, provider: metadata.provider, cwd: metadata.cwd, choice });
       if (!live()) {
@@ -2548,7 +2618,8 @@ export class TerminalManager {
 
     // 2. A saved environment resumes before its first launch in this run.
     const environment = session.extras.environment;
-    if (environment && !session.environmentReady) {
+    const container = isContainerEnvironment(environment);
+    if (environment && !container && !session.environmentReady) {
       if (!environments?.available(environment)) {
         return refuse(environments?.unavailableReason(environment) ?? `needs plugin ${environment.pluginId}; it was not started locally.`);
       }
@@ -2591,7 +2662,7 @@ export class TerminalManager {
     };
 
     // 4. What the environment keeps of CanvasTTY's protection, and the isolation layer for this launch.
-    const keeps = environment ? this.environments?.keeps?.(environment) ?? {} : {};
+    const keeps = container ? { isolated: true } : environment ? this.environments?.keeps?.(environment) ?? {} : {};
     if (environment && keeps.launch !== true && metadata.profile !== "normal") {
       dropContribution();
       return refuse(`${environment.label} does not pass the launch on unchanged (the plugin does not declare it), so the ${metadata.profile} profile's settings and CanvasTTY's hooks would not reach the agent there. Launch it in normal, or use an environment that keeps them.`);
@@ -2610,8 +2681,24 @@ export class TerminalManager {
     // 5. The host spawns the PTY; an environment only rewrites what is spawned, and the isolation layer wraps that.
     let planned: PlannedSpawn | { failure: LaunchFailure };
     try {
-      planned = this.planSpawn(id, metadata.provider, decision.profile, metadata.cwd, resume,
-        session.captureResult, metadata.role, answerCaptureGrantExpiresAt, contribution, trustedFolder, Boolean(environment), decision.apply);
+      if (container && environment) {
+        if (metadata.role === "orchestrator" || session.extras.ownerPluginId || session.extras.options
+          || (contribution && (contribution.args.length || Object.keys(contribution.env).length))) {
+          throw new LaunchRefusal("Host tools and launch contributions cannot be forwarded into a container.");
+        }
+        // The provider binary, its home and its hooks belong to the container. Only the transport runs here.
+        const piApp = metadata.provider === "pi" && this.lifecycleHooksEnabled ? `canvastty-pi-${randomUUID()}` : undefined;
+        const client = await this.containers.plan(environment, metadata, resume, session.threadId, terminalEnvironment(), piApp);
+        if (!live()) {
+          dropContribution();
+          return "superseded";
+        }
+        if (piApp && this.lifecycleHooksEnabled) session.lifecycle = createProviderLifecycleParser(metadata.provider, metadata.cwd, piApp);
+        planned = { ...client, launchEnvironment: {}, agentBrowser: null, agentRuntime: null, agentOrchestration: null, cleanup() {} };
+      } else {
+        planned = this.planSpawn(id, metadata.provider, decision.profile, metadata.cwd, resume,
+          session.captureResult, metadata.role, answerCaptureGrantExpiresAt, contribution, trustedFolder, Boolean(environment), decision.apply);
+      }
     } catch (error) {
       dropContribution();
       metadata.failureDetails = this.redactSecrets(error instanceof Error ? error.message : String(error));
@@ -2626,9 +2713,9 @@ export class TerminalManager {
       planned.cleanup();
       dropContribution();
     };
-    this.noteConfiguredMode(id, metadata.provider, decision.profile, planned.env, planned.cwd);
+    if (!container) this.noteConfiguredMode(id, metadata.provider, decision.profile, planned.env, planned.cwd);
     let spawn: { command: string; args: string[] | string; cwd: string; env: Record<string, string> } = planned;
-    if (environment && environments) {
+    if (environment && !container && environments) {
       if (typeof planned.args === "string") {
         abandon();
         return refuse("this provider's Windows batch launcher cannot run in a plugin environment.");
@@ -2691,7 +2778,7 @@ export class TerminalManager {
     this.bindProcess(id, session, process);
     const runtimeStatus = this.agentRuntime?.currentStatus(id);
     if (runtimeStatus) metadata.status = runtimeStatus;
-    if (environment) this.describeEnvironment(id, session, environment);
+    if (environment && !container) this.describeEnvironment(id, session, environment);
     return "launched";
   }
 
@@ -2737,7 +2824,14 @@ export class TerminalManager {
       }
       if (lifecycleState) current.titleState = lifecycleState;
       if (lifecycleState && !titleDefersToHooks(current, lifecycleState)) {
-        this.applyProviderSignal(id, { kind: "lifecycle", state: lifecycleState },
+        const environment = current.extras.environment;
+        if (current.lifecycle?.threadId && environment && isContainerEnvironment(environment)
+          && markEmptyPiSession(environment, current.lifecycle.emptySession ? current.lifecycle.threadId : undefined)) {
+          this.schedulePersistence();
+        }
+        this.applyProviderSignal(id, { kind: "lifecycle", state: lifecycleState,
+          ...(current.lifecycle?.threadId ? { threadId: current.lifecycle.threadId,
+            ...(lifecycleState === "idle" && current.metadata.status === "working" ? { event: "Stop" } : {}) } : {}) },
           current.lifecycle?.programStatus ? "program-status" : "title");
       }
       if (current.launchWaiters.size) this.wakeLaunchWaiters(current);
@@ -2779,7 +2873,10 @@ export class TerminalManager {
     const killedBy = typeof signal === "number" && signal > 0 ? signal : 0;
     const exitCode = killedBy ? 128 + killedBy : reportedExitCode;
     // A failed restore bootstrap did not finish the saved conversation; retry it next time.
-    if (!killedBy && current.restored && current.metadata.provider === "codex" && exitCode === CODEX_STARTUP_FAILED_EXIT_CODE) {
+    const containerStartupFailed = isContainerEnvironment(current.extras.environment) && current.launchToken === 1
+      && exitCode !== 0 && !current.lifecycle?.threadId;
+    if (!killedBy && current.restored && (containerStartupFailed
+      || (current.metadata.provider === "codex" && exitCode === CODEX_STARTUP_FAILED_EXIT_CODE))) {
       current.extras.heldState = "running";
     }
     current.metadata.exitCode = exitCode;

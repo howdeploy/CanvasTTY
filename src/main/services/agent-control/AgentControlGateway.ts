@@ -1,5 +1,6 @@
 import { codexTerminalComposerReady } from "../codexInput.ts";
 import { codexPromptSubmit } from "../../../shared/codexKeyboard.ts";
+import { containerChoice, isContainerEnvironment } from "../../../shared/containerTargets.ts";
 import type { InputDelivery } from "../TerminalManager.ts";
 import { claudeTerminalComposerReady, type PromptDeliveryReceipt } from "../promptDelivery.ts";
 import { kimiComposerReady } from "../kimiInput.ts";
@@ -84,6 +85,7 @@ export interface SubagentSpawn {
   parentSessionId: string;
   provider: AgentProviderId;
   cwd: string;
+  target?: string;
   title?: string;
   profile?: unknown;
   model?: string;
@@ -358,6 +360,13 @@ export class AgentControlGateway {
       }
       return;
     }
+    if (channel === IPC.terminalSession) {
+      const { session } = payload as { session: SessionMetadata };
+      if (isContainerEnvironment(session.environment) && (session.status === "working" || session.status === "idle")) {
+        this.onSignal(session.id, { state: session.status, event: session.status === "working" ? "UserPromptSubmit" : "Stop", turnId: null });
+      }
+      return;
+    }
     if (channel !== IPC.terminalData) return;
     const event = payload as { id: string; data: string; outputOffset: number };
     const owned = this.sessions.get(event.id);
@@ -538,11 +547,12 @@ export class AgentControlGateway {
     }
     if (request.method === "create" && agent) return this.createSubagent(owner, agent, params);
     if (request.method === "create") {
-      fields(params, ["provider", "cwd", "title", "profile", "model", "effort"]);
+      fields(params, ["provider", "cwd", "title", "profile", "model", "effort", "target"]);
       if (!isControlProvider(params.provider)) throw new ControlError("INVALID_PARAMS", `Unknown agent provider. Run the providers command to see which agents CanvasTTY can launch; provider must be one of: ${CONTROL_PROVIDERS.join(", ")}.`);
       if (!isLaunchProfile(params.profile)) throw new ControlError("INVALID_PARAMS", `Specify an explicit launch profile: ${LAUNCH_PROFILES.join(", ")}.`);
       const provider = params.provider;
-      const capabilities = controlCapabilities(provider);
+      const target = params.target === undefined ? undefined : string(params.target, 32, "target");
+      const capabilities = controlCapabilities(provider, target !== undefined);
       const requestedCwd = string(params.cwd, 4096, "cwd");
       if (!isAbsolute(requestedCwd)) throw new ControlError("INVALID_PARAMS", "cwd must be absolute.");
       const cwd = await realpath(requestedCwd).catch(() => { throw new ControlError("INVALID_PARAMS", "Project directory does not exist."); });
@@ -551,7 +561,7 @@ export class AgentControlGateway {
       const modelProblem = (params.model !== undefined ? launchModelProblem(provider, params.model) : null)
         ?? (params.effort !== undefined ? launchEffortProblem(provider, params.effort) : null);
       if (modelProblem) throw new ControlError("INVALID_PARAMS", `${modelProblem} Run the providers command for what ${provider} takes.`);
-      if (params.model !== undefined) {
+      if (params.model !== undefined && target === undefined) {
         let unknown: string | null = null;
         try { unknown = await this.options.checkModel?.(provider, params.model as string) ?? null; } catch { unknown = null; }
         if (unknown) throw new ControlError("INVALID_PARAMS", unknown.replace("Call list_providers", "Run the providers command"));
@@ -562,6 +572,7 @@ export class AgentControlGateway {
       let session: SessionSnapshot;
       try {
         session = this.options.terminals.create({ provider, profile: params.profile, cwd, title,
+          ...(target !== undefined ? { environment: containerChoice(target) } : {}),
           ...(params.model !== undefined ? { model: params.model as string } : {}),
           ...(params.effort !== undefined ? { effort: params.effort as ReasoningEffort } : {}),
           position: { x: 1600, y: this.options.terminals.listMetadata().length * 470 } }, { captureResult: capabilities.result, origin: "control" });
@@ -592,7 +603,7 @@ export class AgentControlGateway {
       fields(params, []);
       return { sessions: this.options.terminals.listMetadata().filter((s) => {
         const owned = this.sessions.get(s.id); return owned?.owner === owner && owned.startedAt === s.startedAt;
-      }).map((s) => ({ ...this.redactMetadata(s), capabilities: controlCapabilities(s.provider) })) };
+      }).map((s) => ({ ...this.redactMetadata(s), capabilities: controlCapabilities(s.provider, isContainerEnvironment(s.environment)) })) };
     }
     fields(params, request.method === "send" ? ["sessionId", "text"] : request.method === "result" ? ["sessionId", "after"]
       : request.method === "choose" ? ["sessionId", "choice", "revision"]
@@ -621,7 +632,7 @@ export class AgentControlGateway {
     if (current !== owned || current.owner !== owner || !fresh || fresh.startedAt !== owned.startedAt) {
       throw new ControlError("STALE_SESSION", "Session restarted; its old control grant is no longer valid.");
     }
-    const capabilities = controlCapabilities(fresh.provider);
+    const capabilities = controlCapabilities(fresh.provider, isContainerEnvironment(fresh.environment));
     const screen = viewport(owned.terminal, (text) => this.redact(text));
     const composerReady = fresh.provider === "kimi" ? kimiComposerReady(owned.terminal)
       : fresh.provider === "claude" ? claudeTerminalComposerReady(owned.terminal, this.options.terminals.claudeUnstyledComposerAllowed?.(id))
@@ -724,7 +735,7 @@ export class AgentControlGateway {
 
   /** `create` on an orchestrator's own connection: a subagent of that orchestrator, under every delegation rule. */
   private async createSubagent(owner: string, parentSessionId: string, params: Record<string, unknown>): Promise<unknown> {
-    fields(params, ["provider", "cwd", "title", "profile", "model", "effort"]);
+    fields(params, ["provider", "cwd", "title", "profile", "model", "effort", "target"]);
     if (!isControlProvider(params.provider)) throw new ControlError("INVALID_PARAMS", `Unknown agent provider. Run the providers command to see which agents CanvasTTY can launch; provider must be one of: ${CONTROL_PROVIDERS.join(", ")}.`);
     if (params.profile === "yolo") throw new ControlError("REFUSED", "YOLO (bypass) is never given to a subagent. Omit --profile to inherit this session's profile, or use a supported profile from providers.");
     if (!this.options.spawnSubagent) throw new ControlError("NOT_SUPPORTED", "This CanvasTTY cannot create subagents through the control endpoint; use the canvastty_agents spawn_agent tool.");
@@ -733,6 +744,7 @@ export class AgentControlGateway {
     if (this.sessions.size + this.startingSubagents >= MAX_SESSIONS) throw new ControlError("LIMIT_REACHED", "At most 32 controlled sessions are available per app instance.");
     const provider = params.provider;
     const cwd = string(params.cwd, 4096, "cwd");
+    const target = params.target === undefined ? undefined : string(params.target, 32, "target");
     const title = params.title === undefined ? undefined : string(params.title, 80, "title");
     const problem = (params.model !== undefined ? launchModelProblem(provider, params.model) : null)
       ?? (params.effort !== undefined ? launchEffortProblem(provider, params.effort) : null);
@@ -741,6 +753,7 @@ export class AgentControlGateway {
     this.startingSubagents += 1;
     try {
       session = await this.options.spawnSubagent({ parentSessionId, provider, cwd,
+        ...(target !== undefined ? { target } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(params.profile !== undefined ? { profile: params.profile } : {}),
         ...(params.model !== undefined ? { model: params.model as string } : {}),
@@ -751,7 +764,7 @@ export class AgentControlGateway {
       this.startingSubagents -= 1;
     }
     if (this.closed) throw new ControlError("CLOSED", "Agent control is shutting down.");
-    const capabilities = controlCapabilities(provider);
+    const capabilities = controlCapabilities(provider, target !== undefined);
     try {
       const terminal = new (xterm().Terminal)({ ...this.options.terminals.geometry(session.id), scrollback: 200, allowProposedApi: true });
       const snapshot = this.options.terminals.readBuffer(session.id);

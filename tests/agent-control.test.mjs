@@ -19,6 +19,7 @@ import { SettingsStore } from "../src/main/services/SettingsStore.ts";
 import { TerminalManager, terminalEnvironment } from "../src/main/services/TerminalManager.ts";
 import { TerminalSessionStore } from "../src/main/services/TerminalSessionStore.ts";
 import { AgentControlService } from "../src/main/services/AgentControlService.ts";
+import { ContainerRuntime } from "../src/main/services/ContainerRuntime.ts";
 import { RuntimeGateway } from "../src/main/services/agent-runtime/RuntimeGateway.ts";
 import {
   AGENT_RUNTIME_ENV,
@@ -150,6 +151,41 @@ test("CLI creates native YOLO with requested directory/title, including concurre
   await assert.rejects(runCli([...args.slice(0, 6), "create", "--cwd", f.root, "--title", "Different"]),
     (e) => e.code === "REQUEST_CONFLICT");
   assert.equal(f.calls.length, 1);
+});
+
+test("control CLI selects an approved container by id only, preserves normal mode and reports Pi turns", localSocket, async t => {
+  const f = await fixture(t);
+  const previous = process.env.PATH;
+  await writeFile(join(f.root, "openshell"), "", { mode: 0o700 });
+  process.env.PATH = f.root + ":" + previous;
+  t.after(() => { process.env.PATH = previous; });
+  const target = { id: "worker-pi", provider: "pi", engine: "openshell", cwd: f.root,
+    name: "sandbox", gateway: "gateway", workspace: "work", workdir: "/project" };
+  f.terminals.configureContainers(new ContainerRuntime(() => [target], async () =>
+    JSON.stringify({ id: "sandbox-123", name: target.name, workspace: target.workspace, phase: "Ready" })));
+  const args = ["--connection", f.connectionPath, "--client-file", f.clientPath, "create",
+    "--provider", "pi", "--cwd", f.root, "--target", "worker-pi"];
+  await assert.rejects(runCli(args), /unavailable/);
+  target.allowAgents = true;
+  await assert.rejects(runCli([...args, "--yolo"]), /normal/);
+  await assert.rejects(runCli([...args.slice(0, -1), "../other"]), /target id/);
+  const { session, capabilities } = (await runCli(args)).result;
+  assert.equal(session.profile, "normal");
+  assert.equal(session.environment.kind, target.id);
+  assert.equal(capabilities.result, false);
+  assert.equal(f.calls.length, 1);
+  const call = f.calls[0];
+  assert.equal(call.command, join(f.root, "openshell"));
+  const app = call.args.join(" ").match(/app=(canvastty-pi-[0-9a-f-]+)/)[1];
+  const thread = call.args[call.args.indexOf("--session-id") + 1];
+  const signal = state => call.pty.data(`\x1b]7501;app=${app}:state=${state}:session=${thread}:empty=0\x07`);
+  signal("idle");
+  const params = { sessionId: session.id };
+  await f.request("send", { ...params, text: "hello" });
+  signal("working");
+  assert.equal((await f.request("status", params)).turn.state, "working");
+  signal("idle");
+  assert.ok(!["working", "queued"].includes((await f.request("status", params)).turn?.state));
 });
 
 test("request receipts are bounded without locking the gateway, and a refused request can be retried", localSocket, async (t) => {

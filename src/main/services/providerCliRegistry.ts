@@ -62,6 +62,10 @@ const PROVIDER_CLI_IDS: readonly AgentProviderId[] = Object.freeze(
   Object.keys(PROVIDER_CLI_DEFINITIONS) as AgentProviderId[]
 );
 
+export function providerCommandName(provider: AgentProviderId): string {
+  return PROVIDER_CLI_DEFINITIONS[provider].commands[0]!;
+}
+
 export type ProviderCliLauncher = "native" | "batch";
 export type ProviderCliRejectionReason = "missing" | "not-file" | "not-executable" | "unsupported-launcher" | "unverified-identity";
 

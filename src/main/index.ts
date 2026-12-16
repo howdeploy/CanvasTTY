@@ -50,6 +50,7 @@ import { MascotManager } from "./services/MascotManager";
 import { PluginServiceSupervisor } from "./services/PluginServiceSupervisor";
 import { LaunchPipeline } from "./services/LaunchPipeline";
 import { EnvironmentRegistry } from "./services/EnvironmentRegistry";
+import { ContainerRuntime } from "./services/ContainerRuntime";
 import { DecisionHooks } from "./services/DecisionHooks";
 import { SecretRedactionRegistry } from "./services/safety/SecretRedaction";
 import { canvasTtyPrivateData } from "./services/safety/baseProtection";
@@ -813,6 +814,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // OpenCode with a model it does not list fails with only "Unexpected server error": refuse it up front.
   terminalManager.configureModelCheck((provider, model) => provider === "terminal" ? null : providerModels.unknownModelCached(provider, model));
   const providerDirectorySources: ProviderDirectorySources = {
+    containerTargets: () => settings.get().containerTargets,
     cli: (provider) => providerClis?.get(provider).state ?? null,
     models: (provider) => providerModels.peek(provider),
     checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
@@ -851,6 +853,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   });
   await launchPipeline.clearRuns().catch(() => undefined);
   terminalManager.configureLaunchPipeline(launchPipeline);
+  terminalManager.configureContainers(new ContainerRuntime(() => settings.get().containerTargets));
   terminalManager.configureEnvironments(new EnvironmentRegistry({
     providers: () => pluginManager!.environmentProviders(),
     call: (pluginId, serviceId, method, params, timeoutMs) => pluginServices!.hostCall(pluginId, serviceId, method, params, timeoutMs),
@@ -884,9 +887,10 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       },
       // The CLI's create takes no plugin launch options, so none are listed.
       providers: () => listProviderDirectory({ cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
-        models: providerDirectorySources.models }),
+        models: providerDirectorySources.models, containerTargets: providerDirectorySources.containerTargets }),
       checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
       spawnSubagent: (request) => agentControlService.spawn({ parentSessionId: request.parentSessionId, provider: request.provider,
+        ...(request.target !== undefined ? { target: request.target } : {}),
         cwd: request.cwd, ...(request.title !== undefined ? { title: request.title } : {}),
         ...(request.profile !== undefined ? { profile: request.profile as LaunchProfileId } : {}),
         ...(request.model !== undefined ? { model: request.model } : {}), ...(request.effort !== undefined ? { effort: request.effort } : {}) }),

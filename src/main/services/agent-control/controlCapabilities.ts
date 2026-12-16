@@ -30,9 +30,9 @@ export interface ControlCapabilities {
  * both are Codex-only; every other provider's `screen` text is the only
  * readiness evidence and its `result` completes as `no_result`.
  */
-export function controlCapabilities(provider: ProviderId): ControlCapabilities {
+export function controlCapabilities(provider: ProviderId, container = false): ControlCapabilities {
   const codex = provider === "codex";
-  return { result: codex, menus: codex };
+  return { result: codex && !container, menus: codex };
 }
 
 export function isControlProvider(value: unknown): value is AgentProviderId {

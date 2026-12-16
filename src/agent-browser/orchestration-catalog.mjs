@@ -58,7 +58,7 @@ function tool(name, description, properties = {}, required = []) {
 export const ORCHESTRATION_TOOL_DEFINITIONS = Object.freeze([
   tool(
     "list_providers",
-    "List the agent providers CanvasTTY can launch as subagents of this session: id (the exact spawn_agent.provider value), name, installed and available (its CLI was found), signIn (ok, signed_out, expired or unknown, from CanvasTTY's last usage check; unknown is not an error), subagent and orchestrator support, and plugin launch options when plugins offer them. Call it first, before spawn_agent. Never search the filesystem, PATH or config folders for agent CLIs or their settings: this list is what CanvasTTY can launch."
+    "List the agent providers CanvasTTY can launch as subagents of this session: id (the exact spawn_agent.provider value), name, installed (local CLI), available, containerTargets (approved target ids), signIn (ok, signed_out, expired or unknown, from CanvasTTY's last usage check; unknown is not an error), subagent and orchestrator support, and plugin launch options when plugins offer them. Call it first, before spawn_agent. Never search the filesystem, PATH or config folders for agent CLIs or their settings: this list is what CanvasTTY can launch."
   ),
   tool(
     "spawn_agent",
@@ -66,6 +66,7 @@ export const ORCHESTRATION_TOOL_DEFINITIONS = Object.freeze([
     {
       provider,
       cwd: string({ minLength: 1, maxLength: 4_096 }),
+      target: string({ minLength: 1, maxLength: 32, description: "An enabled OpenShell or Podman id from containerTargets. Requires the matching project cwd and normal profile." }),
       prompt,
       title,
       profile: string({ enum: ["auto", "normal", "ask", "askCached", "acceptEdits", "dontAsk", "autonomous", "plan", "readOnly"] }),

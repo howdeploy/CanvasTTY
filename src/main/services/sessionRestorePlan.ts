@@ -1,4 +1,5 @@
 import type { ProviderId, SessionRestoreMode, SessionRestoreNote } from "../../shared/contracts.ts";
+import { isContainerEnvironment } from "../../shared/containerTargets.ts";
 import type { NestedCodexSession, PersistedEnvironmentRef, PersistedTerminalSession } from "./TerminalSessionStore.ts";
 import { canResumeLatestConversation, canResumeThreadById, resumeWithoutIdOpensPicker } from "./terminalLaunch.ts";
 
@@ -6,7 +7,14 @@ import { canResumeLatestConversation, canResumeThreadById, resumeWithoutIdOpensP
  * How a card starts: a new conversation, the provider's own resume without an id
  * (its "latest in this folder" flag, or Codex's resume picker), an exact one, or not at all.
  */
-export type ResumeRequest = null | "latest" | { threadId: string };
+export type ResumeRequest = null | "latest" | { threadId: string; fork?: true };
+
+// Two host paths can map to one remote project and one host path can map to several containers.
+export function conversationFolder(cwd: string, environment?: PersistedEnvironmentRef): string {
+  if (!environment || !isContainerEnvironment(environment)) return cwd;
+  const ref = environment.ref as { project?: string } | null;
+  return "container:" + (ref?.project ?? environment.kind);
+}
 
 export interface RestoreStep {
   shellResume?: NestedCodexSession;
@@ -75,7 +83,7 @@ export function planSessionRestore(
   mode: SessionRestoreMode,
   context: {
     isLiveSession(id: string): boolean;
-    liveCards?: readonly Pick<PersistedTerminalSession, "id" | "provider" | "cwd">[];
+    liveCards?: readonly Pick<PersistedTerminalSession, "id" | "provider" | "cwd" | "environment">[];
     /** False when the environment's plugin is unavailable or its resume answered stopped. */
     environmentAvailable(environment: PersistedEnvironmentRef, record: PersistedTerminalSession): boolean;
     /** False when a plugin named in the saved launch options cannot prepare launches now. */
@@ -98,7 +106,9 @@ export function planSessionRestore(
     .map(({ record }) => record);
 
   // An open card stays in its current folder even when it also occurs in the preset.
-  const folderCards = new Map(kept.map(record => [record.id, { provider: record.provider, cwd: record.cwd }]));
+  const folderCards = new Map<string, Pick<PersistedTerminalSession, "provider" | "cwd" | "environment">>(
+    kept.map(record => [record.id, record])
+  );
   for (const card of context.liveCards ?? []) folderCards.set(card.id, card);
   const peers = [...folderCards.values()];
   return ordered.map((record): RestoreStep => {
@@ -117,7 +127,9 @@ export function planSessionRestore(
     if (record.lastState !== "running") return { record, launch: "stopped", ...recorded };
     if (record.provider === "terminal" || mode === "reopen") return { record, launch: null,
       ...(record.provider === "terminal" && mode === "continue" && record.nestedCodex ? { shellResume: record.nestedCodex } : {}) };
-    const inFolder = peers.filter(candidate => candidate.provider === record.provider && candidate.cwd === record.cwd);
+    const folder = conversationFolder(record.cwd, record.environment);
+    const inFolder = peers.filter(candidate => candidate.provider === record.provider
+      && conversationFolder(candidate.cwd, candidate.environment) === folder);
     const { resume, note } = chooseResume(record.provider, record.threadId, inFolder.length);
     return { record, launch: resume, ...(note ? { note } : {}),
       ...(resume && typeof resume === "object" ? { threadId: resume.threadId } : {}) };

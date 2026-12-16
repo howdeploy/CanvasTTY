@@ -1,13 +1,15 @@
 import type { AgentProviderId, AppSettings } from "./contracts";
 
 export function filterUnavailableProviders(settings: AppSettings, available: ReadonlySet<AgentProviderId>): AppSettings {
+  const launchable = (provider: AgentProviderId) => available.has(provider)
+    || settings.containerTargets?.some(target => target.provider === provider);
   const filtered = {
     ...settings,
-    homeLauncherProviders: settings.homeLauncherProviders.filter((provider) => available.has(provider)),
+    homeLauncherProviders: settings.homeLauncherProviders.filter(launchable),
     homeLimitProviders: settings.homeLimitProviders.filter((provider) => available.has(provider)),
-    canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || available.has(provider)),
+    canvasLauncherItems: settings.canvasLauncherItems.filter((provider) => provider === "terminal" || launchable(provider)),
     radialLauncherItems: settings.radialLauncherItems.filter((provider) => (
-      provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || available.has(provider)
+      provider === "terminal" || provider === "note" || provider === "browser" || provider === "settings" || launchable(provider)
     ))
   };
   return providerSelectionsChanged(settings, filtered) ? filtered : settings;

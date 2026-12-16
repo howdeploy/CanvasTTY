@@ -1,5 +1,6 @@
 import { useSyncExternalStore as useDuoStore } from "react";
 import { duoWorkspace } from "../duo/duoWorkspaceRuntime";
+import { isContainerEnvironment } from "../../../../shared/containerTargets";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { TerminalBackgroundId } from "../../../../shared/terminalBackground";
 
@@ -330,7 +331,7 @@ function TerminalCardView({
   useEffect(() => {
     if (!closeRequested) return;
     onCloseRequestHandled?.();
-    if (session.environment) setConfirmClose(true);
+    if (session.environment && !isContainerEnvironment(session.environment)) setConfirmClose(true);
     else onDispose(session.id);
   }, [closeRequested, onCloseRequestHandled, onDispose, session.environment, session.id]);
   const measureFullscreenSkin = fullscreen && pixelSkinTheme !== null;
@@ -1854,7 +1855,7 @@ function TerminalCardView({
         <UiIcon name={fullscreen ? "restore" : "maximize"} size="1.23em" />
       </button>
       <button className="terminal-card__action terminal-card__action--close" type="button" onClick={() => {
-        if (session.environment) setConfirmClose(true);
+        if (session.environment && !isContainerEnvironment(session.environment)) setConfirmClose(true);
         else onDispose(session.id);
       }} title={t(locale, "close")} aria-label={t(locale, "close")}><UiIcon name="close" size="1.23em" /></button>
     </div>

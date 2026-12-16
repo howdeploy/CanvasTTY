@@ -1,5 +1,6 @@
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
 import { filterUnavailableProviders } from "../../shared/providerSelections.ts";
+import { normalizeContainerTargets } from "../../shared/containerTargets.ts";
 import { normalizeProjectHistory } from "./projectHistory.ts";
 import { normalizeDuoCursorDesign, normalizeDuoCursorNickname } from "../../shared/canvasDuo.ts";
 import { homedir } from "node:os";
@@ -609,7 +610,8 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     orchestrationMaxSubagents: DEFAULT_ORCHESTRATION_MAX_SUBAGENTS,
     defaultLaunchProfile: "auto",
     defaultLaunchProfiles: {},
-    providerCliOverrides: {}
+    providerCliOverrides: {},
+    containerTargets: []
   };
 }
 
@@ -1019,7 +1021,8 @@ export function normalizeSettings(
       ? source.defaultLaunchProfile
       : isDefaultLaunchProfile(fallback.defaultLaunchProfile) ? fallback.defaultLaunchProfile : "auto",
     defaultLaunchProfiles,
-    providerCliOverrides
+    providerCliOverrides,
+    containerTargets: normalizeContainerTargets(source.containerTargets ?? fallback.containerTargets)
   };
 }
 

@@ -213,7 +213,7 @@ export function codexInsideIsolation(profile: LaunchProfile, thirdPartyModel: bo
   return base;
 }
 
-function resolveResumeArguments(
+export function resolveResumeArguments(
   provider: Exclude<ProviderId, "terminal">,
   resumeThreadId?: string
 ): string[] {

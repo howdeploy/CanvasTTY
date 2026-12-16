@@ -27,6 +27,8 @@ The application interface currently supports English and Russian. This documenta
 
 Launch a shell or agent in a project directory, move and resize its live terminal, zoom out to navigate semantically, and return to Home for sessions, limits, media, and launch shortcuts. CanvasTTY keeps PTY state in the trusted main process and exposes only typed, allow-listed capabilities to the renderer.
 
+Use [OpenShell and Podman targets](docs/container-targets.md) to start an agent inside an existing sandbox, reconnect a Pi conversation and restore its card after restarting CanvasTTY.
+
 ## Agents, orchestration and protection
 
 For new profiles, base protection and agent isolation are off by default. Explicit saved choices are preserved; these layers apply only when enabled.

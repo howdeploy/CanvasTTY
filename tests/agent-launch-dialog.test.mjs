@@ -20,6 +20,70 @@ test("agent launcher can import its project path from the clipboard", async () =
   assert.match(source, /aria-label=\{t\(locale, "pasteProjectPath"\)\}/);
 });
 
+test("pasting a target never grants agent access or a host startup program, and only Save enables launchers", async t => {
+  const editor = await importWithFakeReact("src/renderer/src/features/settings/ContainerTargetSettings.tsx", "ContainerTargetSettings");
+  const previous = globalThis.window;
+  const target = { id: "studio", provider: "pi", engine: "openshell", cwd: "/host", name: "work", workdir: "/app",
+    gateway: "local", workspace: "default" };
+  const text = JSON.stringify({ ...target, allowAgents: true, startup: "/untrusted/program", unknown: "ignored" });
+  globalThis.window = { canvasTTY: { clipboard: { readText: async () => text } } };
+  t.after(() => { editor.__unmount(); globalThis.window = previous; });
+  const settings = new SettingsStore(tmpdir(), "en", "linux", { pi: false }).get();
+  const updates = [];
+  const render = () => editor.__render(editor.ContainerTargetSettings, { settings, onChange: async patch => updates.push(patch) });
+  const button = (tree, title) => findAll(tree, node => node.type === "button" && node.props.children === title)[0];
+  button(render(), "Paste JSON").props.onClick();
+  await tick();
+  editor.__flush();
+  assert.equal(updates.length, 0);
+  button(render(), "Save").props.onClick();
+  await tick();
+  assert.deepEqual(updates[0].containerTargets, [target]);
+  assert.ok(updates[0].homeLauncherProviders.includes("pi"));
+  assert.ok(updates[0].canvasLauncherItems.includes("pi"));
+});
+
+test("a remote-only Pi can reconnect a stopped matching card with an exact id", async t => {
+  const previous = globalThis.window;
+  const previousDocument = globalThis.document;
+  globalThis.document = { activeElement: null, body: {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, canvasTTY: { window: { platform: "linux" } } };
+  t.after(() => { __unmount(); globalThis.window = previous; globalThis.document = previousDocument; });
+  __reset();
+  const settings = new SettingsStore(tmpdir(), "en", "linux").get();
+  settings.containerTargets = [{ id: "test-pi", provider: "pi", engine: "podman", cwd: "/host", name: "work", workdir: "/app" }];
+  const launches = [];
+  const threadId = "01234567-abcd-4321-8123-000000000001";
+  const card = { id: "old", title: "Existing", provider: "pi", profile: "normal", role: "agent", cwd: "/host", exitCode: 127 };
+  const props = { provider: "pi", settings, projectsAvailable: true, localAvailable: false,
+    sessions: [card, { ...card, id: "running", exitCode: null }, { ...card, id: "elsewhere", cwd: "/elsewhere" }],
+    onClose() {}, onAcknowledge: async () => {}, onEnableAgentControl: async () => {},
+    onLaunch: async (...args) => launches.push(args) };
+  let tree = __render(AgentLaunchDialog, props);
+  const render = () => { __flush(); tree = __render(AgentLaunchDialog, props); };
+  render();
+  const input = findAll(tree, node => node.type === "input" && node.props.maxLength === 128)[0];
+  input.props.onChange({ currentTarget: { value: " " + threadId + " " } });
+  render();
+  const selects = findAll(tree, node => node.type === "select");
+  assert.equal(selects[0].props.value, "test-pi");
+  assert.deepEqual(findAll(selects[1], node => node.type === "option").map(node => node.props.value), ["", "old"]);
+  selects[1].props.onChange({ currentTarget: { value: card.id } });
+  render();
+  findAll(tree, node => node.type === "button" && node.props.className === "launch-submit")[0].props.onClick();
+  await tick();
+  assert.deepEqual(launches[0], ["pi", "normal", "/host", null, "agent", undefined,
+    { pluginId: "canvastty.container", kind: "test-pi" }, { threadId, cardId: "old" }]);
+  render();
+  findAll(tree, node => node.type === "input" && node.props.type === "checkbox")[0]
+    .props.onChange({ currentTarget: { checked: true } });
+  render();
+  assert.equal(findAll(tree, node => node.type === "select").length, 1);
+  findAll(tree, node => node.type === "button" && node.props.className === "launch-submit")[0].props.onClick();
+  await tick();
+  assert.deepEqual(launches[1][7], { threadId, fork: true });
+});
+
 test("keyboard focus follows a project between recent and favorite blocks", async (t) => {
   const previousWindow = globalThis.window, previousDocument = globalThis.document;
   const body = {};

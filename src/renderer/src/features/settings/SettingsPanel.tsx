@@ -115,6 +115,7 @@ import { AgentHooksSettings } from "./AgentHooksSettings";
 import { PluginServicesSettings } from "./PluginServicesSettings";
 import { ProviderSecretsSettings } from "./ProviderSecretsSettings";
 import { ApiProfilesSettings } from "./ApiProfilesSettings";
+import { ContainerTargetSettings } from "./ContainerTargetSettings";
 import { AboutSettings } from "./AboutSettings";
 import { setCanvasLauncherItemEnabled } from "../launcher/canvasLauncher";
 import { itemLabel } from "../launcher/QuickRadialMenu";
@@ -211,6 +212,7 @@ interface SettingsPanelProps {
   onPresenceChange?(present: boolean): void;
   onChange(patch: Partial<AppSettings>): Promise<void>;
   onSaveCliOverrides?(providerCliOverrides: AppSettings["providerCliOverrides"]): Promise<boolean>;
+  onSaveContainerTargets?(patch: Partial<AppSettings>): Promise<void>;
   onPreviewPlugin(sourceUrl: string): Promise<PluginInstallPreview>;
   onInstallPlugin(token: string, selectedModules: string[]): Promise<void>;
   onSearchPlugins(query: string): Promise<GithubPluginSearchResult[]>;
@@ -258,6 +260,7 @@ export function SettingsPanel({
   onPresenceChange,
   onChange,
   onSaveCliOverrides,
+  onSaveContainerTargets,
   onPreviewPlugin,
   onInstallPlugin,
   onSearchPlugins,
@@ -1578,6 +1581,13 @@ export function SettingsPanel({
                       })}
                     </div>
                   </SettingGroup>
+                  {!sharedCanvasGuest && <SettingGroup layout="stacked" label="OpenShell · Podman"
+                    description={locale === "ru"
+                      ? "Запускайте агентов в существующей песочнице или контейнере. Для восстановления диалогов выберите «Продолжить» в настройках сессий."
+                      : "Run agents in an existing sandbox or container. Choose Continue in session settings to restore conversations."}
+                    disclosure={agentListDisclosure}>
+                    <ContainerTargetSettings settings={settings} onChange={onSaveContainerTargets ?? onChange} />
+                  </SettingGroup>}
                   <SettingGroup
                     layout="stacked"
                     label={t(locale, "agentCliOverrides")}
@@ -1670,9 +1680,9 @@ export function SettingsPanel({
                         <span>{t(locale, "homeLimitsColumn")}</span>
                       </div>
                       {AGENT_PROVIDERS.map((provider) => {
-                        if (!agentAvailability?.[provider]) return missingAgentRow(provider);
+                        if (!agentAvailability?.[provider] && !settings.containerTargets.some(target => target.provider === provider)) return missingAgentRow(provider);
                         const launcherEnabled = homeLauncherProviders.includes(provider);
-                        const supportsLimits = (LIMIT_PROVIDERS as readonly string[]).includes(provider);
+                        const supportsLimits = agentAvailability?.[provider] === true && (LIMIT_PROVIDERS as readonly string[]).includes(provider);
                         const limitProvider = provider as LimitProviderId;
                         const limitsEnabled = supportsLimits && homeLimitProviders.includes(limitProvider);
                         return (
@@ -1739,7 +1749,8 @@ export function SettingsPanel({
                           : ` · Visible: ${visibleRadialCount}`)}
                       </CanvasMenuLabel>
                       {RADIAL_LAUNCHER_ITEMS.map((item: RadialLauncherItemId) => {
-                        if (item !== "terminal" && item !== "note" && item !== "browser" && item !== "settings" && !agentAvailability?.[item]) {
+                        if (item !== "terminal" && item !== "note" && item !== "browser" && item !== "settings"
+                          && !agentAvailability?.[item] && !settings.containerTargets.some(target => target.provider === item)) {
                           return missingAgentRow(item);
                         }
                         const enabled = settings.radialLauncherItems.includes(item);

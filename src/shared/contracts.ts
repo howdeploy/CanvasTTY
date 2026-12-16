@@ -719,6 +719,7 @@ export interface AppSettings {
   defaultLaunchProfiles: Partial<Record<AgentProviderId, DefaultLaunchProfile>>;
   /** Optional per-agent executable/script/launcher path overrides (e.g. proxy wrappers). */
   providerCliOverrides: Partial<Record<AgentProviderId, string>>;
+  containerTargets: import("./containerTargets.ts").ContainerTarget[];
 }
 
 export type AgentIsolationSetting = "on" | "off";
@@ -746,10 +747,12 @@ export interface CreateSessionRequest {
   parentSessionId?: string;
   /** Launch options per plugin id; each named plugin's launch service prepares this launch. */
   launchOptions?: Record<string, PluginLaunchValues>;
-  /** Where the session runs: a plugin environment kind; omitted = this computer. */
+  /** A saved container target or a plugin environment kind. Omitted = this computer. */
   environment?: SessionEnvironmentChoice;
   /** Exact provider conversation to resume when this card is created from history. */
   resumeThreadId?: string;
+  /** Copy an existing Pi conversation into a new container session on the first launch only. */
+  forkConversation?: true;
   /** The CLI's --model for this launch (launchModel.ts); omitted keeps the CLI's own default. */
   model?: string;
   /** The CLI's reasoning effort for this launch; only the levels that CLI takes. */
@@ -759,6 +762,12 @@ export interface CreateSessionRequest {
   initialImagePath?: string;
   /** Hermes profile name (`-p <name>`), or `"default"` / omitted for the root home. */
   hermesProfile?: string;
+}
+
+export interface RestartSessionOptions {
+  resume?: boolean;
+  /** Reconnect a stopped local card that used a temporary CLI wrapper. */
+  container?: { target: string; threadId: string };
 }
 
 export interface MascotProjectSummary {
@@ -2331,7 +2340,7 @@ export interface CanvasTTYApi {
     readBuffer(id: string): Promise<TerminalBufferSnapshot>;
     create(request: CreateSessionRequest): Promise<SessionSnapshot>;
     /** `resume` continues the card's own conversation instead of starting a new one. */
-    restart(id: string, options?: { resume?: boolean }): Promise<SessionSnapshot>;
+    restart(id: string, options?: RestartSessionOptions): Promise<SessionSnapshot>;
     input(id: string, data: string, protocolReply?: boolean): void;
     resize(id: string, cols: number, rows: number): void;
     setBounds(id: string, bounds: SessionBounds): void;

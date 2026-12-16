@@ -8,8 +8,10 @@ import type {
   LaunchRole,
   PluginLaunchValues,
   ProviderId,
+  SessionMetadata,
   SessionEnvironmentChoice
 } from "../../../../shared/contracts";
+import { containerChoice, isContainerEnvironment } from "../../../../shared/containerTargets";
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { UiIcon } from "../../components/UiIcon";
@@ -81,6 +83,8 @@ interface AgentLaunchDialogProps {
   /** "terminal" opens it in Duo mode (showing host directories) or while a plugin environment applies. */
   provider: ProviderId | null;
   settings: AppSettings;
+  sessions?: readonly SessionMetadata[];
+  localAvailable?: boolean;
   projectsAvailable?: boolean;
   /** When set (Duo mode), shows and restricts directory selection strictly to the host's session folders. */
   hostFolders?: readonly DuoSharedFolder[];
@@ -99,13 +103,16 @@ interface AgentLaunchDialogProps {
     hermesProfile: string | null,
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
-    environment?: SessionEnvironmentChoice
+    environment?: SessionEnvironmentChoice,
+    resume?: { threadId: string; cardId?: string; fork?: true }
   ): Promise<void>;
 }
 
 export function AgentLaunchDialog({
   provider,
   settings,
+  sessions = [],
+  localAvailable = true,
   projectsAvailable = true,
   hostFolders,
   onUpdateHostFolders,
@@ -143,6 +150,12 @@ export function AgentLaunchDialog({
   const [launchOptions, setLaunchOptions] = useState<Record<string, PluginLaunchValues>>({});
   const changeLaunchOptions = useCallback((options: Record<string, PluginLaunchValues>) => setLaunchOptions(options), []);
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
+  const targets = !isDuoScoped && projectsAvailable ? settings.containerTargets.filter(item => item.provider === provider) : [];
+  const [targetId, setTargetId] = useState("");
+  const [threadId, setThreadId] = useState("");
+  const [cardId, setCardId] = useState("");
+  const [fork, setFork] = useState(false);
+  const target = targets.find(item => item.id === targetId);
   const [environmentKey, setEnvironmentKey] = useState<{ choice: SessionEnvironmentChoice; key: string } | null>(null);
   const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => setEnvironment(choice), []);
   const locale = settings.locale;
@@ -172,6 +185,10 @@ export function AgentLaunchDialog({
     const initialRoot = isDuoScoped ? (hostFolders[0]?.path ?? "") : "";
     const initialPath = isDuoScoped ? initialRoot : settings.lastDirectory;
     setProfile(initialProfile(provider, settings, platform));
+    setTargetId(!localAvailable && targets.length === 1 ? targets[0].id : "");
+    setFork(false);
+    setThreadId("");
+    setCardId("");
     setRole("agent");
     setSelectedRootPath(initialRoot);
     setBrowsePath(initialPath);
@@ -329,7 +346,13 @@ export function AgentLaunchDialog({
   if (!provider) return null;
 
   const isTerminal = provider === "terminal";
-  const profiles = isTerminal ? [] : availableProfiles(provider, isolationAvailable(settings, platform));
+  const local = !target && localAvailable;
+  const profiles = isTerminal || !local ? [] : availableProfiles(provider, isolationAvailable(settings, platform));
+  const targetMissing = !target && (Boolean(targetId) || !localAvailable);
+  const stopped = target ? sessions.filter(session => session.provider === provider && session.exitCode !== null
+    && session.role === "agent" && session.profile === "normal" && !session.hermesProfile
+    && (!session.environment || (isContainerEnvironment(session.environment) && session.environment.kind === target.id))
+    && historyPathIdentity(session.cwd, false, platform) === historyPathIdentity(target.cwd, false, platform)) : [];
   const acknowledged = isTerminal || settings.acknowledgedDangerousProfiles.includes(provider);
   const dangerKey = PROVIDERS[provider].dangerKey ?? "confirmLaunch";
   const profileOptions = hermesProfiles ?? [];
@@ -369,8 +392,8 @@ export function AgentLaunchDialog({
   };
   // An orchestrator without the endpoint would be a plain session with a
   // misleading badge, so the launch waits for the explicit enable button.
-  const endpointMissing = role === "orchestrator" && !settings.agentControlEnabled;
-  const showProjectHistory = projectsAvailable && !isDuoScoped;
+  const endpointMissing = !target && role === "orchestrator" && !settings.agentControlEnabled;
+  const showProjectHistory = projectsAvailable && !isDuoScoped && local;
   const projects = showProjectHistory ? settings.projectHistory.filter((project) =>
     projectEnvironmentKey(project.environment) === (environment ? (environmentKey?.choice === environment ? environmentKey.key : null) : projectEnvironmentKey(null))) : [];
   const favorites = projects.filter((project) => project.favorite);
@@ -481,8 +504,8 @@ export function AgentLaunchDialog({
   };
 
   const submit = async (): Promise<void> => {
-    if (endpointMissing || hostFolderMissing) return;
-    if (profile === "yolo" && !acknowledged && !confirmDanger) {
+    if (busy || endpointMissing || hostFolderMissing || targetMissing) return;
+    if (!target && profile === "yolo" && !acknowledged && !confirmDanger) {
       setConfirmDanger(true);
       return;
     }
@@ -490,10 +513,15 @@ export function AgentLaunchDialog({
     setBusy(true);
     setError(null);
     try {
-      if (profile === "yolo" && !acknowledged && !isTerminal) await onAcknowledge(provider);
-      await onLaunch(provider, profile, cwd, provider === "hermes" ? hermesProfile || null : null, role,
-        Object.keys(launchOptions).length > 0 ? launchOptions : undefined,
-        environment ?? undefined);
+      if (target) {
+        await onLaunch(provider, "normal", target.cwd, null, "agent", undefined, containerChoice(target.id),
+          threadId.trim() ? { threadId: threadId.trim(), ...(fork ? { fork: true } : cardId ? { cardId } : {}) } : undefined);
+      } else {
+        if (profile === "yolo" && !acknowledged && !isTerminal) await onAcknowledge(provider);
+        await onLaunch(provider, profile, cwd, provider === "hermes" ? hermesProfile || null : null, role,
+          Object.keys(launchOptions).length > 0 ? launchOptions : undefined,
+          environment ?? undefined);
+      }
       onClose();
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : "";
@@ -515,7 +543,16 @@ export function AgentLaunchDialog({
 
         <div className="launch-dialog__top">
           <div className="launch-dialog__provider"><ProviderIcon provider={provider} size="large" /></div>
-          {isDuoScoped ? (
+          {target ? (
+            <div className="folder-field">
+              <span className="folder-field__copy container-mapping">
+                <small>{target.name} · {target.cwd}</small>
+                <strong title={target.workdir}>{target.workdir}</strong>
+              </span>
+            </div>
+          ) : targetMissing && targets.length > 0 ? (
+            <strong>{ru ? "Выбери профиль для запуска" : "Choose a launch target"}</strong>
+          ) : isDuoScoped ? (
             <div className="folder-field folder-field--host">
               <button
                 className="folder-field__picker"
@@ -565,6 +602,52 @@ export function AgentLaunchDialog({
           )}
         </div>
 
+        {targets.length > 0 && <div className="launch-advanced">
+          <label className="launch-advanced__where">
+            {t(locale, "launchWhere")}
+            <select value={targetId} disabled={busy} onChange={event => {
+              setTargetId(event.currentTarget.value);
+              setFork(false);
+              setCardId("");
+              setThreadId("");
+              setError(null);
+              setConfirmDanger(false);
+            }}>
+              <option value="" disabled={!localAvailable}>{localAvailable ? t(locale, "launchWhereLocal") : ru ? "Выбери профиль" : "Choose a target"}</option>
+              {targets.map(item => <option key={item.id} value={item.id}>
+                {item.engine === "openshell" ? "OpenShell" : "Podman"} · {item.id} · {item.name}
+              </option>)}
+            </select>
+          </label>
+          {target && !isTerminal && provider !== "devin" && (
+            <label className="launch-advanced__where">
+              {ru ? "ID диалога" : "Conversation ID"}
+              <input type="text" value={threadId} disabled={busy} spellCheck={false} maxLength={128}
+                placeholder={ru ? "Оставь пустым для нового диалога" : "Leave blank for a new conversation"}
+                onChange={event => {
+                  setThreadId(event.currentTarget.value);
+                  if (!event.currentTarget.value.trim()) { setCardId(""); setFork(false); }
+                }} />
+            </label>
+          )}
+          {target && threadId.trim() && provider === "pi" && <label className="role-note">
+            <span><input type="checkbox" checked={fork} disabled={busy}
+              onChange={event => { setFork(event.currentTarget.checked); setCardId(""); }} />{" "}
+              {ru ? "Открыть копию диалога" : "Open a copy of the conversation"}</span>
+            <span>{ru ? "Выбери копию, если прежний Pi ещё работает. У копии будет свой ID."
+              : "Choose a copy if the original Pi is still running. The copy gets its own ID."}</span>
+          </label>}
+          {target && threadId.trim() && !fork && stopped.length > 0 && <label className="launch-advanced__where">
+            {ru ? "Карточка" : "Card"}
+            <select value={cardId} disabled={busy} onChange={event => setCardId(event.currentTarget.value)}>
+              <option value="">{ru ? "Новая карточка" : "New card"}</option>
+              {stopped.map(card => <option value={card.id} key={card.id}>{ru ? "Восстановить" : "Reconnect"} · {card.title}</option>)}
+            </select>
+          </label>}
+          {target && <div className="role-note">{ru
+            ? "Обычный режим. Используются настройки и CLI внутри контейнера. Закрытие окна не удалит среду."
+            : "Normal mode uses the CLI and settings inside the container. Closing the card keeps the environment."}</div>}
+        </div>}
         {favorites.length > 0 && <div className="launch-projects__favorites" role="group" aria-label={t(locale, "favoriteProjects")}>
           {favorites.map((project) => <div className="launch-projects__favorite" key={projectHistoryKey(project)}>
             <button type="button" className="launch-projects__select" title={project.path} aria-label={project.path}
@@ -773,7 +856,7 @@ export function AgentLaunchDialog({
           </section>
         )}
 
-        {provider === "hermes" && (
+        {local && provider === "hermes" && (
           <div className="field-row">
             <span className="field-row__label" id={`${profileListId}-label`}>{t(locale, "hermesProfile")}</span>
             <div className="profile-picker" ref={profilePicker} onKeyDown={onProfilePickerKeyDown}>
@@ -828,7 +911,7 @@ export function AgentLaunchDialog({
           </div>
         )}
 
-        {!isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>
+        {local && !isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>
           <button className={role === "agent" ? "profile-button profile-button--active" : "profile-button"} type="button" aria-pressed={role === "agent"} onClick={() => setRole("agent")}>{t(locale, "roleAgent")}</button>
           <button className={role === "orchestrator" ? "profile-button profile-button--active" : "profile-button"} type="button" aria-pressed={role === "orchestrator"} onClick={() => setRole("orchestrator")}>{t(locale, "roleOrchestrator")}</button>
         </div>}
@@ -842,12 +925,12 @@ export function AgentLaunchDialog({
                 setConfirmDanger(false);
               }}>{t(locale, PROFILE_LABELS[mode])}</button>
           ))}
-          <button className="launch-submit" type="button" disabled={busy || endpointMissing || hostFolderMissing} onClick={() => void submit()}>
+          <button className="launch-submit" type="button" disabled={busy || endpointMissing || hostFolderMissing || targetMissing} onClick={() => void submit()}>
             {busy ? <span className="launch-submit__busy" /> : <UiIcon name="arrow" size={38} />}
           </button>
         </div>
 
-        {role === "orchestrator" && (
+        {local && role === "orchestrator" && (
           <div className={`role-note ${endpointMissing ? "role-note--off" : ""}`}>
             <span>{t(locale, "orchestratorRoleNote")}</span>
             {!settings.claudeCodeMcpEnabled && <strong>{t(locale, "orchestratorClaudeMcpOff")}</strong>}
@@ -864,15 +947,15 @@ export function AgentLaunchDialog({
           </div>
         )}
 
-        {!isDuoScoped && <LaunchOptionsSection provider={provider} locale={locale} onChange={changeLaunchOptions} onEnvironmentChange={changeEnvironment} />}
+        {local && !isDuoScoped && <LaunchOptionsSection provider={provider} locale={locale} onChange={changeLaunchOptions} onEnvironmentChange={changeEnvironment} />}
 
-        {!isTerminal && profile !== "yolo" && profileNoteKey(provider, profile) && (
+        {local && !isTerminal && profile !== "yolo" && profileNoteKey(provider, profile) && (
           <div className="role-note">
             <span>{t(locale, profileNoteKey(provider, profile)!)}</span>
             {profile !== "normal" && <span>{t(locale, isolationAvailable(settings, platform) ? "isolationNoteOn" : "isolationNoteOff")}</span>}
           </div>
         )}
-        {profile === "yolo" && (
+        {local && profile === "yolo" && (
           <div className={`danger-note ${confirmDanger ? "danger-note--confirm" : ""}`}>
             <strong>{t(locale, BYPASS_CHANGES_NOTHING.has(provider) ? "bypassChangesNothing" : dangerKey)}</strong>
             {!BYPASS_CHANGES_NOTHING.has(provider) && <span>{t(locale, isolationAvailable(settings, platform) ? "bypassInsideIsolation" : "bypassWithoutIsolation")}</span>}

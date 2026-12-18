@@ -1205,8 +1205,12 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     return browser.getActivity(sinceSequence);
   });
-  ipcMain.handle(IPC.browserClearData, (event) => {
+  ipcMain.handle(IPC.browserClearData, async (event) => {
     assertMainRenderer(event, getMainWindow);
+    if (Object.keys(settings.get().browserSitePermissions).length) {
+      const next = await settings.update({ browserSitePermissions: {} });
+      getMainWindow()?.webContents.send(IPC.settingsChanged, next);
+    }
     return browser.clearData();
   });
   ipcMain.on(IPC.browserFocus, (event) => {

@@ -135,6 +135,8 @@ export async function runBrowserHudElectronSmoke(
   const panKey = process.platform === "linux" ? "Control" : "Alt";
   await updateSettings({
     confirmCloseWindow: true,
+    expertSettingsEnabled: false,
+    onboardingCompleted: true,
     showShortcutHints: true,
     shortcutHintsPlacement: "bottom-right",
     minimapPlacement: "bottom-right",

@@ -188,6 +188,16 @@ func validateOrchestrationArguments(tool string, args any) (string, bool) {
 	schema := field(definition, "inputSchema")
 	properties, _ := field(schema, "properties").(*jsObject)
 	required, _ := field(schema, "required").([]any)
+	if tool == "spawn_agent" {
+		_, sandbox := object.get("sandbox")
+		_, target := object.get("target")
+		if sandbox && target {
+			return "Choose either sandbox or target.", false
+		}
+		if !sandbox && !target {
+			required = []any{"provider", "cwd"}
+		}
+	}
 	var errors []string
 	for _, key := range properties.ordered() {
 		property := properties.values[key]

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,6 +17,7 @@ import { providerCommandName } from "./providerCliRegistry.ts";
 import type { ResumeRequest } from "./sessionRestorePlan.ts";
 import type { PersistedEnvironmentRef } from "./TerminalSessionStore.ts";
 import { resolveResumeArguments } from "./terminalLaunch.ts";
+import { isPathInside } from "../../agent-runtime/path-inside.mjs";
 
 type Client = { command: string; args: string[]; cwd: string; env: Record<string, string> };
 const execute = promisify(execFile);
@@ -58,6 +59,7 @@ function clientFor(target: ContainerConnection & { id?: string; cwd?: string }, 
 }
 
 interface Binding {
+  sandbox?: string;
   project: string;
   identity: string;
   delegated: boolean;
@@ -136,10 +138,97 @@ export class ContainerRuntime {
   private readonly targets: () => readonly ContainerTarget[];
   private readonly run: typeof runClient;
   private readonly pending = new Map<string, Promise<string>>();
+  private workspace?: ContainerTarget;
+  private readonly discovered = new Map<string, ContainerTarget>();
 
   constructor(targets: () => readonly ContainerTarget[], run = runClient) {
     this.targets = targets;
     this.run = run;
+  }
+
+  // Only the host chooses a workspace, runtime directory and startup executable.
+  // A controller can choose a sandbox in that workspace, never supply a command or credentials.
+  authorizeOpenShell(value: unknown): void {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid OpenShell workspace.");
+    const workspace = normalizeContainerTarget({ ...value, id: "workspace", name: "workspace", engine: "openshell", allowAgents: true });
+    if (!workspace?.allowAgents || !isAbsolute(workspace.cwd) || (workspace.runtimeDir && !isAbsolute(workspace.runtimeDir))
+      || (workspace.startup && !isAbsolute(workspace.startup))) throw new Error("Invalid OpenShell workspace.");
+    this.workspace = workspace;
+    this.discovered.clear();
+  }
+
+  async agentInventory(source: Record<string, string>) {
+    if (!this.workspace) return;
+    const { gateway, workspace, runtimeDir, provider } = this.workspace;
+    const inventory = await this.inventory({ engine: "openshell", gateway, workspace, runtimeDir }, source);
+    return { gateway, workspace, provider, sandboxes: inventory.containers, problem: inventory.problem };
+  }
+
+  private workspaceProject(cwd: unknown, parentCwd?: string): ContainerTarget {
+    const base = this.workspace;
+    if (!base) throw new LaunchRefusal("No OpenShell workspace is authorized for agent discovery.");
+    if (typeof cwd !== "string" || !isAbsolute(cwd)) throw new LaunchRefusal("OpenShell needs an absolute project folder.");
+    try {
+      const folder = realpathSync(cwd);
+      if (isPathInside(realpathSync(base.cwd), folder) && (!parentCwd || isPathInside(realpathSync(parentCwd), folder))
+        && statSync(folder).isDirectory()) return { ...base, cwd: folder };
+    } catch { /* Do not expose host paths from filesystem errors. */ }
+    throw new LaunchRefusal("OpenShell needs an existing folder inside the authorized workspace and requesting project.");
+  }
+
+  private liveTarget(project: ContainerTarget, name: string): ContainerTarget {
+    if (!isContainerName(name)) throw new LaunchRefusal("Invalid OpenShell sandbox name.");
+    const target = { ...project, name };
+    target.id = "os-" + route(target).identity.slice(0, 28);
+    if (this.targets().some(item => item.id === target.id)) throw new LaunchRefusal("OpenShell target id conflicts with a saved profile.");
+    return target;
+  }
+
+  async resolveAgentSandbox(args: Record<string, unknown>, parentCwd: string | undefined, source: Record<string, string>,
+    localAvailable: boolean): Promise<ContainerTarget | undefined> {
+    const base = this.workspace;
+    const implicit = base && args.provider === base.provider && !localAvailable && args.target === undefined
+      && args.profile === undefined && args.thread === undefined && args.launchOptions === undefined;
+    if (args.sandbox === undefined && !implicit) return;
+    if (!base) throw new LaunchRefusal("No OpenShell workspace is authorized for agent discovery.");
+    const requested = args.sandbox === undefined ? "auto" : args.sandbox;
+    if (!isContainerName(requested) || args.target !== undefined || args.thread !== undefined || args.launchOptions !== undefined
+      || (args.provider !== undefined && args.provider !== base.provider) || (args.profile !== undefined && args.profile !== "normal")) {
+      throw new LaunchRefusal(`Use sandbox with ${base.provider} in normal mode, without a profile target, thread or host options.`);
+    }
+    const project = this.workspaceProject(args.cwd === undefined ? parentCwd ?? base.cwd : args.cwd, parentCwd);
+    let inventory = await this.agentInventory(source);
+    if (inventory?.problem === "unavailable" && base.startup) {
+      await this.startWorkspace(source);
+      inventory = await this.agentInventory(source);
+    }
+    if (inventory?.problem === "missing-client") throw new LaunchRefusal("The host OpenShell CLI is unavailable.");
+    if (!inventory || inventory.problem) throw new LaunchRefusal(`Cannot list sandboxes on OpenShell gateway ${base.gateway}. Check the service and workspace access.`);
+    const candidates = inventory.sandboxes.filter(item => /^(ready|stopped|starting|provisioning)$/i.test(item.state));
+    const names = candidates.map(item => item.name);
+    const matching = this.targets().filter(t => t.engine === "openshell" && t.runtimeDir === base.runtimeDir
+      && t.gateway === base.gateway && t.workspace === base.workspace && t.provider === base.provider && names.includes(t.name)
+      && isPathInside(t.cwd, project.cwd));
+    const ready = candidates.filter(item => item.state.toLowerCase() === "ready");
+    const preferred = `${base.gateway}-${base.provider}`;
+    const name = requested !== "auto" ? requested : matching.length === 1 ? matching[0]!.name
+      : ready.length === 1 ? ready[0]!.name : names.includes(preferred) ? preferred : names.length === 1 ? names[0] : undefined;
+    if (!name || !names.includes(name)) throw new LaunchRefusal(`Choose an available OpenShell sandbox: ${names.join(", ") || "none"}.`);
+    const target = this.liveTarget(project, name);
+    this.discovered.set(target.id, target);
+    return target;
+  }
+
+  private async startWorkspace(source: Record<string, string>): Promise<void> {
+    const base = this.workspace;
+    if (!base?.startup) return;
+    const command = base.startup;
+    await this.once("agent-gateway", async () => {
+      const client = clientFor(base, source);
+      try { await this.run({ ...client, command, args: [], cwd: dirname(command) }, ["--gateway-only"], 45_000); }
+      catch { throw new LaunchRefusal(`Could not start OpenShell gateway ${base.gateway}.`); }
+      return "";
+    });
   }
 
   /** Discovery is read-only. Never pass CLI output, local endpoints or container labels to the renderer. */
@@ -206,7 +295,7 @@ export class ContainerRuntime {
   }
 
   private target(id: string, provider: ProviderId, cwd: string, delegated: boolean): ContainerTarget {
-    const target = normalizeContainerTarget(this.targets().find(candidate => candidate.id === id));
+    const target = normalizeContainerTarget(this.discovered.get(id) ?? this.targets().find(candidate => candidate.id === id));
     if (!target || target.provider !== provider || (delegated && !target.allowAgents)) {
       throw new LaunchRefusal(`Container target "${id}" is unavailable for ${provider}. Check Settings → Agents.`);
     }
@@ -220,14 +309,21 @@ export class ContainerRuntime {
   bind(id: string, provider: ProviderId, cwd: string, delegated: boolean): PersistedEnvironmentRef {
     const target = this.target(id, provider, cwd, delegated);
     return {
-      ...containerChoice(id), label: `${target.engine === "openshell" ? "OpenShell" : "Podman"} · ${id}`,
-      ref: { ...route(target), delegated }
+      ...containerChoice(id), label: `${target.engine === "openshell" ? "OpenShell" : "Podman"} · ${this.discovered.has(id) ? target.name : id}`,
+      ref: { ...route(target), delegated, ...(this.discovered.has(id) ? { sandbox: target.name } : {}) }
     };
   }
 
   async plan(environment: PersistedEnvironmentRef, card: SessionMetadata, resume: ResumeRequest,
     threadId: string | undefined, source: Record<string, string>, piApp?: string): Promise<Client> {
     const ref = environment.ref as Binding | null;
+    if (ref?.sandbox !== undefined) {
+      const restored = this.liveTarget(this.workspaceProject(card.cwd), ref.sandbox);
+      if (restored.id !== environment.kind || restored.provider !== card.provider || !ref.delegated) {
+        throw new LaunchRefusal("OpenShell workspace changed. Select the sandbox again.");
+      }
+      this.discovered.set(restored.id, restored);
+    }
     const resolveTarget = () => this.target(environment.kind, card.provider, card.cwd, card.role === "subagent" || ref?.delegated === true);
     const target = resolveTarget();
     const expected = route(target);
@@ -243,7 +339,10 @@ export class ContainerRuntime {
     const agent = agentCommand(target, card, empty ? null : resume, threadId, piApp);
     const client = clientFor(target, source);
     const stack = [target.engine, target.runtimeDir, target.gateway, target.workspace];
-    if (target.startup) {
+    if (ref.sandbox && target.startup) {
+      try { await this.run(client, ["gateway", "info"]); }
+      catch { checkCurrent(); await this.startWorkspace(source); }
+    } else if (target.startup) {
       const startup = target.startup;
       await this.once(JSON.stringify([...stack, "gateway", startup]), async () => {
         try { await this.run(client, ["gateway", "info"]); }

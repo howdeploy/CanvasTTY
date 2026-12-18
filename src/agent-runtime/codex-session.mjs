@@ -1,11 +1,12 @@
 import { execFile, spawn } from "node:child_process";
-import { chmod, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, readlink, realpath, rm, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { constants, tmpdir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { constants, homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { CODEX_STARTUP_FAILED_EXIT_CODE } from "./runtime-protocol.mjs";
+import { AGENT_RUNTIME_ENV, CODEX_STARTUP_FAILED_EXIT_CODE, normalizeThreadId } from "./runtime-protocol.mjs";
+import { reportLifecycle } from "./runtime-client.mjs";
 
 const STOP_TIMEOUT = 750;
 // Packaged helpers live beside app.asar, whose node_modules holds runtime dependencies.
@@ -112,11 +113,52 @@ class CodexResumeError extends Error {
 
 export function codexSessionFailure(error) {
   return error instanceof CodexResumeError ? error.message
-    : "CanvasTTY could not start the private Codex session. Check the CLI version and launch options.";
+    : "CanvasTTY could not start the private Codex session.";
 }
 
-async function prepareResume(socket, configuration, signal) {
-  if (!configuration.resumeThread || !configuration.permissionKeys.size) return;
+// A crashed Electron instance can leave its private Codex writer alive. Never adopt it by PID alone.
+async function findLiveServer({ resumeThread, cwd }, env) {
+  const card = env.CANVASTTY_TERMINAL_SESSION_ID || env.CANVASTTY_RUNTIME_TERMINAL_SESSION_ID;
+  if (!resumeThread || !card || process.platform !== "linux") return;
+  try {
+    const lock = join(env.CODEX_HOME || join(homedir(), ".codex"), "thread-writer-locks", resumeThread + ".lock");
+    const { ino } = await stat(lock);
+    const locks = await readFile("/proc/locks", "utf8");
+    const pid = locks.match(new RegExp(`^\\d+: FLOCK +ADVISORY +WRITE +(\\d+) +[\\da-f]+:[\\da-f]+:${ino} `, "mi"))?.[1];
+    if (!pid) return;
+    const proc = "/proc/" + pid;
+    if ((await stat(proc)).uid !== process.getuid() || await readlink(proc + "/cwd") !== await realpath(cwd)) return;
+    const [, command, flag, url] = (await readFile(proc + "/cmdline", "utf8")).split("\0");
+    if (command !== "app-server" || flag !== "--listen" || !url?.startsWith("unix://")) return;
+    const socket = url.slice(7);
+    if (!socket.startsWith(join(tmpdir(), "ctty-tui-")) || !/\/ctty-tui-[\w-]+\/rpc\.sock$/.test(socket)) return;
+    const vars = (await readFile(proc + "/environ", "utf8")).split("\0");
+    const listeners = new Map();
+    for (const line of (await readFile("/proc/net/unix", "utf8")).split("\n")) {
+      const [, , , flags, type, state, inode, ...name] = line.trim().split(/\s+/);
+      if (flags === "00010000" && type === "0001" && state === "01") listeners.set(name.join(" "), inode);
+    }
+    const oldRuntime = vars.find(v => v.startsWith("CANVASTTY_RUNTIME_ADDRESS="))?.slice("CANVASTTY_RUNTIME_ADDRESS=".length);
+    if (oldRuntime && env.CANVASTTY_RUNTIME_ADDRESS) {
+      // History can assign a new card ID. Require the same profile and a dead previous gateway.
+      if (dirname(oldRuntime) !== dirname(env.CANVASTTY_RUNTIME_ADDRESS)
+        || listeners.has(oldRuntime)) return;
+    } else if (!vars.includes("CANVASTTY_TERMINAL_SESSION_ID=" + card)
+      && !vars.includes("CANVASTTY_RUNTIME_TERMINAL_SESSION_ID=" + card)) return;
+    const path = await realpath(socket);
+    const info = await stat(path);
+    if (!info.isSocket() || info.uid !== process.getuid() || (info.mode & 0o077)) return;
+    const listener = listeners.get(path);
+    if (!listener) return;
+    const fds = await readdir(proc + "/fd");
+    const links = await Promise.all(fds.map(fd => readlink(proc + "/fd/" + fd).catch(() => null)));
+    if (links.includes("socket:[" + listener + "]") && links.includes(await realpath(lock))) return path;
+  } catch {
+    // Missing process, hidden procfs or a released lock: let normal resume arbitrate ownership.
+  }
+}
+
+async function withPrivateServer(socket, signal, operation) {
   if (signal.aborted) throw new CodexResumeError("connect", "cancelled");
   const { Client, WebSocket, buildConnector } = requireRuntime("undici");
   // The Unix listener speaks WebSocket; app-server proxy relays bytes without framing them.
@@ -132,7 +174,7 @@ async function prepareResume(socket, configuration, signal) {
   });
   let websocket, pending, connectionError;
   let stage = "connect";
-  let nextId = 0;
+  let nextId = 0, requestedThread;
   const fail = (reason) => {
     connectionError ??= new CodexResumeError(stage, reason);
     pending?.(connectionError);
@@ -158,13 +200,14 @@ async function prepareResume(socket, configuration, signal) {
     if (!message || typeof message !== "object" || Array.isArray(message)) { fail("invalid response"); return; }
     if (message.id !== nextId || "method" in message) return;
     if ("error" in message) fail(stage === "thread/resume"
-      && message.error?.message === `thread ${configuration.resumeThread} already has an active writer`
+      && message.error?.message === `thread ${requestedThread} already has an active writer`
       ? "conversation is already open in another Codex process" : "request rejected");
     else if (!("result" in message)) fail("invalid response");
     else pending?.(null, message.result);
   };
   const request = (method, params) => {
     stage = method;
+    requestedThread = params.threadId;
     const id = ++nextId;
     return wait(() => websocket.send(JSON.stringify({ id, method, params })));
   };
@@ -178,18 +221,7 @@ async function prepareResume(socket, configuration, signal) {
     await wait(() => {});
     await request("initialize", { clientInfo: { name: "canvastty_session_launcher", version: "1.0" }, capabilities: { experimentalApi: true } });
     websocket.send(JSON.stringify({ method: "initialized", params: {} }));
-    const result = await request("config/read", { cwd: configuration.cwd, includeLayers: false });
-    const config = result?.config;
-    const params = { threadId: configuration.resumeThread, excludeTurns: true };
-    const names = { approval_policy: "approvalPolicy", approvals_reviewer: "approvalsReviewer", sandbox_mode: "sandbox" };
-    for (const key of configuration.permissionKeys) {
-      const source = key.startsWith("sandbox_workspace_write") ? "sandbox_workspace_write" : key;
-      if (config?.[source] == null) throw new CodexResumeError(stage, "selected permissions were not resolved");
-      if (names[key]) params[names[key]] = config[key];
-      else params.config = { sandbox_workspace_write: config.sandbox_workspace_write };
-    }
-    const resumed = await request("thread/resume", params);
-    if (resumed?.thread?.id !== configuration.resumeThread) throw new CodexResumeError(stage, "thread ID did not match");
+    return await operation(request);
   } catch (error) {
     throw error instanceof CodexResumeError ? error : new CodexResumeError(stage, "preparation failed");
   } finally {
@@ -204,6 +236,50 @@ async function prepareResume(socket, configuration, signal) {
     // Upgraded WebSockets no longer belong to the dispatcher; release them on cancellation too.
     connection?.destroy();
     await client.destroy();
+  }
+}
+
+async function prepareResume(socket, configuration, signal, reconnect = false) {
+  if (!configuration.resumeThread || (!reconnect && !configuration.permissionKeys.size)) return;
+  return withPrivateServer(socket, signal, async request => {
+    if (reconnect) {
+      const loaded = await request("thread/loaded/list", {});
+      return Array.isArray(loaded?.data) && loaded.data.includes(configuration.resumeThread);
+    }
+    const result = await request("config/read", { cwd: configuration.cwd, includeLayers: false });
+    const config = result?.config;
+    const params = { threadId: configuration.resumeThread, excludeTurns: true };
+    const names = { approval_policy: "approvalPolicy", approvals_reviewer: "approvalsReviewer", sandbox_mode: "sandbox" };
+    for (const key of configuration.permissionKeys) {
+      const source = key.startsWith("sandbox_workspace_write") ? "sandbox_workspace_write" : key;
+      if (config?.[source] == null) throw new CodexResumeError("config/read", "selected permissions were not resolved");
+      if (names[key]) params[names[key]] = config[key];
+      else params.config = { sandbox_workspace_write: config.sandbox_workspace_write };
+    }
+    const resumed = await request("thread/resume", params);
+    if (resumed?.thread?.id !== configuration.resumeThread) throw new CodexResumeError("thread/resume", "thread ID did not match");
+  });
+}
+
+// A new remote TUI can reach its first turn without a SessionStart hook. Only trust this
+// card's private server and a durable rollout, never the latest conversation in the folder.
+async function savedThread(request) {
+  const loaded = await request("thread/loaded/list", {});
+  if (!Array.isArray(loaded?.data) || loaded.data.length !== 1 || loaded.nextCursor) return;
+  const threadId = normalizeThreadId("codex", loaded.data[0]);
+  if (!threadId) return;
+  const { thread } = await request("thread/read", { threadId, includeTurns: false });
+  if (thread?.id !== threadId || thread.ephemeral || thread.source?.subAgent || thread.parentThreadId
+    || typeof thread.path !== "string" || !isAbsolute(thread.path) || !thread.path.endsWith(`-${threadId}.jsonl`)) return;
+  const file = await stat(thread.path).catch(() => null);
+  if (file?.isFile() && file.size > 0) return threadId;
+}
+
+async function observeSavedThread(socket, cwd, signal) {
+  for (let wait = 1000; !signal.aborted; wait = Math.min(wait * 2, 10000)) {
+    await delay(wait, undefined, { signal });
+    const threadId = await withPrivateServer(socket, signal, savedThread).catch(() => undefined);
+    if (threadId && !signal.aborted && await reportLifecycle({ event: "CodexThreadSaved", state: "idle", threadId, cwd })) return;
   }
 }
 
@@ -303,7 +379,15 @@ export async function runCodexSession(executable, args, environment = process.en
   });
   for (const [name, handler] of handlers) process.on(name, handler);
   try {
-    if (configuration === null) {
+    const live = configuration && await findLiveServer(configuration, env);
+    const reconnect = live && await prepareResume(live, configuration, controller.signal, true).catch(() => false);
+    if (interrupted) return interrupted;
+    if (reconnect) {
+      // The old server owns its tools and socket. Only the new frontend belongs to this launcher.
+      frontend = childState(executable, ["--remote", `unix://${live}`, ...configuration.frontend], {
+        cwd: configuration.cwd, env, stdio: "inherit"
+      });
+    } else if (configuration === null) {
       frontend = childState(executable, args, { stdio: "inherit", env });
     } else {
       directory = await mkdtemp(join(tmpdir(), "ctty-tui-"));
@@ -318,19 +402,22 @@ export async function runCodexSession(executable, args, environment = process.en
       // Upstream diagnostics may contain private request context; drain without copying it.
       backend.child.stdout.resume();
       backend.child.stderr.resume();
-      const deadline = Date.now() + 15_000;
+      const deadline = Date.now() + 30_000;
       while (!interrupted && !backend.done && !(await listenerReady(socket))) {
-        if (Date.now() >= deadline) throw new Error("Codex server did not become ready.");
+        if (Date.now() >= deadline) throw new CodexResumeError("app-server", "socket not ready after 30 seconds");
         await delay(50);
       }
       if (interrupted) return interrupted;
-      if (backend.done) throw new Error("Codex server exited during startup.");
+      if (backend.done) throw new CodexResumeError("app-server", `exited before socket was ready, code ${await backend.closed}`);
       await chmod(socket, 0o600);
       await prepareResume(socket, configuration, controller.signal);
       if (interrupted) return interrupted;
       frontend = childState(executable, ["--remote", `unix://${socket}`, ...configuration.frontend], {
         cwd: configuration.cwd, env, stdio: "inherit"
       });
+      if (!configuration.resumeThread && env[AGENT_RUNTIME_ENV.capabilityToken]) {
+        void observeSavedThread(socket, configuration.cwd, controller.signal).catch(() => {});
+      }
     }
     return await Promise.race([
       frontend.closed,
@@ -343,6 +430,7 @@ export async function runCodexSession(executable, args, environment = process.en
     console.error(codexSessionFailure(error));
     return CODEX_STARTUP_FAILED_EXIT_CODE;
   } finally {
+    controller.abort();
     try { await Promise.all([stopChild(frontend), stopChild(backend, false, STOP_TIMEOUT * 2)]); }
     finally {
       if (directory) await rm(directory, { recursive: true, force: true });
@@ -394,6 +482,7 @@ export async function selfCheck() {
   const { createHash } = await import("node:crypto");
   const directory = await mkdtemp(join(tmpdir(), "ctty-resume-check-"));
   const socket = join(directory, "rpc.sock");
+  const rollout = join(directory, `rollout-fixture-${thread}.jsonl`);
   const server = createServer();
   const connections = new Set(), requests = [], fixtureErrors = [];
   let mode = "success", cancel;
@@ -448,7 +537,9 @@ export async function selfCheck() {
           if (scenario === "invalid") { connection.write(frame(null)); continue; }
           const config = { approval_policy: "on-request", approvals_reviewer: "auto_review", sandbox_mode: "workspace-write",
             sandbox_workspace_write: { writable_roots: ["/other"] } };
-          const result = message.method === "config/read" ? { config }
+          const result = message.method === "thread/loaded/list" ? { data: scenario === "multiple" ? [thread, "other"] : [thread] }
+            : message.method === "thread/read" ? { thread: { id: thread, path: rollout } }
+            : message.method === "config/read" ? { config }
             : message.method === "thread/resume" ? { thread: { id: scenario === "mismatch" ? "other-thread" : message.params.threadId } } : {};
           connection.write(frame({ id: message.id, result }));
         }
@@ -468,6 +559,18 @@ export async function selfCheck() {
       assert.deepEqual(received.at(-1).params, { threadId: thread, excludeTurns: true, approvalPolicy: "on-request",
         approvalsReviewer: "auto_review", sandbox: "workspace-write", config: { sandbox_workspace_write: { writable_roots: ["/other"] } } });
     }
+    assert.equal(await prepareResume(socket, configuration, new AbortController().signal, true), true);
+    assert.deepEqual(requests.at(-1).map(value => value.method), ["initialize", "initialized", "thread/loaded/list"]);
+    assert.equal(await prepareResume(socket, { ...configuration, resumeThread: "other" }, new AbortController().signal, true), false);
+    const observed = () => withPrivateServer(socket, new AbortController().signal, savedThread);
+    assert.equal(await observed(), undefined, "a thread without a rollout cannot be resumed");
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(rollout, "{}\n");
+    assert.equal(await observed(), thread);
+    assert.deepEqual(requests.at(-1).at(-1).params, { threadId: thread, includeTurns: false });
+    mode = "multiple";
+    assert.equal(await observed(), undefined, "never guess between two loaded threads");
+    assert.equal(requests.at(-1).at(-1).method, "thread/loaded/list");
     for (const [scenario, reason] of [["handshake", "connection closed"], ["closed", "connection closed"],
       ["rejected", "request rejected"], ["writer-conflict", "conversation is already open in another Codex process"],
       ["invalid", "invalid response"], ["mismatch", "thread ID did not match"], ["cancelled", "cancelled"]]) {

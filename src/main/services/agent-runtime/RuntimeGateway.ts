@@ -560,6 +560,14 @@ export class RuntimeGateway {
       throw new Error("Answer capture is not authorized for this session.");
     }
 
+    // A read-only identity observation must never close a turn or replace a permission prompt.
+    if (message.event === "CodexThreadSaved") {
+      if (message.provider !== "codex" || !message.threadId) return null;
+      return { terminalSessionId: message.terminalSessionId, signal: {
+        state: "idle", event: message.event, threadId: message.threadId, turnId: null,
+        invocationId: message.invocationId, cwd: message.cwd
+      } };
+    }
     const startsTurn = isTurnStart(message.event);
     if (message.turnId && startsTurn) {
       // Each hook runs on its own connection, so a start of an earlier turn can arrive after the next turn began;

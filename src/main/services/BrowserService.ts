@@ -74,6 +74,7 @@ import {
   type TabLifecycleState
 } from "./browser/BrowserTabLifecycle.ts";
 import {
+  type BrowserPolicyOptions,
   BrowserPolicyService,
   DEFAULT_BROWSER_URL,
   isSafeBrowserUrl,
@@ -159,6 +160,7 @@ export interface BrowserServiceOptions {
   userDataPath?: string;
   downloadRoot?: string;
   uploadRoots?: readonly string[];
+  sitePermissions?: BrowserPolicyOptions["sitePermissions"];
   restoreTabs?: boolean;
   snapshotFps?: BrowserOverlapSnapshotFps;
   canvasWheelCaptureMode?: CanvasWheelCaptureMode;
@@ -274,6 +276,7 @@ export class BrowserService {
     this.store = new BrowserStore(userDataPath);
     this.policy = new BrowserPolicyService({
       downloadRoot,
+      sitePermissions: options.sitePermissions,
       uploadRoots: [downloadRoot, ...(options.uploadRoots ?? [])],
       uploadStagingRoot: join(userDataPath, "browser", "upload-staging", randomUUID())
     });
@@ -1347,11 +1350,14 @@ export class BrowserService {
       this.emit();
     });
     contents.on("did-start-loading", () => {
+      // An iframe can reload on a timer. Keep the current document's preview visible.
+      if (!contents.isLoadingMainFrame()) return;
       tab.loading = true;
       if (tab.status !== "crashed") tab.status = "loading";
       this.emit();
     });
     contents.on("did-stop-loading", () => {
+      if (!tab.loading) return;
       tab.loading = false;
       if (tab.status !== "crashed" && tab.status !== "error") tab.status = "ready";
       if (this.activeTabId === tab.id) this.canvasGestures.refreshFrame();
@@ -1435,14 +1441,20 @@ export class BrowserService {
       type: "frame",
       filePath: join(__dirname, "../preload/browser.cjs")
     });
-    browserSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => (
-      this.policy.permission(permission, requestingOrigin)
+    browserSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) => (
+      this.policy.permission(permission, this.permissionPageUrl(contents), details, requestingOrigin)
     ));
-    browserSession.setPermissionRequestHandler((contents, permission, callback) => {
-      callback(this.policy.permission(permission, contents.getURL()));
+    browserSession.setPermissionRequestHandler((contents, permission, callback, details) => {
+      callback(this.policy.permission(permission, this.permissionPageUrl(contents), details));
     });
     browserSession.setDevicePermissionHandler(() => false);
     browserSession.on("will-download", this.downloadListener);
+  }
+
+  private permissionPageUrl(contents: WebContents | null): string | undefined {
+    if (!contents || contents.isDestroyed() || !this.visible || !this.activeTabId) return;
+    const tab = this.tabs.get(this.activeTabId);
+    if (tab?.visible && tab.view.webContents === contents) return contents.getURL();
   }
 
   private onDownload(

@@ -167,7 +167,7 @@ interface ManagedSession {
   launchToken: number;
   /** Removes the current run's plugin files; called when the process exits. */
   launchCleanup: (() => Promise<void>) | null;
-  /** A restored grok card waits for its grid before launching; plugins still learn it is a restore. */
+  /** Deferred launches still need the restore policy when their turn comes. */
   restoringLaunch: boolean;
   /** The environment was prepared or resumed in this run of the app, so it can be wrapped now. */
   environmentReady: boolean;
@@ -314,6 +314,10 @@ export class TerminalManager {
   private launchPipeline: (Pick<LaunchPipeline, "normalizeOptions" | "unavailable" | "prepare" | "forgetSession"> & Partial<Pick<LaunchPipeline, "hasPolicy">>) | null = null;
   private sessionStore: TerminalSessionStore | null = null;
   private sessionRestoreMode: SessionRestoreMode = "off";
+  private hasRestoreHeadroom?: () => boolean;
+  private readonly restoreQueue = new Map<ManagedSession, SessionMetadata["restoreNote"]>();
+  private restoreTimer?: ReturnType<typeof setTimeout>;
+  private restoring?: { session: ManagedSession; since: number };
   // Without the registry a placed session can only come back stopped: it never runs locally.
   private environments: EnvironmentService | null = null;
   private containers = new ContainerRuntime(() => []);
@@ -508,9 +512,10 @@ export class TerminalManager {
     this.baseProtectionOn = () => { try { return enabled() === true; } catch { return false; } };
   }
 
-  configureSessionPersistence(store: TerminalSessionStore, mode: SessionRestoreMode): void {
+  configureSessionPersistence(store: TerminalSessionStore, mode: SessionRestoreMode, hasRestoreHeadroom?: () => boolean): void {
     this.sessionStore = store;
     this.sessionRestoreMode = mode;
+    this.hasRestoreHeadroom = hasRestoreHeadroom;
   }
 
   captureWorkspaceSessions(): PersistedTerminalSession[] {
@@ -582,7 +587,40 @@ export class TerminalManager {
       launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
     });
     for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id), opened);
+    this.drainRestoreQueue();
     await this.persistSessions();
+  }
+
+  // Register every card before starting PTYs: a quit during slow startup must save the whole workspace.
+  private drainRestoreQueue(): void {
+    if (this.restoreTimer || this.quitting || !this.restoreQueue.size) return;
+    const next = this.restoreQueue.keys().next().value;
+    if (!next) return;
+    const previous = this.restoring;
+    const elapsed = previous ? Date.now() - previous.since : 0;
+    // Not all CLIs implement status hooks. Give a silent CLI a bounded startup window.
+    const busy = previous && previous.session.metadata.exitCode === null
+      && (elapsed < 2000 || (previous.session.metadata.status === "unavailable"
+        && elapsed < (previous.session.outputOffset > 0 ? 8000 : 45000)));
+    const lowMemory = !busy && this.hasRestoreHeadroom && !this.hasRestoreHeadroom();
+    if (lowMemory && next.metadata.restoreNote !== "memory-wait") {
+      next.metadata.restoreNote = "memory-wait";
+      this.emitSession(next.metadata);
+    }
+    if (!busy && !lowMemory) {
+      const note = this.restoreQueue.get(next);
+      this.restoreQueue.delete(next);
+      this.restoring = { session: next, since: Date.now() };
+      if (note) next.metadata.restoreNote = note;
+      else delete next.metadata.restoreNote;
+      this.launchAwaitingSession(next.metadata.id, next);
+      if (!this.restoreQueue.size) return;
+    }
+    this.restoreTimer = setTimeout(() => {
+      this.restoreTimer = undefined;
+      this.drainRestoreQueue();
+    }, lowMemory ? 2000 : 500);
+    this.restoreTimer.unref?.();
   }
 
   async setSessionRestoreMode(mode: SessionRestoreMode): Promise<void> {
@@ -605,6 +643,11 @@ export class TerminalManager {
   }
 
   async shutdown(): Promise<void> {
+    this.quitting = true;
+    clearTimeout(this.restoreTimer);
+    this.restoreTimer = undefined;
+    this.restoreQueue.clear();
+    this.restoring = undefined;
     if (this.persistenceTimer !== null) {
       clearTimeout(this.persistenceTimer);
       this.persistenceTimer = null;
@@ -614,7 +657,6 @@ export class TerminalManager {
     });
     this.suppressPersistence = true;
     // Quitting keeps every environment for the next start; nothing is released as "closed".
-    this.quitting = true;
     this.disposeAll();
     await Promise.allSettled(this.quitReleases.splice(0));
     if (this.sessionStore) await this.sessionStore.flush().catch(() => undefined);
@@ -785,8 +827,7 @@ export class TerminalManager {
   }
 
   /**
-   * Sessions launched with the orchestrator role while a connection is set get
-   * it in their environment; ordinary sessions never do. Existing sessions are
+   * New agents receive role-scoped connections. Existing sessions are
    * not re-spawned, so their environment stays as it was at launch.
    */
   setControlConnection(connection: ControlConnection | null): void {
@@ -1546,7 +1587,15 @@ export class TerminalManager {
     const safeRows = Math.max(5, Math.min(200, Math.floor(rows)));
     session.cols = safeCols;
     session.rows = safeRows;
+    if (this.quitting || this.restoreQueue.has(session)) return;
     if (session.awaitingInitialResize) {
+      if (session.restoringLaunch && this.hasRestoreHeadroom) {
+        this.restoreQueue.set(session, session.metadata.restoreNote);
+        session.metadata.restoreNote = "queued";
+        this.emitSession(session.metadata);
+        this.drainRestoreQueue();
+        return;
+      }
       this.launchAwaitingSession(id, session);
       return;
     }
@@ -1595,6 +1644,7 @@ export class TerminalManager {
       return;
     }
     if (signal.invocationId !== session.nestedInvocationId) return;
+    if (signal.event === "CodexThreadSaved" && session.extras.nestedCodex) return;
     if (signal.event === "SessionEnd" || signal.event === "ShellCodexEnd") {
       delete session.extras.nestedCodex;
       // Late hooks from this invocation cannot revive an ended Codex.
@@ -1612,9 +1662,16 @@ export class TerminalManager {
   applyProviderSignal(id: string, signal: ProviderLifecycleSignal, source: "hook" | "title" | "program-status" = "hook"): void {
     const session = this.sessions.get(id);
     if (!this.lifecycleHooksEnabled || !session || session.metadata.status === "done" || session.metadata.status === "failed") return;
-    if (source === "hook") session.hookSignals = (session.hookSignals ?? 0) + 1;
-
     const threadId = normalizeThreadId(session.metadata.provider, signal.threadId);
+    if (signal.event === "CodexThreadSaved") {
+      if (session.metadata.provider === "codex" && threadId && !session.threadId) {
+        session.threadId = threadId;
+        this.schedulePersistence();
+        this.emitSession(session.metadata);
+      }
+      return;
+    }
+    if (source === "hook") session.hookSignals = (session.hookSignals ?? 0) + 1;
     const threadChanged = Boolean(threadId && threadId !== session.threadId);
     if (threadChanged) {
       session.threadId = threadId;
@@ -1774,6 +1831,8 @@ export class TerminalManager {
 
     this.flushOutput(id, session);
     this.sessions.delete(id);
+    this.restoreQueue.delete(session);
+    if (this.restoring?.session === session) this.restoring = undefined;
     this.isolationStarts.delete(id);
     this.wakeLaunchWaiters(session);
     // Closed: an open report goes to the app; a pending audit runs and reports there.
@@ -1932,9 +1991,10 @@ export class TerminalManager {
       && descriptor.provider === "grok"
       && this.providerClis.get(descriptor.provider).state === "available";
 
-    const contributed = directoryReady && !awaitMeasuredGrid
+    const queued = directoryReady && !awaitMeasuredGrid && Boolean(this.hasRestoreHeadroom);
+    const contributed = directoryReady && !awaitMeasuredGrid && !queued
       && (Boolean(extras.options) || Boolean(extras.environment) || this.policyApplies(descriptor.provider));
-    if (directoryReady && !awaitMeasuredGrid && !contributed) {
+    if (directoryReady && !awaitMeasuredGrid && !contributed && !queued) {
       try {
         this.startingModels.set(descriptor.id, { ...(metadata.model !== undefined ? { model: metadata.model } : {}),
           ...(metadata.effort !== undefined ? { effort: metadata.effort } : {}) });
@@ -1979,7 +2039,7 @@ export class TerminalManager {
     // A card that started (or whose plugins are preparing its launch) comes back tied to
     // the conversation the plan chose (none for a fresh start); one that did not start
     // keeps its recorded id for Continue.
-    const started = process !== null || awaitMeasuredGrid || contributed;
+    const started = process !== null || awaitMeasuredGrid || contributed || queued;
     const threadId = started ? step.threadId : descriptor.threadId;
     const session: ManagedSession = {
       metadata,
@@ -1998,20 +2058,24 @@ export class TerminalManager {
       lifecycle: this.lifecycleHooksEnabled
         ? createProviderLifecycleParser(descriptor.provider, descriptor.cwd)
         : null,
-      awaitingInitialResize: awaitMeasuredGrid,
-      resumeOnLaunch: awaitMeasuredGrid ? resume : null,
+      awaitingInitialResize: awaitMeasuredGrid || queued,
+      resumeOnLaunch: awaitMeasuredGrid || queued ? resume : null,
       ...(threadId ? { threadId } : {}),
       captureResult: false,
       extras,
       launchToken: 0,
       launchCleanup: null,
-      restoringLaunch: awaitMeasuredGrid,
+      restoringLaunch: awaitMeasuredGrid || queued,
       environmentReady: resumed?.ok === true,
       restored: true,
       launchEpoch: 0,
       launchWaiters: new Set()
     };
     this.sessions.set(descriptor.id, session);
+    if (queued) {
+      this.restoreQueue.set(session, metadata.restoreNote);
+      metadata.restoreNote = "queued";
+    }
     opened?.set(descriptor.id, session);
     this.adoptIsolationStart(descriptor.id, session);
     if (process) this.bindProcess(descriptor.id, session, process);
@@ -2137,13 +2201,14 @@ export class TerminalManager {
   }
 
   private launchAwaitingSession(id: string, session: ManagedSession): void {
-    if (!session.awaitingInitialResize) return;
+    if (this.quitting || this.sessions.get(id) !== session || !session.awaitingInitialResize) return;
     session.awaitingInitialResize = false;
     const resume = session.resumeOnLaunch;
     session.resumeOnLaunch = null;
+    const restoring = session.restoringLaunch;
+    session.restoringLaunch = false;
     if (this.contributed(session)) {
-      this.launchContributed(id, session, resume, null, undefined, session.restoringLaunch);
-      session.restoringLaunch = false;
+      this.launchContributed(id, session, resume, restoring ? "restore" : null, undefined, restoring);
       return;
     }
     try {
@@ -2159,7 +2224,8 @@ export class TerminalManager {
         session.metadata.role,
         undefined,
         null,
-        session.metadata.parentSessionId
+        session.metadata.parentSessionId,
+        restoring ? session.extras.nestedCodex : undefined
       );
       setEditorBindings(session.metadata, launched.nativeEditor);
       session.process = launched.process;
@@ -2184,7 +2250,11 @@ export class TerminalManager {
       session.metadata.exitCode = 1;
       session.metadata.failureDetails = error instanceof Error ? error.message : String(error);
     }
-    this.emitSession(session.metadata);
+    if (restoring && session.metadata.status === "failed") {
+      if (session.metadata.provider === "codex") session.extras.heldState = "running";
+      this.schedulePersistence();
+    }
+    this.emitSession(session.metadata, restoring ? "restore" : null);
     this.wakeLaunchWaiters(session);
   }
 
@@ -2422,8 +2492,7 @@ export class TerminalManager {
           ? mergeOpenCodeLaunchEnvironment(browserEnvironment, runtimeEnvironment)
           : { ...browserEnvironment, ...runtimeEnvironment }),
         ...orchestrationEnvironment,
-        // Orchestrators alone learn where the control descriptor and CLI are.
-        ...controlEnvironment(role, this.controlConnection, id)
+        ...(provider === "terminal" ? {} : controlEnvironment(role, this.controlConnection, id))
       };
       // OpenCode: the project folder in its other Unicode spelling is still this folder, not an external one.
       if (provider === "opencode") Object.assign(providerEnvironment, openCodeProjectFolderEnvironment({ ...baseEnvironment, ...providerEnvironment }, cwd));

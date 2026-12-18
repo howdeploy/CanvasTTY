@@ -3,13 +3,14 @@ import type { AgentProviderId, LimitsSnapshot, PluginLaunchField, ProviderLimits
 import { AGENT_PROVIDERS, PROVIDER_CAPABILITIES } from "../../shared/contracts.ts";
 import { PROVIDER_LABELS } from "../../shared/providerCatalog.ts";
 import type { ContainerTarget } from "../../shared/containerTargets.ts";
+import type { ContainerRuntime } from "./ContainerRuntime.ts";
 import { launchModelHint, reasoningEffortsFor, supportsLaunchModel } from "../../shared/launchModel.ts";
 
 /**
  * What an orchestrator can launch as a subagent, from what CanvasTTY already knows: the provider CLI registry
  * (resolved at startup and on a recheck), the last usage-limits read (never started from here), the models a CLI
  * listed locally (ProviderModelCatalog, refreshed in the background, never awaited), and the launch options trusted
- * plugins declared. Nothing here waits for a process, reads a credential or calls a paid API.
+ * plugins declared. The optional OpenShell workspace is queried separately by listAgentProviders.
  */
 
 /** Sign-in as the last usage-limits read left it; "unknown" when it was never read for that provider. */
@@ -21,7 +22,7 @@ export interface ProviderDirectoryEntry {
   name: string;
   /** The provider's CLI was found on this computer; null when CanvasTTY cannot tell. */
   installed: boolean | null;
-  /** A local CLI or a saved target is available. The remote CLI is checked at launch. */
+  /** A local CLI, approved profile or live sandbox is available. The remote CLI is checked at launch. */
   available: boolean;
   /** Only ids explicitly enabled for agent launches. No paths or service configuration. */
   containerTargets?: string[];
@@ -44,12 +45,17 @@ export interface ProviderDirectoryEntry {
 
 export interface ProviderDirectory {
   providers: ProviderDirectoryEntry[];
+  openShell?: Awaited<ReturnType<ContainerRuntime["agentInventory"]>>;
   /** Plugin tools that pick launch options (such as an account route) for spawn_agent.launchOptions. */
   launchOptionTools?: string[];
   note: string;
 }
 
 export interface ProviderDirectorySources {
+  openShell?: {
+    list(): ReturnType<ContainerRuntime["agentInventory"]>;
+    resolve(args: Record<string, unknown>, cwd?: string): Promise<Pick<ContainerTarget, "id" | "provider" | "cwd"> | undefined>;
+  };
   /** "available" / "unavailable" from the provider CLI registry; null when there is none. */
   cli(provider: AgentProviderId): "available" | "unavailable" | null;
   containerTargets?(): readonly ContainerTarget[];
@@ -72,6 +78,20 @@ const NOTE = "Pass one of these ids as spawn_agent.provider; profiles lists the 
 
 /** A plugin tool whose name says it picks routes or accounts for a launch. */
 const LAUNCH_OPTION_TOOL = /__(?:list_routes|pick_route|list_accounts|pick_account)$/;
+
+export async function listAgentProviders(sources: ProviderDirectorySources, pluginTools: readonly string[] = []): Promise<ProviderDirectory> {
+  const directory = listProviderDirectory(sources, pluginTools);
+  const workspace = await sources.openShell?.list();
+  if (workspace) {
+    directory.openShell = workspace;
+    const entry = directory.providers.find(item => item.id === workspace.provider);
+    if (entry?.subagent && workspace.sandboxes.some(item => /^(ready|stopped|starting|provisioning)$/i.test(item.state))) entry.available = true;
+    directory.note = "OpenShell: pass sandbox by name or 'auto' without a saved target. Local installed/signIn do not describe the sandbox. "
+      + (workspace.problem === "missing-client" ? "The host OpenShell CLI is missing. "
+        : workspace.problem ? "Gateway unavailable. A sandbox launch can start a configured gateway. " : "") + directory.note;
+  }
+  return directory;
+}
 
 export function listProviderDirectory(sources: ProviderDirectorySources, pluginTools: readonly string[] = []): ProviderDirectory {
   let limits: LimitsSnapshot | null = null;

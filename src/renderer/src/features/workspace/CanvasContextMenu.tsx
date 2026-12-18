@@ -259,33 +259,7 @@ export function CanvasContextMenu({
     >
       {kind === "empty" && (
         <>
-          <CanvasMenuRow
-            icon="maximize"
-            right={<CanvasMenuSub>{t(locale, "canvasMenuHere")}</CanvasMenuSub>}
-            role="menuitem"
-            onClick={onCreateRegion}
-          >{t(locale, "canvasMenuCreateRegion")}</CanvasMenuRow>
-          <CanvasMenuRow
-            icon="sticky-note"
-            right={<CanvasMenuSub>{t(locale, "canvasMenuHere")}</CanvasMenuSub>}
-            role="menuitem"
-            onClick={onCreateNote}
-          >{t(locale, "newStickyNote")}</CanvasMenuRow>
-          <CanvasMenuRow icon="image-plus" role="menuitem" onClick={onAddFiles}>
-            {t(locale, "materialsAddFiles")}
-          </CanvasMenuRow>
-          <CanvasMenuRow
-            icon="clipboard-paste"
-            right={<CanvasMenuKbd>{window.canvasTTY.window.isMacOS ? "⌘V" : "Ctrl+V"}</CanvasMenuKbd>}
-            role="menuitem"
-            onClick={onPasteFiles}
-          >{t(locale, "materialsPaste")}</CanvasMenuRow>
-          {onSendRemarks && (
-            <CanvasMenuRow icon="send" role="menuitem" onClick={onSendRemarks}>
-              {t(locale, "handoffSendToAgent")}
-            </CanvasMenuRow>
-          )}
-          <CanvasMenuDivider />
+          <CanvasMenuLabel>{t(locale, "canvasMenuGroupLaunch")}</CanvasMenuLabel>
           <div className="canvas-menu__submenu-anchor">
             <CanvasMenuRow
               icon="terminal"
@@ -322,18 +296,51 @@ export function CanvasContextMenu({
                     </CanvasMenuRow>
                   )
                 ))}
+                {containers && (
+                  <>
+                    <CanvasMenuDivider />
+                    {containers}
+                  </>
+                )}
               </div>
             )}
           </div>
-          {containers}
           <CanvasMenuRow icon="browser" role="menuitem" onClick={onOpenBrowser}>
             {t(locale, "canvasMenuOpenBrowser")}
           </CanvasMenuRow>
           <CanvasMenuRow icon="folder" role="menuitem" onClick={onOpenFiles}>
             {t(locale, "files")}
           </CanvasMenuRow>
-          {tools}
           <CanvasMenuDivider />
+          <CanvasMenuLabel>{t(locale, "canvasMenuGroupCanvas")}</CanvasMenuLabel>
+          <CanvasMenuRow
+            icon="sticky-note"
+            right={<CanvasMenuSub>{t(locale, "canvasMenuHere")}</CanvasMenuSub>}
+            role="menuitem"
+            onClick={onCreateNote}
+          >{t(locale, "newStickyNote")}</CanvasMenuRow>
+          <CanvasMenuRow
+            icon="maximize"
+            right={<CanvasMenuSub>{t(locale, "canvasMenuHere")}</CanvasMenuSub>}
+            role="menuitem"
+            onClick={onCreateRegion}
+          >{t(locale, "canvasMenuCreateRegion")}</CanvasMenuRow>
+          <CanvasMenuRow icon="image-plus" role="menuitem" onClick={onAddFiles}>
+            {t(locale, "materialsAddFiles")}
+          </CanvasMenuRow>
+          <CanvasMenuRow
+            icon="clipboard-paste"
+            right={<CanvasMenuKbd>{window.canvasTTY.window.isMacOS ? "⌘V" : "Ctrl+V"}</CanvasMenuKbd>}
+            role="menuitem"
+            onClick={onPasteFiles}
+          >{t(locale, "materialsPaste")}</CanvasMenuRow>
+          {onSendRemarks && (
+            <CanvasMenuRow icon="send" role="menuitem" onClick={onSendRemarks}>
+              {t(locale, "handoffSendToAgent")}
+            </CanvasMenuRow>
+          )}
+          <CanvasMenuDivider />
+          {tools}
           <CanvasMenuRow
             icon="settings"
             muted

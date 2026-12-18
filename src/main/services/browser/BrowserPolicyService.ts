@@ -3,11 +3,12 @@ import { constants } from "node:fs";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { isPathInside } from "../../../agent-runtime/path-inside.mjs";
 import { chmod, mkdir, open, readdir, realpath, rm, stat, unlink } from "node:fs/promises";
+import { browserOrigin, MAX_BROWSER_URL_LENGTH, type BrowserSitePermission } from "../../../shared/browserPermissions.ts";
 import { BrowserKernelError } from "./BrowserErrors.ts";
 
+export { MAX_BROWSER_URL_LENGTH };
 export const DEFAULT_BROWSER_URL = "https://duckduckgo.com/";
 export const MAX_BROWSER_TABS = 24;
-export const MAX_BROWSER_URL_LENGTH = 2_048;
 export const MAX_UPLOAD_FILES = 20;
 export const MAX_UPLOAD_FILE_BYTES = 100 * 1024 * 1024;
 // Staged upload copies otherwise live until BrowserService disposal or clearData(); cap how many
@@ -21,6 +22,16 @@ export interface BrowserPolicyOptions {
   downloadRoot: string;
   uploadRoots?: readonly string[];
   uploadStagingRoot?: string;
+  sitePermissions?: (origin: string) => readonly BrowserSitePermission[];
+}
+
+interface BrowserPermissionDetails {
+  isMainFrame: boolean;
+  requestingUrl?: string;
+  securityOrigin?: string;
+  embeddingOrigin?: string;
+  mediaType?: string;
+  mediaTypes?: readonly string[];
 }
 
 export interface PopupDecision {
@@ -34,11 +45,13 @@ export class BrowserPolicyService {
   readonly downloadRoot: string;
   readonly uploadStagingRoot: string;
   private readonly uploadRoots: string[];
+  private readonly sitePermissions: BrowserPolicyOptions["sitePermissions"];
 
   constructor(options: BrowserPolicyOptions) {
     this.downloadRoot = resolve(options.downloadRoot);
     this.uploadStagingRoot = resolve(options.uploadStagingRoot ?? resolve(this.downloadRoot, ".upload-staging"));
     this.uploadRoots = (options.uploadRoots ?? []).filter(isAbsolute).map((path) => resolve(path));
+    this.sitePermissions = options.sitePermissions;
   }
 
   normalizeHumanInput(value: unknown): string {
@@ -85,8 +98,29 @@ export class BrowserPolicyService {
     };
   }
 
-  permission(_permission: string, requestingUrl?: string): boolean {
-    return Boolean(requestingUrl && isSafeBrowserUrl(requestingUrl)) && false;
+  permission(
+    permission: string,
+    pageUrl: string | undefined,
+    details: BrowserPermissionDetails,
+    requestingOrigin?: string
+  ): boolean {
+    if (!pageUrl || !details.isMainFrame || !details.requestingUrl) return false;
+    const origin = browserOrigin(pageUrl);
+    if (!origin || browserOrigin(details.requestingUrl) !== origin) return false;
+    for (const source of [requestingOrigin, details.securityOrigin, details.embeddingOrigin]) {
+      if (source !== undefined && browserOrigin(source) !== origin) return false;
+    }
+
+    const grants = this.sitePermissions?.(origin);
+    if (!grants?.length) return false;
+    if (permission === "media") {
+      // Checks describe one track, requests can ask for camera and microphone together.
+      const tracks = details.mediaTypes ?? [details.mediaType];
+      return tracks.length > 0 && tracks.every((track) =>
+        (track === "audio" && grants.includes("microphone")) || (track === "video" && grants.includes("camera"))
+      );
+    }
+    return grants.some((grant) => grant === permission);
   }
 
   resolveDownloadPath(downloadId: string, suggestedFilename: string): string {
@@ -247,14 +281,7 @@ export class BrowserPolicyService {
 }
 
 export function isSafeBrowserUrl(value: string | URL): boolean {
-  try {
-    const url = value instanceof URL ? value : new URL(value);
-    if (url.toString().length > MAX_BROWSER_URL_LENGTH || !url.hostname) return false;
-    if (url.username || url.password) return false;
-    return url.protocol === "https:" || url.protocol === "http:";
-  } catch {
-    return false;
-  }
+  return browserOrigin(value) !== null;
 }
 
 function sanitizeFilename(value: string): string {

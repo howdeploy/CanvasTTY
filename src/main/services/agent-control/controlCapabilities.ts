@@ -54,20 +54,17 @@ export interface ControlConnection {
   /** Absolute path of the CLI script that reads that descriptor. */
   cliPath: string;
   /**
-   * A private connection for one orchestrator session (AgentControlGateway.grantSession): what the session gets
-   * instead of the app-wide descriptor. Null: the session gets none.
+   * Private connection for one session. Ordinary agents can only open cards and list providers.
    */
-  grant?: (sessionId: string) => string | null;
+  grant?: (sessionId: string, openOnly: boolean) => string | null;
 }
 
 /**
- * Environment an orchestrator session receives so the bundled CLI works
- * without setup; ordinary sessions get nothing and inherit nothing (see
- * `terminalEnvironment`, which strips both variables from the parent).
+ * Ordinary agents get a launch-only grant. Never fall back to the person's descriptor for them.
  */
 export function controlEnvironment(role: SessionRole, connection: ControlConnection | null, sessionId?: string): Record<string, string> {
-  if (role !== "orchestrator" || !connection) return {};
+  if (!connection || role === "subagent" || (role !== "orchestrator" && !connection.grant)) return {};
   // An agent never gets the person's app-wide descriptor when the gateway can give it its own.
-  const path = connection.grant ? (sessionId ? connection.grant(sessionId) : null) : connection.connectionPath;
+  const path = connection.grant ? (sessionId ? connection.grant(sessionId, role !== "orchestrator") : null) : connection.connectionPath;
   return path ? { [CONTROL_CONNECTION_ENV]: path, [CONTROL_CLI_ENV]: connection.cliPath } : {};
 }

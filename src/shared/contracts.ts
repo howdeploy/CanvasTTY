@@ -1,4 +1,5 @@
 import type { BrowserCanvasHudPanelId } from "./browserCanvasHud.ts";
+import type { BrowserSitePermissions } from "./browserPermissions.ts";
 import type { DesktopWindowCandidate, DesktopWindowViewport } from "./desktopWindows";
 import type { SkinMediaInfo } from "./skinMedia";
 import { CANVAS_LAUNCHER_ITEMS, PROVIDER_LABELS, isProviderId, type CanvasLauncherItemId, type ProviderId } from "./providerCatalog.ts";
@@ -40,7 +41,7 @@ export type SessionRestoreMode = "off" | "reopen" | "continue";
  * conversation because another card of that CLI shares its folder, or it is
  * held stopped because the environment it ran in is unavailable.
  */
-export type SessionRestoreNote = "fresh-shared-folder" | "environment-unavailable" | "environment-pending" | "plugin-unavailable";
+export type SessionRestoreNote = "fresh-shared-folder" | "environment-unavailable" | "environment-pending" | "plugin-unavailable" | "queued" | "memory-wait";
 export type PaletteId = "sage" | "lilac" | "night";
 export type HomeAccentPresetId = "classic" | "warm" | "cool" | "mono" | "custom";
 export type SessionRowColorMode = "monochrome" | "status";
@@ -604,6 +605,10 @@ export interface AppSettings {
   duoCursorNickname?: string;
   /** Runtime only. True on the first launch of a new profile. */
   isNewProfile?: true;
+  /** Show advanced/expert settings sections and controls. Off by default for a cleaner UI. */
+  expertSettingsEnabled: boolean;
+  /** True once the first-run quick-start wizard has been completed or skipped. */
+  onboardingCompleted: boolean;
   homeTime?: import("./homeTime.ts").HomeTimeSettings;
   canvasBackgroundPaused: boolean;
   canvasBackgroundFit: "contain" | "cover";
@@ -674,6 +679,7 @@ export interface AppSettings {
   /** Persisted Files card state (root reference, bounds, open file, tree). */
   fileCards: FileCard[];
   browserCanvas: BrowserCanvasState | null;
+  browserSitePermissions: BrowserSitePermissions;
   browserAgentAccess: boolean;
   browserShowAgentPresence: boolean;
   browserRestoreTabs: boolean;

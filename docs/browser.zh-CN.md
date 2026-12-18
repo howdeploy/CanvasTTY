@@ -21,9 +21,14 @@ CanvasTTY `1.0.2` 已从 HOME 提供内置浏览器，它是可信的画布应�
 | **智能体访问** | 允许由 CanvasTTY 启动的 Claude Code、Codex、Kimi、OpenCode 和 Hermes 会话使用类型化浏览器工具；默认开启 |
 | **智能体指示器** | 智能体实际执行 browser command 后显示 badge，获得真实 pointer position 后才显示 cursor；默认开启 |
 | **恢复标签页** | 保存标签顺序、活动标签和安全的恢复 URL；默认开启 |
+| **网站权限** | 每个网站的各项权限均可单独设置，默认全部关闭 |
 | **下载** | 显示最近六项下载及其本地进度/状态 |
 | **浏览器活动** | 显示最近十条内存中的人类/智能体命令结果；运行时缓冲区最多 1000 条，应用重启后清空 |
-| **清除浏览器数据** | 关闭标签页并删除恢复状态、网站存储、cache、HTTP auth cache、暂存上传和当前下载列表 |
+| **清除浏览器数据** | 关闭标签页并删除恢复状态、网站存储和权限、缓存、HTTP 身份验证缓存、暂存上传和当前下载列表 |
+
+在 CanvasTTY 中打开游戏，进入 **设置 → 浏览器 → 网站权限**，选择游戏地址并开启**指针锁定**。返回游戏并点击开始或继续。按 **Esc** 释放鼠标。
+
+权限按协议、主机和端口分别保存。列表包含已打开的网站和已保存权限的网站。更改从当前可见的活动标签页主页面的下一次请求开始生效。要停止正在进行的音视频采集，请关闭相应权限并重新加载页面。
 
 清除浏览器数据**不会删除**下文的持久化审计日志。
 
@@ -41,7 +46,7 @@ agent 的 `browser_new_tab` 可以在插件提供的浏览器引擎中于后台�
 
 - 远程页面运行在 sandbox 中，启用 context isolation，不含 Node.js 或 CanvasTTY preload。
 - 顶层导航仅接受规范 HTTP(S) URL。HTTP(S) popup 会成为内部标签页；privileged/external scheme 会被拒绝。
-- Hardware、geolocation、notification、clipboard read、不安全证书绕过、webview、client certificate 和 HTTP-auth prompt 均被拒绝。
+- 摄像头、麦克风、地理位置、通知和剪贴板访问需要分别授权。WebUSB、WebHID、Web Serial、绕过证书检查、webview、客户端证书和 HTTP 身份验证提示仍被禁止。
 - 下载保存到用户 Downloads 目录下由 CanvasTTY 管理的位置。上传必须通过路径、文件数量和总大小检查，并在交给 Chromium 前通过 no-follow descriptor 复制到私有暂存区。
 - 访问的网站本身仍可把用户提交给它的数据发送到网络。CanvasTTY 的本地边界不能替网站作出隐私承诺。
 

@@ -4,7 +4,8 @@ import { CanvasLinkSettings } from "./CanvasLinkSettings";
 import { EvenG2Controls } from "./EvenG2Controls";
 import { BackgroundAppearanceManager } from "./BackgroundAppearanceManager";
 import { TerminalBackgroundChoices } from "./TerminalBackgroundChoices";
-import { Segmented, SettingFontSelect, SettingGroup, SettingSectionTabs, SettingSlider, SlToggleSwitch, useSlidingIndicator } from "./SettingsControls";
+import { Segmented, SettingFontSelect, SettingGroup, SettingSectionTabs, SettingSelect, SettingSlider, SlToggleSwitch, useSlidingIndicator } from "./SettingsControls";
+import { browserOrigin, type BrowserSitePermission, type BrowserSitePermissions } from "../../../../shared/browserPermissions";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useModalPresence } from "../../lib/useModalPresence";
 import { useModalFocus } from "../../lib/useModalFocus";
@@ -136,7 +137,7 @@ import {
 import { PROFILE_LABELS } from "../../lib/launchProfiles";
 import { MascotsSettings } from "./MascotsSettings";
 
-import { searchSettings } from "./settingsSearch";
+import { BROWSER_PERMISSION_SETTINGS, searchSettings } from "./settingsSearch";
 import type { SettingsDestination, SettingsSection } from "./settingsNavigation";
 
 const WallpaperWorkshop = lazy(() => import("./WallpaperWorkshop"));
@@ -169,8 +170,15 @@ const SETTINGS_SECTIONS: ReadonlyArray<{
   { id: "about", icon: "info" }
 ];
 
+const EXPERT_SECTIONS: ReadonlySet<SettingsSection> = new Set([
+  "keyboardShortcuts",
+  "devices",
+  "mascots"
+]);
+
 type AppearanceSubtab = "theme" | "terminals" | "interface" | "home";
 type AgentsSubtab = "launch" | "launchers" | "integrations";
+type BrowserSubtab = "general" | "permissions";
 type DevicesSubtab = "canvasLink" | "evenG2" | "webCompanion";
 
 const CLASSIC_HOME_PREVIEW = ["#B8CF99", "#D8E1C5", "#9CC7DC", "#D5A2C9"];
@@ -230,6 +238,7 @@ interface SettingsPanelProps {
   onOpenPluginContribution(plugin: InstalledPlugin, contribution: PluginContribution): Promise<void>;
   onToggleHomeWidget(widgetId: string, size: PluginGridSize): Promise<void>;
   onEditHome(): void;
+  onOpenOnboarding?(): void;
   onOpenBrowser(url?: string): Promise<void>;
   onCreateMascot(file: File): Promise<void>;
   mascotProjects: MascotProjectSummary[];
@@ -278,6 +287,7 @@ export function SettingsPanel({
   onOpenPluginContribution,
   onToggleHomeWidget,
   onEditHome,
+  onOpenOnboarding,
   onOpenBrowser,
   onCreateMascot,
   mascotProjects,
@@ -295,9 +305,14 @@ export function SettingsPanel({
   const visibleRadialCount = settings.radialLauncherItems.length;
   const savedRadialCount = rawSettings.radialLauncherItems.length;
   const containmentAvailable = isolationAvailable(settings, window.canvasTTY?.window?.platform ?? "");
+  const expertMode = settings.expertSettingsEnabled === true;
+  const visibleSections = expertMode
+    ? SETTINGS_SECTIONS
+    : SETTINGS_SECTIONS.filter(({ id }) => !EXPERT_SECTIONS.has(id));
   const [section, setSection] = useState<SettingsSection>("general");
   const [appearanceTab, setAppearanceTab] = useState<AppearanceSubtab>("theme");
   const [agentsTab, setAgentsTab] = useState<AgentsSubtab>("launch");
+  const [browserTab, setBrowserTab] = useState<BrowserSubtab>("general");
   const [devicesTab, setDevicesTab] = useState<DevicesSubtab>("canvasLink");
 
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -305,10 +320,19 @@ export function SettingsPanel({
   const [present, setPresent] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   const tabsRef = useRef<HTMLElement>(null);
-  const tabsIndicator = useSlidingIndicator(tabsRef, section, [open, locale]);
+  const tabsIndicator = useSlidingIndicator(tabsRef, section, [open, locale, expertMode]);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchTarget, setSearchTarget] = useState<string | null>(null);
   const searchResults = searchSettings(searchQuery, locale);
+
+  useEffect(() => {
+    if (!expertMode && EXPERT_SECTIONS.has(section)) {
+      setSection("general");
+    }
+    if (!expertMode && browserTab === "permissions") {
+      setBrowserTab("general");
+    }
+  }, [expertMode, section, browserTab]);
 
   const applySubtab = (targetSection: SettingsSection, subtab?: string, label?: TranslationKey): void => {
     if (targetSection === "appearance" && subtab && ["theme", "terminals", "interface", "home"].includes(subtab)) {
@@ -319,6 +343,8 @@ export function SettingsPanel({
       } else if (label === "homeLimitProviders" || label === "homeLauncherAgents" || label === "canvasLauncherItems" || label === "quickLauncher") {
         setAgentsTab("launchers");
       }
+    } else if (targetSection === "browser") {
+      setBrowserTab(subtab === "permissions" ? "permissions" : "general");
     } else if (targetSection === "devices" && subtab && ["canvasLink", "evenG2", "webCompanion"].includes(subtab)) {
       setDevicesTab(subtab as DevicesSubtab);
     }
@@ -333,10 +359,17 @@ export function SettingsPanel({
 
   useEffect(() => {
     if (!open || !openTarget) return;
+    const needsExpert = EXPERT_SECTIONS.has(openTarget.section)
+      || (openTarget.section === "browser" && openTarget.subtab === "permissions")
+      || (openTarget.section === "agents" && (openTarget.subtab === "integrations" || openTarget.label === "homeLimitProviders" || openTarget.label === "canvasLauncherItems" || openTarget.label === "quickLauncher"))
+      || (openTarget.section === "appearance" && (openTarget.subtab === "terminals" || openTarget.label === "homeClockDesign"));
+    if (needsExpert && !expertMode) {
+      void onChange({ expertSettingsEnabled: true });
+    }
     setSection(openTarget.section);
     applySubtab(openTarget.section, openTarget.subtab, openTarget.label);
     setSearchTarget(openTarget.rawLabel ?? (openTarget.label ? t(locale, openTarget.label) : null));
-  }, [open, openTarget, locale]);
+  }, [open, openTarget, locale, expertMode, onChange]);
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -368,7 +401,7 @@ export function SettingsPanel({
         clearHighlight();
       };
     }
-  }, [open, section, appearanceTab, agentsTab, devicesTab, searchTarget]);
+  }, [open, section, appearanceTab, agentsTab, browserTab, devicesTab, searchTarget]);
 
   useEffect(() => {
     if (openUpdatesRequest > 0) {
@@ -470,7 +503,7 @@ export function SettingsPanel({
   }, [section]);
 
   useEffect(() => {
-    if (!open || section !== "browser") return;
+    if (!open || section !== "browser" || browserTab !== "general") return;
     let active = true;
     setActivityState("loading");
     void window.canvasTTY.browser.getActivity()
@@ -491,7 +524,7 @@ export function SettingsPanel({
       active = false;
       unsubscribe();
     };
-  }, [open, section]);
+  }, [open, section, browserTab]);
 
   const clearBrowserData = async (): Promise<void> => {
     if (!clearConfirm) {
@@ -707,13 +740,21 @@ export function SettingsPanel({
                     type="button"
                     key={`${result.section}:${result.subtab ?? ""}:${result.label ?? result.rawLabel?.en}`}
                     onClick={() => {
+                      if (result.expert && !expertMode) {
+                        void onChange({ expertSettingsEnabled: true });
+                      }
                       setSection(result.section);
                       applySubtab(result.section, result.subtab, result.label);
                       setSearchTarget(labelText);
                       setSearchQuery("");
                     }}
                   >
-                    <strong>{labelText}</strong>
+                    <span className="settings-search__row-title">
+                      <strong>{labelText}</strong>
+                      {result.expert && !expertMode && (
+                        <span className="settings-search__badge">{t(locale, "expertBadge")}</span>
+                      )}
+                    </span>
                     <small>{t(locale, result.section)}</small>
                   </button>
                 );
@@ -739,7 +780,7 @@ export function SettingsPanel({
                 <i className={tabsIndicator.stretch ? `jelly-${tabsIndicator.stretch}` : undefined} />
               </span>
             )}
-            {SETTINGS_SECTIONS.map(({ id, icon }) => (
+            {visibleSections.map(({ id, icon }) => (
               <button
                 id={`settings-tab-${id}`}
                 key={id}
@@ -762,6 +803,15 @@ export function SettingsPanel({
               </button>
             ))}
           </nav>
+          <div className={`settings-expert-toggle${expertMode ? " settings-expert-toggle--active" : ""}`}>
+            <strong>{t(locale, "expertSettings")}</strong>
+            <SlToggleSwitch
+              checked={expertMode}
+              ariaLabel={t(locale, "expertSettings")}
+              title={t(locale, "expertSettings")}
+              onChange={(checked) => void onChange({ expertSettingsEnabled: checked })}
+            />
+          </div>
         </div>
 
         <div className="settings-panel__main">
@@ -778,7 +828,7 @@ export function SettingsPanel({
             ><UiIcon name="close" size="1.05em" /></button>
           </header>
 
-          {section === "appearance" && (
+          {expertMode && section === "appearance" && (
             <SettingSectionTabs
               value={appearanceTab}
               ariaLabel={t(locale, "appearance")}
@@ -792,7 +842,7 @@ export function SettingsPanel({
             />
           )}
 
-          {section === "agents" && (
+          {expertMode && section === "agents" && (
             <SettingSectionTabs
               value={agentsTab}
               ariaLabel={t(locale, "agents")}
@@ -805,7 +855,22 @@ export function SettingsPanel({
             />
           )}
 
-          {section === "devices" && (
+          {expertMode && section === "browser" && (
+            <SettingSectionTabs
+              value={browserTab}
+              ariaLabel={t(locale, "browser")}
+              options={[
+                ["general", t(locale, "general")],
+                ["permissions", t(locale, "browserSitePermissions")]
+              ]}
+              onChange={(value) => {
+                setSearchTarget(null);
+                setBrowserTab(value as BrowserSubtab);
+              }}
+            />
+          )}
+
+          {expertMode && section === "devices" && (
             <SettingSectionTabs
               value={devicesTab}
               ariaLabel={t(locale, "devices")}
@@ -827,7 +892,21 @@ export function SettingsPanel({
           >
           {section === "general" && (
             <>
-              <Suspense fallback={null}><WorkspacePresets locale={locale} /></Suspense>
+              {onOpenOnboarding && (
+                <SettingGroup label={t(locale, "quickStartTitle")}>
+                  <button
+                    className="setting-inline-action"
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenOnboarding();
+                    }}
+                  >
+                    {t(locale, "quickStartLaunch")}
+                  </button>
+                </SettingGroup>
+              )}
+              {expertMode && <Suspense fallback={null}><WorkspacePresets locale={locale} /></Suspense>}
               <SettingGroup label={t(locale, "language")}>
                 <Segmented
                   value={settings.locale}
@@ -835,20 +914,22 @@ export function SettingsPanel({
                   onChange={(value) => void onChange({ locale: value as LocaleId })}
                 />
               </SettingGroup>
-              <SettingGroup
-                label={t(locale, "systemWindowPosition")}
-                description={t(locale, "systemWindowPositionDescription")}
-              >
-                <Segmented
-                  value={settings.systemWindowPosition ?? "center"}
-                  options={[
-                    ["center", t(locale, "systemWindowPositionCenter")],
-                    ["left", t(locale, "systemWindowPositionLeft")],
-                    ["right", t(locale, "systemWindowPositionRight")]
-                  ]}
-                  onChange={(value) => void onChange({ systemWindowPosition: value as SystemWindowPosition })}
-                />
-              </SettingGroup>
+              {expertMode && (
+                <SettingGroup
+                  label={t(locale, "systemWindowPosition")}
+                  description={t(locale, "systemWindowPositionDescription")}
+                >
+                  <Segmented
+                    value={settings.systemWindowPosition ?? "center"}
+                    options={[
+                      ["center", t(locale, "systemWindowPositionCenter")],
+                      ["left", t(locale, "systemWindowPositionLeft")],
+                      ["right", t(locale, "systemWindowPositionRight")]
+                    ]}
+                    onChange={(value) => void onChange({ systemWindowPosition: value as SystemWindowPosition })}
+                  />
+                </SettingGroup>
+              )}
               <SettingGroup
                 label={t(locale, "confirmCloseWindow")}
                 description={t(locale, "confirmCloseWindowDescription")}
@@ -883,30 +964,34 @@ export function SettingsPanel({
                   onChange={(value) => void onChange({ sessionRestoreMode: value as SessionRestoreMode })}
                 />
               </SettingGroup>
-              <SettingGroup label={t(locale, "persistCanvasRegions")}>
-                <Segmented
-                  value={settings.persistCanvasRegions ? "save" : "discard"}
-                  options={[["discard", t(locale, "doNotSave")], ["save", t(locale, "saveAndContinue")]]}
-                  onChange={(value) => void onChange({ persistCanvasRegions: value === "save" })}
-                />
-              </SettingGroup>
-              <SettingGroup label={t(locale, "persistStickyNotes")}>
-                <Segmented
-                  value={settings.persistStickyNotes ? "save" : "discard"}
-                  options={[["discard", t(locale, "doNotSave")], ["save", t(locale, "saveAndContinue")]]}
-                  onChange={(value) => void onChange({ persistStickyNotes: value === "save" })}
-                />
-              </SettingGroup>
-              <SettingGroup
-                label={t(locale, "persistMaterials")}
-                description={materialStorage ? `${t(locale, "materialStorageUsed")} ${formatBytes(materialStorage.usedBytes, locale)} / ${formatBytes(materialStorage.limitBytes, locale)}. ${t(locale, "materialStorageRetention")}` : undefined}
-              >
-                <Segmented
-                  value={settings.persistMaterials ? "save" : "discard"}
-                  options={[["discard", t(locale, "doNotSave")], ["save", t(locale, "saveAndContinue")]]}
-                  onChange={(value) => void onChange({ persistMaterials: value === "save" })}
-                />
-              </SettingGroup>
+              {expertMode && (
+                <>
+                  <SettingGroup label={t(locale, "persistCanvasRegions")}>
+                    <Segmented
+                      value={settings.persistCanvasRegions ? "save" : "discard"}
+                      options={[["discard", t(locale, "doNotSave")], ["save", t(locale, "saveAndContinue")]]}
+                      onChange={(value) => void onChange({ persistCanvasRegions: value === "save" })}
+                    />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "persistStickyNotes")}>
+                    <Segmented
+                      value={settings.persistStickyNotes ? "save" : "discard"}
+                      options={[["discard", t(locale, "doNotSave")], ["save", t(locale, "saveAndContinue")]]}
+                      onChange={(value) => void onChange({ persistStickyNotes: value === "save" })}
+                    />
+                  </SettingGroup>
+                  <SettingGroup
+                    label={t(locale, "persistMaterials")}
+                    description={materialStorage ? `${t(locale, "materialStorageUsed")} ${formatBytes(materialStorage.usedBytes, locale)} / ${formatBytes(materialStorage.limitBytes, locale)}. ${t(locale, "materialStorageRetention")}` : undefined}
+                  >
+                    <Segmented
+                      value={settings.persistMaterials ? "save" : "discard"}
+                      options={[["discard", t(locale, "doNotSave")], ["save", t(locale, "saveAndContinue")]]}
+                      onChange={(value) => void onChange({ persistMaterials: value === "save" })}
+                    />
+                  </SettingGroup>
+                </>
+              )}
             </>
           )}
 
@@ -1009,20 +1094,24 @@ export function SettingsPanel({
 
           {section === "appearance" && (
             <>
-              {appearanceTab === "theme" && (
+              {(!expertMode || appearanceTab === "theme") && (
                 <>
-                  <SettingGroup label={t(locale, "keyboardHideBackgrounds")}
-                    description={`${t(locale, "hideBackgroundsDescription")} ${shortcutLabel("momEntered")}`}>
-                    <Segmented value={backgroundsSuspended ? "on" : "off"}
-                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
-                      onChange={(value) => { if ((value === "on") !== backgroundsSuspended) onToggleBackgrounds?.(); }} />
-                  </SettingGroup>
-                  <SettingGroup label={t(locale, "keyboardDisableDesign")}
-                    description={`${t(locale, "disableDesignDescription")} ${shortcutLabel("disableDesign")}`}>
-                    <Segmented value={designDisabled ? "on" : "off"}
-                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
-                      onChange={(value) => { if ((value === "on") !== designDisabled) onToggleDesign?.(); }} />
-                  </SettingGroup>
+                  {expertMode && (
+                    <>
+                      <SettingGroup label={t(locale, "keyboardHideBackgrounds")}
+                        description={`${t(locale, "hideBackgroundsDescription")} ${shortcutLabel("momEntered")}`}>
+                        <Segmented value={backgroundsSuspended ? "on" : "off"}
+                          options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                          onChange={(value) => { if ((value === "on") !== backgroundsSuspended) onToggleBackgrounds?.(); }} />
+                      </SettingGroup>
+                      <SettingGroup label={t(locale, "keyboardDisableDesign")}
+                        description={`${t(locale, "disableDesignDescription")} ${shortcutLabel("disableDesign")}`}>
+                        <Segmented value={designDisabled ? "on" : "off"}
+                          options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                          onChange={(value) => { if ((value === "on") !== designDisabled) onToggleDesign?.(); }} />
+                      </SettingGroup>
+                    </>
+                  )}
                   <SettingGroup label={t(locale, "palette")} description={t(locale, "paletteDescription")}>
                     <Segmented
                       value={settings.palette}
@@ -1059,6 +1148,7 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ ...canvasColorPatch(value as CanvasColorId), canvasBackground: "none" })}
                     />
                   </SettingGroup>
+                  {expertMode && (
                   <SettingGroup
                     label={locale === "ru" ? "Фоны и живые обои" : "Backgrounds and live wallpapers"}
                     description={locale === "ru" ? "Обои Canvas, аватарка и фон часов Home. Рамки терминалов выбираются во вкладке «Терминалы»." : "Canvas wallpapers, Home avatars and clock backgrounds. Choose terminal borders in the Terminals tab."}
@@ -1103,6 +1193,7 @@ export function SettingsPanel({
                       ? (locale === "ru" ? "Загрузка пользовательских фонов…" : "Loading custom backgrounds…")
                       : (locale === "ru" ? "Не удалось загрузить пользовательские фоны." : "Custom backgrounds could not be loaded.")}</small>}
                   </SettingGroup>
+                  )}
                   <SettingGroup label={t(locale, "appSkin")} layout="stacked">
                     <AppSkinChoices
                       locale={locale}
@@ -1113,7 +1204,7 @@ export function SettingsPanel({
                 </>
               )}
 
-              {appearanceTab === "terminals" && (
+              {expertMode && appearanceTab === "terminals" && (
                 <>
                   <SettingGroup label={t(locale, "terminalEngine")} description={t(locale, "terminalEngineDescription")}>
                     <Segmented
@@ -1288,7 +1379,7 @@ export function SettingsPanel({
                 </>
               )}
 
-              {appearanceTab === "interface" && (
+              {(!expertMode || appearanceTab === "interface") && (
                 <>
                   <SettingGroup label={t(locale, "uiScale")} description={t(locale, "uiScaleDescription")}>
                     <SettingSlider
@@ -1356,6 +1447,8 @@ export function SettingsPanel({
                       </p>
                     </div>
                   </SettingGroup>
+                  {expertMode && (
+                    <>
                   <SettingGroup label={t(locale, "shortcutHints")}>
                     <Segmented
                       value={settings.showShortcutHints ? "on" : "off"}
@@ -1435,10 +1528,12 @@ export function SettingsPanel({
                       </SettingGroup>
                     </>
                   )}
+                    </>
+                  )}
                 </>
               )}
 
-              {appearanceTab === "home" && (
+              {(!expertMode || appearanceTab === "home") && (
                 <>
                   <SettingGroup label={t(locale, "homeColors")} description={t(locale, "homeColorsDescription")}>
                     <SwatchChoices
@@ -1475,26 +1570,30 @@ export function SettingsPanel({
                       </div>
                     </SettingGroup>
                   )}
-                  <SettingGroup
-                    label={t(locale, "sessionRowColors")}
-                    description={t(locale, "sessionRowColorsDescription")}
-                  >
-                    <Segmented
-                      value={settings.sessionRowColorMode}
-                      options={([
-                        ["status", t(locale, "sessionRowColorsByStatus")],
-                        ["monochrome", t(locale, "sessionRowColorsMonochrome")]
-                      ] as [SessionRowColorMode, string][])}
-                      onChange={(value) => void onChange({ sessionRowColorMode: value as SessionRowColorMode })}
-                    />
-                  </SettingGroup>
-                  <HomeClockAppearance settings={settings} onChange={onChange} />
-                  <HomeAppearanceSettings
-                    settings={settings}
-                    plugins={plugins}
-                    onToggleHomeWidget={onToggleHomeWidget}
-                    onEditHome={onEditHome}
-                  />
+                  {expertMode && (
+                    <>
+                      <SettingGroup
+                        label={t(locale, "sessionRowColors")}
+                        description={t(locale, "sessionRowColorsDescription")}
+                      >
+                        <Segmented
+                          value={settings.sessionRowColorMode}
+                          options={([
+                            ["status", t(locale, "sessionRowColorsByStatus")],
+                            ["monochrome", t(locale, "sessionRowColorsMonochrome")]
+                          ] as [SessionRowColorMode, string][])}
+                          onChange={(value) => void onChange({ sessionRowColorMode: value as SessionRowColorMode })}
+                        />
+                      </SettingGroup>
+                      <HomeClockAppearance settings={settings} onChange={onChange} />
+                      <HomeAppearanceSettings
+                        settings={settings}
+                        plugins={plugins}
+                        onToggleHomeWidget={onToggleHomeWidget}
+                        onEditHome={onEditHome}
+                      />
+                    </>
+                  )}
                 </>
               )}
             </>
@@ -1502,7 +1601,7 @@ export function SettingsPanel({
 
           {section === "agents" && (
             <>
-              {agentsTab === "launch" && (
+              {(!expertMode || agentsTab === "launch") && (
                 <>
                   <SettingGroup layout="stacked" label={t(locale, "agentCliDetection")} description={t(locale, "agentCliDetectionDescription")}>
                     <div className="agent-cli-recheck">
@@ -1522,13 +1621,15 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ baseProtectionEnabled: value === "on" })}
                     />
                   </SettingGroup>
-                  <SettingGroup label={t(locale, "agentIsolation")} description={t(locale, "agentIsolationDescription")}>
-                    <Segmented
-                      value={settings.agentIsolation === "on" ? "on" : "off"}
-                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
-                      onChange={(value) => void onChange({ agentIsolation: value === "on" ? "on" : "off" })}
-                    />
-                  </SettingGroup>
+                  {expertMode && (
+                    <SettingGroup label={t(locale, "agentIsolation")} description={t(locale, "agentIsolationDescription")}>
+                      <Segmented
+                        value={settings.agentIsolation === "on" ? "on" : "off"}
+                        options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                        onChange={(value) => void onChange({ agentIsolation: value === "on" ? "on" : "off" })}
+                      />
+                    </SettingGroup>
+                  )}
                   <SettingGroup label={t(locale, "defaultLaunchProfile")} description={t(locale, "defaultLaunchProfileDescription")}>
                     <Segmented
                       value={settings.defaultLaunchProfile ?? "auto"}
@@ -1537,6 +1638,8 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ defaultLaunchProfile: value as AppSettings["defaultLaunchProfile"] })}
                     />
                   </SettingGroup>
+                  {expertMode && (
+                    <>
                   <SettingGroup
                     layout="stacked"
                     label={t(locale, "agentDefaultLaunchProfiles")}
@@ -1662,10 +1765,12 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ agentControlEnabled: value === "on" })}
                     />
                   </SettingGroup>
+                    </>
+                  )}
                 </>
               )}
 
-              {agentsTab === "launchers" && (
+              {(!expertMode || agentsTab === "launchers") && (
                 <>
                   <SettingGroup
                     layout="stacked"
@@ -1729,6 +1834,7 @@ export function SettingsPanel({
                       })}
                     </div>
                   </SettingGroup>
+                  {expertMode && (
                   <SettingGroup
                     layout="stacked"
                     label={t(locale, "quickLauncher")}
@@ -1784,10 +1890,11 @@ export function SettingsPanel({
                     </div>
                     </div>
                   </SettingGroup>
+                  )}
                 </>
               )}
 
-              {agentsTab === "integrations" && (
+              {expertMode && agentsTab === "integrations" && (
                 <>
                   <AgentHooksSettings
                     settings={settings}
@@ -1830,28 +1937,48 @@ export function SettingsPanel({
 
           {section === "controls" && (
             <>
-              <SettingGroup label={t(locale, "focusActivation")}>
-                <Segmented
-                  value={settings.focusActivation}
-                  options={(["off", "single", "double"] as FocusActivation[]).map((value) => [value, t(locale, value)])}
-                  onChange={(value) => void onChange({ focusActivation: value as FocusActivation })}
-                />
-              </SettingGroup>
-              <SettingGroup label={t(locale, "hoverFocus")} description={t(locale, "hoverFocusDescription")}>
-                <Segmented
-                  value={settings.hoverFocus ? "on" : "off"}
-                  options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
-                  onChange={(value) => void onChange({ hoverFocus: value === "on" })}
-                />
-              </SettingGroup>
-              {settings.hoverFocus && (
-                <SettingGroup label={t(locale, "hoverFocusSpeed")}>
+              {!expertMode && (
+                <SettingGroup label={t(locale, "keyboardPreset")} description={t(locale, "keyboardPresetDescription")}>
                   <Segmented
-                    value={settings.hoverFocusSpeed}
-                    options={(["slow", "normal", "fast"] as EdgePanSpeed[]).map((value) => [value, t(locale, value)])}
-                    onChange={(value) => void onChange({ hoverFocusSpeed: value as EdgePanSpeed })}
+                    value={settings.keyboardPreset}
+                    options={[["macos", "macOS"], ["windows", "Windows"], ["linux", "Linux"], ["custom", t(locale, "keyboardCustom")]]}
+                    onChange={(value) => {
+                      const keyboardPreset = value as KeyboardPreset;
+                      void onChange({ keyboardPreset, ...(keyboardPreset === "custom" ? {} : {
+                        shortcuts: keyboardPresetShortcuts(keyboardPreset),
+                        canvasWheelOverride: keyboardPreset === "macos" ? "Meta" : "Ctrl",
+                        canvasNavigationOverride: "Alt"
+                      }) });
+                    }}
                   />
                 </SettingGroup>
+              )}
+              {expertMode && (
+                <>
+                  <SettingGroup label={t(locale, "focusActivation")}>
+                    <Segmented
+                      value={settings.focusActivation}
+                      options={(["off", "single", "double"] as FocusActivation[]).map((value) => [value, t(locale, value)])}
+                      onChange={(value) => void onChange({ focusActivation: value as FocusActivation })}
+                    />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "hoverFocus")} description={t(locale, "hoverFocusDescription")}>
+                    <Segmented
+                      value={settings.hoverFocus ? "on" : "off"}
+                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                      onChange={(value) => void onChange({ hoverFocus: value === "on" })}
+                    />
+                  </SettingGroup>
+                  {settings.hoverFocus && (
+                    <SettingGroup label={t(locale, "hoverFocusSpeed")}>
+                      <Segmented
+                        value={settings.hoverFocusSpeed}
+                        options={(["slow", "normal", "fast"] as EdgePanSpeed[]).map((value) => [value, t(locale, value)])}
+                        onChange={(value) => void onChange({ hoverFocusSpeed: value as EdgePanSpeed })}
+                      />
+                    </SettingGroup>
+                  )}
+                </>
               )}
               <SettingGroup label={t(locale, "snapToGrid")}>
                 <Segmented
@@ -1860,36 +1987,40 @@ export function SettingsPanel({
                   onChange={(value) => void onChange({ snapToGrid: value === "on" })}
                 />
               </SettingGroup>
-              <SettingGroup
-                label={t(locale, "minimapInteractionMode")}
-                description={t(locale, "minimapInteractionModeDescription")}
-              >
-                <Segmented
-                  value={settings.minimapInteractionMode}
-                  options={([
-                    ["click", t(locale, "minimapInteractionClick")],
-                    ["drag", t(locale, "minimapInteractionDrag")]
-                  ] as [MinimapInteractionMode, string][])}
-                  onChange={(value) => void onChange({
-                    minimapInteractionMode: value as MinimapInteractionMode
-                  })}
-                />
-              </SettingGroup>
-              <SettingGroup label={t(locale, "edgePan")} description={t(locale, "edgePanDescription")}>
-                <Segmented
-                  value={settings.edgePan ? "on" : "off"}
-                  options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
-                  onChange={(value) => void onChange({ edgePan: value === "on" })}
-                />
-              </SettingGroup>
-              {settings.edgePan && (
-                <SettingGroup label={t(locale, "edgePanSpeed")}>
-                  <Segmented
-                    value={settings.edgePanSpeed}
-                    options={(["slow", "normal", "fast"] as EdgePanSpeed[]).map((value) => [value, t(locale, value)])}
-                    onChange={(value) => void onChange({ edgePanSpeed: value as EdgePanSpeed })}
-                  />
-                </SettingGroup>
+              {expertMode && (
+                <>
+                  <SettingGroup
+                    label={t(locale, "minimapInteractionMode")}
+                    description={t(locale, "minimapInteractionModeDescription")}
+                  >
+                    <Segmented
+                      value={settings.minimapInteractionMode}
+                      options={([
+                        ["click", t(locale, "minimapInteractionClick")],
+                        ["drag", t(locale, "minimapInteractionDrag")]
+                      ] as [MinimapInteractionMode, string][])}
+                      onChange={(value) => void onChange({
+                        minimapInteractionMode: value as MinimapInteractionMode
+                      })}
+                    />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "edgePan")} description={t(locale, "edgePanDescription")}>
+                    <Segmented
+                      value={settings.edgePan ? "on" : "off"}
+                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                      onChange={(value) => void onChange({ edgePan: value === "on" })}
+                    />
+                  </SettingGroup>
+                  {settings.edgePan && (
+                    <SettingGroup label={t(locale, "edgePanSpeed")}>
+                      <Segmented
+                        value={settings.edgePanSpeed}
+                        options={(["slow", "normal", "fast"] as EdgePanSpeed[]).map((value) => [value, t(locale, value)])}
+                        onChange={(value) => void onChange({ edgePanSpeed: value as EdgePanSpeed })}
+                      />
+                    </SettingGroup>
+                  )}
+                </>
               )}
               <SettingGroup label={t(locale, "zoomSensitivity")}>
                 <Segmented
@@ -1908,26 +2039,30 @@ export function SettingsPanel({
                   onChange={(value) => void onChange({ useScrollWheelToZoom: value === "on" })}
                 />
               </SettingGroup>
-              <SettingGroup label={t(locale, "canvasWheelCapture")} description={t(locale, "canvasWheelCaptureDescription")}>
-                <Segmented value={settings.canvasWheelCaptureMode}
-                  options={[["off", t(locale, "off")], ["always", t(locale, "on")], ["key", t(locale, "canvasWheelCaptureKey")]]}
-                  onChange={(value) => changeCanvasWheelCaptureMode(value as CanvasWheelCaptureMode)} />
-                {settings.canvasWheelCaptureMode === "key" && (
-                  <CanvasNavigationShortcutEditor open={open} locale={locale}
-                    label={t(locale, "canvasWheelOverride")} binding={settings.canvasWheelOverride}
-                    actionShortcuts={Object.values(settings.shortcuts)} allowDisable={false}
-                    onCaptureStart={() => { setCapturing(null); setShortcutError(null); }}
-                    onChange={(canvasWheelOverride) => onChange({ keyboardPreset: "custom", canvasWheelOverride })} />
-                )}
-                {canvasOverrideBindingsMatch && <p className="shortcut-editor__warning">{t(locale, "canvasOverrideBindingsMatch")}</p>}
-              </SettingGroup>
-              <SettingGroup label={t(locale, "canvasNavigationOverride")} description={t(locale, "canvasNavigationOverrideDescription")}>
-                <CanvasNavigationShortcutEditor open={open} locale={locale}
-                  label={t(locale, "canvasNavigationOverride")} binding={settings.canvasNavigationOverride}
-                  actionShortcuts={Object.values(settings.shortcuts)} allowDisable
-                  onCaptureStart={() => { setCapturing(null); setShortcutError(null); }}
-                  onChange={(canvasNavigationOverride) => onChange({ keyboardPreset: "custom", canvasNavigationOverride })} />
-              </SettingGroup>
+              {expertMode && (
+                <>
+                  <SettingGroup label={t(locale, "canvasWheelCapture")} description={t(locale, "canvasWheelCaptureDescription")}>
+                    <Segmented value={settings.canvasWheelCaptureMode}
+                      options={[["off", t(locale, "off")], ["always", t(locale, "on")], ["key", t(locale, "canvasWheelCaptureKey")]]}
+                      onChange={(value) => changeCanvasWheelCaptureMode(value as CanvasWheelCaptureMode)} />
+                    {settings.canvasWheelCaptureMode === "key" && (
+                      <CanvasNavigationShortcutEditor open={open} locale={locale}
+                        label={t(locale, "canvasWheelOverride")} binding={settings.canvasWheelOverride}
+                        actionShortcuts={Object.values(settings.shortcuts)} allowDisable={false}
+                        onCaptureStart={() => { setCapturing(null); setShortcutError(null); }}
+                        onChange={(canvasWheelOverride) => onChange({ keyboardPreset: "custom", canvasWheelOverride })} />
+                    )}
+                    {canvasOverrideBindingsMatch && <p className="shortcut-editor__warning">{t(locale, "canvasOverrideBindingsMatch")}</p>}
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "canvasNavigationOverride")} description={t(locale, "canvasNavigationOverrideDescription")}>
+                    <CanvasNavigationShortcutEditor open={open} locale={locale}
+                      label={t(locale, "canvasNavigationOverride")} binding={settings.canvasNavigationOverride}
+                      actionShortcuts={Object.values(settings.shortcuts)} allowDisable
+                      onCaptureStart={() => { setCapturing(null); setShortcutError(null); }}
+                      onChange={(canvasNavigationOverride) => onChange({ keyboardPreset: "custom", canvasNavigationOverride })} />
+                  </SettingGroup>
+                </>
+              )}
               <SettingGroup label={t(locale, "copyOnSelect")} description={t(locale, "copyOnSelectDescription")}>
                 <Segmented
                   value={settings.copyOnSelect ? "on" : "off"}
@@ -1946,24 +2081,37 @@ export function SettingsPanel({
                   onChange={(value) => void onChange({ terminalLinkOpenMode: value as TerminalLinkOpenMode })}
                 />
               </SettingGroup>
-              <SettingGroup label={t(locale, "terminalWheelDirection")}>
-                <Segmented
-                  value={settings.invertTerminalWheel ? "inverted" : "normal"}
-                  options={[["inverted", t(locale, "wheelInverted")], ["normal", t(locale, "wheelNormal")]]}
-                  onChange={(value) => void onChange({ invertTerminalWheel: value === "inverted" })}
-                />
-              </SettingGroup>
-              <SettingGroup label={t(locale, "canvasWheelDirection")}>
-                <Segmented
-                  value={settings.invertCanvasWheel ? "inverted" : "normal"}
-                  options={[["normal", t(locale, "wheelNormal")], ["inverted", t(locale, "wheelInverted")]]}
-                  onChange={(value) => void onChange({ invertCanvasWheel: value === "inverted" })}
-                />
-              </SettingGroup>
+              {expertMode && (
+                <>
+                  <SettingGroup label={t(locale, "terminalWheelDirection")}>
+                    <Segmented
+                      value={settings.invertTerminalWheel ? "inverted" : "normal"}
+                      options={[["inverted", t(locale, "wheelInverted")], ["normal", t(locale, "wheelNormal")]]}
+                      onChange={(value) => void onChange({ invertTerminalWheel: value === "inverted" })}
+                    />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "canvasWheelDirection")}>
+                    <Segmented
+                      value={settings.invertCanvasWheel ? "inverted" : "normal"}
+                      options={[["normal", t(locale, "wheelNormal")], ["inverted", t(locale, "wheelInverted")]]}
+                      onChange={(value) => void onChange({ invertCanvasWheel: value === "inverted" })}
+                    />
+                  </SettingGroup>
+                </>
+              )}
             </>
           )}
 
-          {section === "browser" && (
+          {expertMode && section === "browser" && browserTab === "permissions" && modalActive && (
+            <BrowserPermissionSettings
+              locale={locale}
+              browser={browser}
+              permissions={settings.browserSitePermissions}
+              onChange={onChange}
+            />
+          )}
+
+          {section === "browser" && (!expertMode || browserTab === "general") && (
             <>
               <SettingGroup
                 label={t(locale, "browserAgentAccess")}
@@ -1995,36 +2143,40 @@ export function SettingsPanel({
                   onChange={(value) => void onChange({ browserRestoreTabs: value === "on" })}
                 />
               </SettingGroup>
-              <SettingGroup
-                label={t(locale, "browserPauseHiddenTabs")}
-                description={t(locale, "browserPauseHiddenTabsDescription")}
-              >
-                <Segmented
-                  value={settings.browserPauseHiddenTabs ? "on" : "off"}
-                  options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
-                  onChange={(value) => void onChange({ browserPauseHiddenTabs: value === "on" })}
-                />
-              </SettingGroup>
-              <SettingGroup
-                label={t(locale, "browserOverlapSnapshotFps")}
-                description={t(locale, "browserOverlapSnapshotFpsDescription")}
-              >
-                <Segmented
-                  value={String(settings.browserOverlapSnapshotFps)}
-                  options={BROWSER_OVERLAP_SNAPSHOT_FPS_PRESETS.map((fps) => [String(fps), String(fps)])}
-                  wrap
-                  onChange={(value) => {
-                    const fps = Number(value);
-                    if (isBrowserOverlapSnapshotFps(fps)) void onChange({ browserOverlapSnapshotFps: fps });
-                  }}
-                />
-              </SettingGroup>
-              <SettingGroup label={t(locale, "browserDownloads")}>
-                <BrowserDownloadList downloads={browser.downloads} locale={locale} />
-              </SettingGroup>
-              <SettingGroup label={t(locale, "browserActivity")}>
-                <BrowserActivityList activity={activity} state={activityState} locale={locale} />
-              </SettingGroup>
+              {expertMode && (
+                <>
+                  <SettingGroup
+                    label={t(locale, "browserPauseHiddenTabs")}
+                    description={t(locale, "browserPauseHiddenTabsDescription")}
+                  >
+                    <Segmented
+                      value={settings.browserPauseHiddenTabs ? "on" : "off"}
+                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                      onChange={(value) => void onChange({ browserPauseHiddenTabs: value === "on" })}
+                    />
+                  </SettingGroup>
+                  <SettingGroup
+                    label={t(locale, "browserOverlapSnapshotFps")}
+                    description={t(locale, "browserOverlapSnapshotFpsDescription")}
+                  >
+                    <Segmented
+                      value={String(settings.browserOverlapSnapshotFps)}
+                      options={BROWSER_OVERLAP_SNAPSHOT_FPS_PRESETS.map((fps) => [String(fps), String(fps)])}
+                      wrap
+                      onChange={(value) => {
+                        const fps = Number(value);
+                        if (isBrowserOverlapSnapshotFps(fps)) void onChange({ browserOverlapSnapshotFps: fps });
+                      }}
+                    />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "browserDownloads")}>
+                    <BrowserDownloadList downloads={browser.downloads} locale={locale} />
+                  </SettingGroup>
+                  <SettingGroup label={t(locale, "browserActivity")}>
+                    <BrowserActivityList activity={activity} state={activityState} locale={locale} />
+                  </SettingGroup>
+                </>
+              )}
               <SettingGroup
                 label={t(locale, "browserData")}
                 description={t(locale, "browserDataDescription")}
@@ -2092,6 +2244,71 @@ export function SettingsPanel({
         </div>
       </aside>
     </div>
+  );
+}
+
+function BrowserPermissionSettings({ locale, browser, permissions, onChange }: {
+  locale: LocaleId;
+  browser: BrowserSnapshot;
+  permissions: BrowserSitePermissions;
+  onChange: SettingsPanelProps["onChange"];
+}): React.JSX.Element {
+  const origins = new Set<string>();
+  let activeOrigin = "";
+  for (const tab of browser.tabs) {
+    if (tab.engine) continue;
+    const origin = browserOrigin(tab.url);
+    if (!origin) continue;
+    origins.add(origin);
+    if (tab.id === browser.activeTabId) activeOrigin = origin;
+  }
+  for (const origin of Object.keys(permissions)) origins.add(origin);
+
+  // Keep the choice stable if a tab navigates while the user is changing a permission.
+  const [selected, setSelected] = useState(activeOrigin);
+  const [saving, setSaving] = useState(false);
+  const origin = origins.has(selected) ? selected : "";
+  const grants = permissions[origin] ?? [];
+  const toggle = async (permission: BrowserSitePermission, enabled: boolean): Promise<void> => {
+    if (!origin || saving) return;
+    const next = enabled ? [...grants, permission] : grants.filter((entry) => entry !== permission);
+    setSaving(true);
+    try {
+      await onChange({ browserSitePermissions: { ...permissions, [origin]: next } });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="browser-settings__origin">
+        <SettingGroup label={t(locale, "browserSitePermissions")}>
+          <SettingSelect
+            value={origin}
+            ariaLabel={t(locale, "browserPermissionSite")}
+            disabled={!origins.size || saving}
+            onChange={setSelected}
+          >
+            {!origin && <option value="">{t(locale, origins.size ? "browserPermissionSite" : "browserPermissionNoSites")}</option>}
+            {[...origins].map((site) => <option key={site} value={site}>{site}</option>)}
+          </SettingSelect>
+        </SettingGroup>
+      </div>
+      <div className="browser-settings__permissions">
+        <p className="setting-group__description">{t(locale, "browserSitePermissionsDescription")}</p>
+        {BROWSER_PERMISSION_SETTINGS.map(({ permission, label, description }) => (
+          <SettingGroup key={permission} label={t(locale, label)} description={t(locale, description)}>
+            <SlToggleSwitch
+              ariaLabel={t(locale, label)}
+              checked={grants.includes(permission)}
+              disabled={!origin || saving}
+              onChange={(checked) => void toggle(permission, checked)}
+            />
+          </SettingGroup>
+        ))}
+      </div>
+    </>
   );
 }
 

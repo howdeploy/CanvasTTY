@@ -27,11 +27,12 @@ import { ManualReleaseAdapter } from "./services/updates/ManualReleaseAdapter";
 import { registerMaterialIpc } from "./ipc/registerMaterialIpc";
 import { textResponse } from "./services/fileResponse";
 import { homedir } from "node:os";
+import { readFileSync } from "node:fs";
 import { SettingsStore } from "./services/SettingsStore";
 import { FileAccessService } from "./services/FileAccessService";
 import { SkinRegistry } from "./services/SkinRegistry";
 import { PixelSkinPackRegistry } from "./services/PixelSkinPackRegistry";
-import { TerminalManager, reachesObservers, reachesRenderer } from "./services/TerminalManager";
+import { TerminalManager, reachesObservers, reachesRenderer, terminalEnvironment } from "./services/TerminalManager";
 import { TerminalRendererOutbox } from "./services/TerminalRendererOutbox";
 import { AttentionNotifications } from "./services/AttentionNotifications";
 import { AgentControlGateway } from "./services/agent-control/AgentControlGateway";
@@ -66,7 +67,8 @@ import { electronImageOps } from "./services/materials/electronImageOps";
 import { MATERIAL_SCHEME } from "../shared/materials.ts";
 import { PluginSecretsService } from "./services/PluginSecretsService";
 import { ProviderSecretsService } from "./services/ProviderSecretsService";
-import { listProviderDirectory, type ProviderDirectorySources } from "./services/providerDirectory";
+import { listAgentProviders, type ProviderDirectorySources } from "./services/providerDirectory";
+import { isProviderId } from "../shared/providerCatalog";
 import { ProviderModelCatalog } from "./services/providerModels";
 import { AgentControlService } from "./services/AgentControlService";
 import { AgentIsolation } from "./services/isolation/AgentIsolation";
@@ -135,6 +137,17 @@ if (process.env.CANVASTTY_USER_DATA_DIR) {
   app.setPath("userData", join(app.getPath("appData"), "CanvasTTY-Dev"));
 }
 const skipSessionReopen = process.argv.includes("--no-reopen") || process.env.CANVASTTY_NO_REOPEN === "1";
+
+function hasRestoreHeadroom(): boolean {
+  if (process.platform !== "linux") return true;
+  try {
+    // MemAvailable includes reclaimable cache. Leave room for the desktop and the next CLI's tools.
+    const info = readFileSync("/proc/meminfo", "utf8");
+    const available = Number(/^MemAvailable:\s+(\d+)/m.exec(info)?.[1]);
+    const total = Number(/^MemTotal:\s+(\d+)/m.exec(info)?.[1]);
+    return !(available < Math.min(3 * 1024 * 1024, total / 5));
+  } catch { return true; }
+}
 
 const diagnostics = new DiagnosticLog(join(app.getPath("userData"), "logs"));
 diagnostics.captureConsole();
@@ -563,6 +576,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
 
   browserService = new BrowserService(() => mainWindow, {
     userDataPath,
+    sitePermissions: (origin) => settings.browserPermissionsFor(origin),
     restoreTabs: settings.get().browserRestoreTabs,
     snapshotFps: settings.get().browserOverlapSnapshotFps,
     pauseHiddenTabs: settings.get().browserPauseHiddenTabs,
@@ -652,6 +666,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
           ...(signal.turnId ? { requestId: signal.turnId } : {}),
           ...(signal.threadId ? { threadId: signal.threadId } : {})
         });
+        if (signal.event === "CodexThreadSaved") return;
         // A subagent's final answer (Codex Stop hook, OpenCode plugin) for get_agent_result and wait_for_agent.
         if (signal.result) terminalManager?.recordAnswer(terminalSessionId, signal.result);
         agentControl?.onSignal(terminalSessionId, signal);
@@ -776,7 +791,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   terminalManager.configureBaseProtection(() => settings.get().baseProtectionEnabled);
   const terminalSessionStore = new TerminalSessionStore(userDataPath);
   if (!skipSessionReopen) {
-    terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode);
+    terminalManager.configureSessionPersistence(terminalSessionStore, settings.get().sessionRestoreMode, hasRestoreHeadroom);
   }
   agentChatHistory = new AgentChatHistoryService(settings, providerClis, terminalManager, hermesHomeDirectory);
 
@@ -813,7 +828,18 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   const providerModels = new ProviderModelCatalog(providerClis);
   // OpenCode with a model it does not list fails with only "Unexpected server error": refuse it up front.
   terminalManager.configureModelCheck((provider, model) => provider === "terminal" ? null : providerModels.unknownModelCached(provider, model));
+  const containers = new ContainerRuntime(() => settings.get().containerTargets);
+  try {
+    containers.authorizeOpenShell(JSON.parse(readFileSync(join(userDataPath, "agent-openshell.json"), "utf8")));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn("CanvasTTY ignored invalid OpenShell workspace settings.");
+  }
   const providerDirectorySources: ProviderDirectorySources = {
+    openShell: {
+      list: () => containers.agentInventory(terminalEnvironment()),
+      resolve: (args, cwd) => containers.resolveAgentSandbox(args, cwd, terminalEnvironment(),
+        !isProviderId(args.provider) || args.provider === "terminal" || providerClis?.get(args.provider).state !== "unavailable")
+    },
     containerTargets: () => settings.get().containerTargets,
     cli: (provider) => providerClis?.get(provider).state ?? null,
     models: (provider) => providerModels.peek(provider),
@@ -865,7 +891,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   });
   await launchPipeline.clearRuns().catch(() => undefined);
   terminalManager.configureLaunchPipeline(launchPipeline);
-  terminalManager.configureContainers(new ContainerRuntime(() => settings.get().containerTargets));
+  terminalManager.configureContainers(containers);
   terminalManager.configureEnvironments(new EnvironmentRegistry({
     providers: () => pluginManager!.environmentProviders(),
     call: (pluginId, serviceId, method, params, timeoutMs) => pluginServices!.hostCall(pluginId, serviceId, method, params, timeoutMs),
@@ -898,7 +924,8 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(IPC.settingsChanged, updated);
       },
       // The CLI's create takes no plugin launch options, so none are listed.
-      providers: () => listProviderDirectory({ cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
+      openShell: providerDirectorySources.openShell,
+      providers: () => listAgentProviders({ openShell: providerDirectorySources.openShell, cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
         models: providerDirectorySources.models, containerTargets: providerDirectorySources.containerTargets }),
       checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
       spawnSubagent: (request) => agentControlService.spawn({ parentSessionId: request.parentSessionId, provider: request.provider,
@@ -910,9 +937,9 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     agentControl = gateway;
     try {
       const connection = await gateway.start();
-      // Orchestrator sessions get a connection of their own (grantSession), never the app-wide descriptor.
+      // Session grants never expose the app-wide descriptor.
       terminalManager.setControlConnection({ connectionPath: connection, cliPath: agentControlCliPath,
-        grant: (sessionId) => gateway.grantSession(sessionId) });
+        grant: (sessionId, openOnly) => gateway.grantSession(sessionId, openOnly) });
       console.log(`CANVASTTY_AGENT_CONTROL_READY ${connection}`);
     } catch {
       if (agentControl === gateway) agentControl = null;

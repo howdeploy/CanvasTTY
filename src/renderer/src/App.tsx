@@ -144,6 +144,8 @@ const TerminalLinkDialog = lazy(() =>
   import("./features/terminal/TerminalLinkDialog").then((module) => ({ default: module.TerminalLinkDialog })));
 const SettingsPanel = lazy(() =>
   import("./features/settings/SettingsPanel").then((module) => ({ default: module.SettingsPanel })));
+const OnboardingWizard = lazy(() =>
+  import("./features/onboarding/OnboardingWizard").then((module) => ({ default: module.OnboardingWizard })));
 const ShortcutReference = lazy(() =>
   import("./components/ShortcutReference").then((module) => ({ default: module.ShortcutReference })));
 
@@ -170,6 +172,8 @@ const FALLBACK_SETTINGS: AppSettings = {
   kimiAcpEnabled: false,
   baseProtectionEnabled: false,
   confirmCloseWindow: true,
+  expertSettingsEnabled: false,
+  onboardingCompleted: true,
   systemWindowPosition: "center",
   terminalPadding: "comfortable",
   terminalPaddingPx: 16,
@@ -239,6 +243,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   pluginCanvas: [],
   fileCards: [],
   browserCanvas: null,
+  browserSitePermissions: {},
   browserAgentAccess: true,
   browserShowAgentPresence: true,
   browserRestoreTabs: true,
@@ -553,6 +558,9 @@ export function App(): React.JSX.Element {
   }, [launchProvider]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsPresent, setSettingsPresent] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [onboardingPresent, setOnboardingPresent] = useState(false);
+  const onboardingAutoShown = useRef(false);
   const [clockEditorPresent, setClockEditorPresent] = useState(false);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsDestination | null>(null);
@@ -563,7 +571,8 @@ export function App(): React.JSX.Element {
   const [shortcutReferenceOpen, setShortcutReferenceOpen] = useState(false);
   const [usageHistoryOpen, setUsageHistoryOpen] = useState(false);
   const settingsModal = settingsOpen || settingsPresent;
-  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen || closeConfirmOpen;
+  const onboardingModal = onboardingOpen || onboardingPresent;
+  const topLayerDialogOpen = clockEditorPresent || shortcutReferenceOpen || closeConfirmOpen || onboardingModal;
   /** App root outside the canvas transform; overlays portal here to inherit the theme tokens. */
   const [overlayHost, setOverlayHost] = useState<HTMLDivElement | null>(null);
   const [workspaceHud, setWorkspaceHud] = useState<WorkspaceBrowserHud | null>(null);
@@ -640,6 +649,13 @@ export function App(): React.JSX.Element {
     }
     wasDuoGuestRef.current = duoGuest;
   }, [duoGuest, duoView.error, duoView.reply?.state.role, showToast]);
+  useEffect(() => {
+    if (!ready || duoActive || onboardingAutoShown.current) return;
+    if (settings.isNewProfile && !settings.onboardingCompleted) {
+      onboardingAutoShown.current = true;
+      setOnboardingOpen(true);
+    }
+  }, [ready, duoActive, settings.isNewProfile, settings.onboardingCompleted]);
   const clockDesignOfferShown = useRef(false);
   useEffect(() => {
     if (!ready || duoActive || !settings.isNewProfile || settings.homeClockDesign === "new" || clockDesignOfferShown.current) return;
@@ -3065,12 +3081,23 @@ export function App(): React.JSX.Element {
           onOpenPluginContribution={openPluginContribution}
           onToggleHomeWidget={toggleHomeWidget}
           onEditHome={startHomeEditor}
+          onOpenOnboarding={() => setOnboardingOpen(true)}
           onOpenBrowser={openBrowser}
           onCreateMascot={createMascot}
           mascotProjects={mascotProjects}
           onOpenMascot={openMascot}
           onRetryMascot={(projectId) => window.canvasTTY.mascots.retry(projectId)}
           onOpenMascotLog={(projectId) => window.canvasTTY.mascots.openLog(projectId)}
+        />
+        <OnboardingWizard
+          open={onboardingOpen}
+          settings={settings}
+          rawSettings={editorSettings}
+          agentAvailability={agentAvailability}
+          onRecheckAgentClis={recheckAgentClis}
+          onChange={saveSettings}
+          onComplete={() => setOnboardingOpen(false)}
+          onPresenceChange={setOnboardingPresent}
         />
         {handoffRemarkIds !== null && <HandoffDialog
           locale={settings.locale}

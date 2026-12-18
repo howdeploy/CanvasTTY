@@ -562,7 +562,8 @@ export class BrowserCanvasGestureController {
       let committed = false;
       try {
         const image = await contents.capturePage({ x: 0, y: 0, width: bounds.width, height: bounds.height }, {
-          stayHidden: !cadence,
+          // A periodic snapshot must not mark the covered page visible on every capture.
+          stayHidden: true,
           stayAwake: !cadence
         });
         const next = this.host.getViewport();

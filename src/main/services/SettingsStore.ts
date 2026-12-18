@@ -1,4 +1,5 @@
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
+import { normalizeBrowserSitePermissions, type BrowserSitePermission } from "../../shared/browserPermissions.ts";
 import { filterUnavailableProviders } from "../../shared/providerSelections.ts";
 import { normalizeContainerTargets } from "../../shared/containerTargets.ts";
 import { normalizeProjectHistory } from "./projectHistory.ts";
@@ -301,7 +302,8 @@ export class SettingsStore {
       }
       const normalized = normalizeSettings(migratedCandidate, {
         ...this.defaults,
-        useScrollWheelToZoom: true
+        useScrollWheelToZoom: true,
+        onboardingCompleted: true
       }, this.platform, this.projectPlatform);
       // Resolve custom CLI paths before pruning and persisting the user's selections.
       if (resolveAvailability) {
@@ -346,6 +348,10 @@ export class SettingsStore {
 
   get(): AppSettings {
     return structuredClone(this.value);
+  }
+
+  browserPermissionsFor(origin: string): readonly BrowserSitePermission[] {
+    return this.value.browserSitePermissions[origin] ?? [];
   }
 
   getWithAvailability(): { availability: AgentCliAvailability; settings: AppSettings } {
@@ -519,6 +525,8 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     kimiAcpEnabled: false,
     baseProtectionEnabled: false,
     confirmCloseWindow: true,
+    expertSettingsEnabled: false,
+    onboardingCompleted: false,
     systemWindowPosition: "center",
     terminalPadding: "comfortable",
     terminalPaddingPx: 16,
@@ -591,6 +599,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     pluginCanvas: [],
     fileCards: [],
     browserCanvas: null,
+    browserSitePermissions: {},
     browserAgentAccess: true,
     browserShowAgentPresence: true,
     browserRestoreTabs: true,
@@ -806,6 +815,12 @@ export function normalizeSettings(
     confirmCloseWindow: typeof source.confirmCloseWindow === "boolean"
       ? source.confirmCloseWindow
       : fallback.confirmCloseWindow ?? true,
+    expertSettingsEnabled: typeof source.expertSettingsEnabled === "boolean"
+      ? source.expertSettingsEnabled
+      : fallback.expertSettingsEnabled ?? false,
+    onboardingCompleted: typeof source.onboardingCompleted === "boolean"
+      ? source.onboardingCompleted
+      : fallback.onboardingCompleted ?? true,
     systemWindowPosition: source.systemWindowPosition === "left" || source.systemWindowPosition === "right"
       ? source.systemWindowPosition
       : source.systemWindowPosition === "center"
@@ -963,6 +978,7 @@ export function normalizeSettings(
     pluginCanvas,
     fileCards,
     browserCanvas,
+    browserSitePermissions: normalizeBrowserSitePermissions(source.browserSitePermissions),
     browserAgentAccess: typeof source.browserAgentAccess === "boolean"
       ? source.browserAgentAccess
       : fallback.browserAgentAccess,

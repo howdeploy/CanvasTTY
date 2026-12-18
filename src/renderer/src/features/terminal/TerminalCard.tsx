@@ -2207,7 +2207,9 @@ function TerminalCardView({
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
-          <span>{t(locale, session.restoreNote === "fresh-shared-folder" ? "restoreNoteSharedFolder"
+          <span>{t(locale, session.restoreNote === "queued" ? "restoreNoteQueued"
+            : session.restoreNote === "memory-wait" ? "restoreNoteMemory"
+            : session.restoreNote === "fresh-shared-folder" ? "restoreNoteSharedFolder"
             : session.restoreNote === "plugin-unavailable" ? "restoreNotePlugin"
               : session.restoreNote === "environment-pending" ? "restoreNoteEnvironmentPending" : "restoreNoteEnvironment")}</span>
           <button

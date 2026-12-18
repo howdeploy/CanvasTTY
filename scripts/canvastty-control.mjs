@@ -165,7 +165,7 @@ export async function controlRequest({ connectionPath, clientPath, autoRotateCli
 export function parseArguments(argv) {
   const options = {};
   const positional = [];
-  const flags = new Set(["--connection", "--client-file", "--request-id", "--cwd", "--title", "--provider", "--profile", "--model", "--effort", "--prompt-file", "--text", "--after", "--choice", "--revision", "--archive", "--name", "--apertures", "--detail", "--package", "--target"]);
+  const flags = new Set(["--connection", "--client-file", "--request-id", "--thread", "--cwd", "--title", "--provider", "--profile", "--model", "--effort", "--prompt-file", "--text", "--after", "--choice", "--revision", "--archive", "--name", "--apertures", "--detail", "--package", "--target", "--sandbox"]);
   let afterDoubleDash = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -202,6 +202,13 @@ providers
   The agents CanvasTTY can create workers for: id (the --provider value), name,
   installed/available, signIn (ok, signed_out, expired or unknown). Run it first;
   do not search the filesystem for agent CLIs or their configuration.
+open [--provider terminal|<id>] [--cwd <directory>] [--title <name>]
+open --sandbox <name|auto> [--cwd <directory>] [--title <name>]
+create --sandbox <name|auto> [--cwd <directory>] [--title <name>]
+  Use the live OpenShell workspace from providers. No saved profile required.
+open --provider codex --thread <conversation-id> [--cwd <directory>] [--title <name>]
+  Open an interactive card for the person, defaulting to a shell in the current
+  folder. No prompt, input control or orchestration. Uses the normal profile.
 create --cwd <directory> [--provider <id>] [--title <name>] [--yolo | --profile auto|normal|ask|askCached|acceptEdits|dontAsk|autonomous|plan|readOnly]
        [--model <id>] [--effort <level>]
 create --target <id> [--title <name>] [--model <id>] [--effort <level>]
@@ -254,10 +261,11 @@ export async function runCli(argv) {
   const { options, positional } = parseArguments(argv);
   if (options.help) return { help: HELP };
   const [method, sessionId] = positional;
-  if (!["create", "list", "providers", "status", "screen", "send", "result", "interrupt", "choose", "dismiss", "skin-list", "skin-install", "skin-select", "wallpaper-list", "wallpaper-install", "wallpaper-select"].includes(method)) throw new Error("Unknown command; see --help.");
-  if (positional.length !== (["create", "list", "providers", "skin-list", "skin-install", "wallpaper-list", "wallpaper-install"].includes(method) ? 1 : 2)) throw new Error("Unexpected or missing positional argument.");
+  if (!["open", "create", "list", "providers", "status", "screen", "send", "result", "interrupt", "choose", "dismiss", "skin-list", "skin-install", "skin-select", "wallpaper-list", "wallpaper-install", "wallpaper-select"].includes(method)) throw new Error("Unknown command; see --help.");
+  if (positional.length !== (["open", "create", "list", "providers", "skin-list", "skin-install", "wallpaper-list", "wallpaper-install"].includes(method) ? 1 : 2)) throw new Error("Unexpected or missing positional argument.");
   const allowed = new Set(["connection", "client-file", "request-id",
-    ...(method === "create" ? ["cwd", "title", "provider", "profile", "yolo", "model", "effort", "target"] : []),
+    ...(method === "open" ? ["cwd", "title", "provider", "thread", "sandbox"] : []),
+    ...(method === "create" ? ["cwd", "title", "provider", "profile", "yolo", "model", "effort", "target", "sandbox"] : []),
     ...(method === "send" ? ["prompt-file", "text"] : []), ...(method === "result" ? ["after"] : []),
     ...(method === "choose" ? ["choice", "revision"] : []), ...(method === "dismiss" ? ["revision"] : [])]);
   if (method === "skin-install") ["archive", "name", "apertures", "activate", "detail"].forEach((key) => allowed.add(key));
@@ -267,8 +275,18 @@ export async function runCli(argv) {
   const unknownOption = Object.keys(options).find((key) => !allowed.has(key));
   if (unknownOption) throw new Error(`Option --${unknownOption} does not apply to ${method}.`);
   let params = ["list", "providers", "skin-list", "skin-install", "wallpaper-list", "wallpaper-install"].includes(method) ? {} : { sessionId };
+  if (options.sandbox !== undefined && (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(options.sandbox)
+    || options.target !== undefined || options.thread !== undefined || options.yolo
+    || (options.profile !== undefined && options.profile !== "normal"))) throw new Error("Use --sandbox <name|auto> in normal mode without --target or --thread.");
+  if (method === "open") {
+    params = { ...(options.sandbox ? { sandbox: options.sandbox, ...(options.provider ? { provider: options.provider } : {}),
+        ...(options.cwd ? { cwd: resolve(options.cwd) } : {}) } : { provider: options.provider ?? "terminal", cwd: resolve(options.cwd ?? ".") }),
+      ...(options.thread === undefined ? {} : { thread: options.thread }),
+      ...(options.title === undefined ? {} : { title: options.title }) };
+  }
   if (method === "create") {
-    if (!options.cwd && options.target === undefined) throw new Error("create requires --cwd.");
+    if (!options.cwd && options.target === undefined && !options.sandbox) throw new Error("create requires --cwd.");
+    if (options.sandbox) options.profile = "normal";
     if (options.target !== undefined) {
       if (!/^[a-z0-9][a-z0-9-]{0,31}$/.test(options.target)) throw new Error("Invalid container target id.");
       if (options.yolo || (options.profile !== undefined && options.profile !== "normal")) throw new Error("Container targets require --profile normal.");
@@ -278,7 +296,8 @@ export async function runCli(argv) {
     // An orchestrator's own connection makes subagents: no profile means the orchestrator's (never YOLO).
     const agentScope = !options.yolo && !options.profile
       && await connectionScope(resolve(options.connection || defaultConnectionPath())) === "session";
-    params = { ...(options.provider || options.target === undefined ? { provider: options.provider || "codex" } : {}),
+    params = { ...(options.provider || (options.target === undefined && !options.sandbox) ? { provider: options.provider || "codex" } : {}),
+      ...(options.sandbox ? { sandbox: options.sandbox } : {}),
       ...(options.cwd ? { cwd: resolve(options.cwd) } : {}),
       ...(options.target !== undefined ? { target: options.target } : {}),
       ...(agentScope ? {} : { profile: options.yolo ? "yolo" : options.profile || "yolo" }),
@@ -328,7 +347,7 @@ export async function runCli(argv) {
   const requestId = options["request-id"] || randomUUID();
   try {
     const result = await controlRequest({ connectionPath, clientPath, autoRotateClient, method, params, requestId,
-      ...(["skin-install", "wallpaper-install"].includes(method) ? { timeoutMs: 120_000 } : {}) });
+      ...(["skin-install", "wallpaper-install", "open", "create", "providers"].includes(method) ? { timeoutMs: 120_000 } : {}) });
     return { requestId, result };
   } catch (error) { error.requestId = requestId; throw error; }
 }

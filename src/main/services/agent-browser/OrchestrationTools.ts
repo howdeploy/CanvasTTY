@@ -16,7 +16,7 @@ import {
   unknownProviderMessage
 } from "../../../agent-browser/orchestration-catalog.mjs";
 import { AGENT_PROVIDERS } from "../../../shared/contracts.ts";
-import { listProviderDirectory, type ProviderDirectorySources } from "../providerDirectory.ts";
+import { listAgentProviders, type ProviderDirectorySources } from "../providerDirectory.ts";
 import type { McpToolDefinition } from "../../../agent-browser/orchestration-catalog.mjs";
 
 /**
@@ -60,7 +60,7 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
       }
       switch (request.tool) {
         case "list_providers":
-          return this.listProviders(session);
+          return await this.listProviders(session);
         case "wait_for_agent":
           return await this.wait(sessionId, request.arguments, signal);
         case "spawn_agent":
@@ -108,9 +108,9 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
     }
   }
 
-  private listProviders(session: { role: SessionRole; provider: ProviderId }): Record<string, unknown> {
+  private async listProviders(session: { role: SessionRole; provider: ProviderId }): Promise<Record<string, unknown>> {
     const pluginTools = this.plugins?.list(session.role, session.provider).map((tool) => tool.name) ?? [];
-    return listProviderDirectory(this.providers, pluginTools) as unknown as Record<string, unknown>;
+    return await listAgentProviders(this.providers, pluginTools) as unknown as Record<string, unknown>;
   }
 
   private async wait(orchestratorId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
@@ -136,7 +136,12 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
   }
 
   private async spawn(orchestratorId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    if (args.target !== undefined) {
+    const sandbox = await this.providers.openShell?.resolve(args, this.control.status(orchestratorId).cwd);
+    if (sandbox) {
+      args = { ...args, target: sandbox.id, provider: sandbox.provider, cwd: sandbox.cwd, profile: "normal" };
+    } else if (args.sandbox !== undefined) {
+      throw new LaunchRefusal("OpenShell discovery is unavailable.");
+    } else if (args.target !== undefined) {
       const defaults = delegatedContainerDefaults(this.providers.containerTargets?.(), args.target);
       if (!defaults) throw orchestrationBridgeError("INVALID_REQUEST", "Container target is unavailable. Call list_providers for approved ids.", false);
       args = { ...defaults, ...args };

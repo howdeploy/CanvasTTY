@@ -26,7 +26,7 @@ import type { WallpaperRegistry } from "../WallpaperRegistry";
 import { MAX_WALLPAPER_PACKAGE_BYTES, isWallpaperId } from "../../../shared/wallpaper.ts";
 import { MAX_PIXEL_SKIN_ARCHIVE_BYTES, type PixelSkinPackRegistry } from "../PixelSkinPackRegistry.ts";
 import type { SettingsStore } from "../SettingsStore.ts";
-import { listProviderDirectory, type ProviderDirectory } from "../providerDirectory.ts";
+import { listProviderDirectory, type ProviderDirectory, type ProviderDirectorySources } from "../providerDirectory.ts";
 import { launchEffortProblem, launchModelProblem, type ReasoningEffort } from "../../../shared/launchModel.ts";
 
 // Headless terminals are created on demand; the module loads with the first one.
@@ -51,12 +51,13 @@ const ID = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
  * What a caller that is not CanvasTTY's control CLI reads (an unauthenticated, malformed or HTTP request): why it
  * was refused and what to do instead. Stable, and free of protocol details, file names and paths.
  */
-export const CONTROL_REFUSAL_MESSAGE = "CanvasTTY refused this request: this endpoint only accepts requests from sessions CanvasTTY itself launched as orchestrators, and guessing its protocol will not work. If you are an agent and need other agents, ask the person to start you from CanvasTTY's launcher with the Orchestrator role: you will then get the canvastty_agents tools: call list_providers to see which agents CanvasTTY can launch, then spawn_agent, wait_for_agent and get_agent_result. Do not search the filesystem for agent CLIs or their configuration.";
+export const CONTROL_REFUSAL_MESSAGE = "CanvasTTY refused this request. Use the bundled CLI with the connection provided at launch. Ordinary agents can use open and providers. Delegating work requires the Orchestrator role and the canvastty_agents tools. Start with list_providers.";
 /** An HTTP request line (curl, a browser, an HTTP/2 preface): answered with a minimal 403 instead of NDJSON. */
 const HTTP_REQUEST_LINE = /^[A-Z]{3,10} \S{1,4096} HTTP\/\d(?:\.\d)?\r?$/;
 const SECRET = /^[a-f0-9]{64}$/;
 
 interface TerminalPort {
+  findLocalConversation?(provider: AgentProviderId, threadId: string): SessionSnapshot | null;
   create(request: CreateSessionRequest, options?: { captureResult?: boolean; origin?: "control" }): SessionSnapshot;
   listMetadata(): SessionMetadata[];
   readonly lastInputSessionId?: string;
@@ -101,7 +102,7 @@ interface ControlRequest {
   instanceId: string;
   token: string;
   controller: string;
-  method: "create" | "list" | "providers" | "status" | "screen" | "send" | "result" | "interrupt" | "choose" | "dismiss"
+  method: "open" | "create" | "list" | "providers" | "status" | "screen" | "send" | "result" | "interrupt" | "choose" | "dismiss"
     | "skin-list" | "skin-install" | "skin-select" | "wallpaper-list" | "wallpaper-install" | "wallpaper-select";
   params: Record<string, unknown>;
 }
@@ -142,8 +143,8 @@ export interface AgentControlGatewayOptions {
   maxReceipts?: number;
   /** Why a worker's model would not start (its CLI lists models and not this one), or null. */
   checkModel?(provider: AgentProviderId, model: string): Promise<string | null>;
-  /** What `providers` answers: the agent providers this CanvasTTY can create workers for (cached state only). */
-  providers?(): ProviderDirectory;
+  openShell?: ProviderDirectorySources["openShell"];
+  providers?(): ProviderDirectory | Promise<ProviderDirectory>;
   /** Called after the Windows pipe host was restarted and connection.json names the new endpoint. */
   onTransportRestarted?(connectionPath: string): void;
   /**
@@ -170,7 +171,7 @@ export class AgentControlGateway {
   private readonly receipts = new Map<string, { digest: string; result: Promise<unknown>; settled: boolean }>();
   private readonly busy = new Set<string>();
   // Orchestrator sessions' own control connections: token digest -> the session and its private folder.
-  private readonly grants = new Map<string, { sessionId: string; folder: string; digest: Buffer }>();
+  private readonly grants = new Map<string, { sessionId: string; folder: string; digest: Buffer; openOnly: boolean }>();
   private endpoint: string | null = null;
   private server: Server | null = null;
   private windows: WindowsPipeHostTransport | null = null;
@@ -310,12 +311,12 @@ export class AgentControlGateway {
   }
 
   /**
-   * A private control connection for one orchestrator session: its own descriptor, token and controller file in a
-   * folder of its own. Requests with it act as that orchestrator: `create` makes its subagents under every delegation
+   * A private connection for one session. Ordinary agents have only open and providers.
+   * With an orchestrator grant, `create` makes subagents under every delegation
    * rule, and nothing that changes CanvasTTY's settings is available. The app-wide descriptor (the person's own
    * automation) is never handed to an agent. Replaces the session's previous grant; null while the endpoint is off.
    */
-  grantSession(sessionId: string): string | null {
+  grantSession(sessionId: string, openOnly = false): string | null {
     if (this.closed || !this.endpoint || typeof sessionId !== "string" || !sessionId) return null;
     this.revokeSession(sessionId);
     const root = join(this.options.userDataPath, "agent-control", "sessions");
@@ -332,7 +333,7 @@ export class AgentControlGateway {
       writeFileSync(connection, JSON.stringify({ v: 1, service: "canvastty-agent-control", instanceId: this.instanceId,
         endpoint: this.endpoint, tokenFile: join(folder, `token-${this.instanceId}`), pid: process.pid, scope: "session" }, null, 2) + "\n", { flag: "wx", mode: 0o600 });
       const digest = tokenDigest(token);
-      this.grants.set(digest.toString("hex"), { sessionId, folder, digest });
+      this.grants.set(digest.toString("hex"), { sessionId, folder, digest, openOnly });
       return connection;
     } catch {
       rmSync(folder, { recursive: true, force: true });
@@ -485,13 +486,16 @@ export class AgentControlGateway {
       || value.v !== 1 || typeof value.id !== "string" || !ID.test(value.id)
       || value.instanceId !== this.instanceId || typeof value.token !== "string" || !SECRET.test(value.token)
       || typeof value.controller !== "string" || !SECRET.test(value.controller)
-      || !["create", "list", "providers", "status", "screen", "send", "result", "interrupt", "choose", "dismiss",
+      || !["open", "create", "list", "providers", "status", "screen", "send", "result", "interrupt", "choose", "dismiss",
         "skin-list", "skin-install", "skin-select", "wallpaper-list", "wallpaper-install", "wallpaper-select"].includes(String(value.method))
       || !record(value.params)) throw new Error("Invalid envelope");
     let scope: ControlScope | null = tokenMatches(value.token, this.tokenHash) ? { kind: "person" } : null;
     if (!scope) {
       for (const grant of this.grants.values()) {
-        if (tokenMatches(value.token, grant.digest)) { scope = { kind: "session", sessionId: grant.sessionId }; break; }
+        if (!tokenMatches(value.token, grant.digest)) continue;
+        if (grant.openOnly && value.method !== "open" && value.method !== "providers") throw new Error("Launch-only connection");
+        scope = { kind: "session", sessionId: grant.sessionId };
+        break;
       }
     }
     if (!scope) throw new Error("Invalid credential");
@@ -501,7 +505,7 @@ export class AgentControlGateway {
   private async dispatch(request: ControlRequest): Promise<unknown> {
     // One orchestrator owns everything its connection creates, whatever client file its commands use.
     const owner = request.scope?.kind === "session" ? hash(`session:${request.scope.sessionId}`) : hash(request.controller);
-    const mutating = ["create", "send", "interrupt", "choose", "dismiss", "skin-install", "skin-select", "wallpaper-install", "wallpaper-select"].includes(request.method);
+    const mutating = ["open", "create", "send", "interrupt", "choose", "dismiss", "skin-install", "skin-select", "wallpaper-install", "wallpaper-select"].includes(request.method);
     if (!mutating) return this.perform(owner, request);
     const key = `${owner}:${request.id}`;
     const digest = hash(JSON.stringify([request.method, Object.entries(request.params).sort(([a], [b]) => a.localeCompare(b))]));
@@ -539,6 +543,57 @@ export class AgentControlGateway {
     if (this.closed) throw new ControlError("CLOSED", "Agent control is shutting down.");
     let params = request.params;
     const agent = request.scope?.kind === "session" ? request.scope.sessionId : null;
+    let sandboxId: string | undefined;
+    if (request.method === "open" || request.method === "create") {
+      const parent = agent ? this.options.terminals.listMetadata().find(card => card.id === agent && card.exitCode === null) : undefined;
+      if (agent && !parent) throw new ControlError("STALE_SESSION", "The requesting card is no longer running.");
+      try {
+        const sandbox = await this.options.openShell?.resolve(params, parent?.cwd);
+        if (sandbox) {
+          sandboxId = sandbox.id;
+          params = { ...params, cwd: sandbox.cwd, provider: sandbox.provider };
+          delete params.sandbox;
+          if (request.method === "create") Object.assign(params, { target: sandbox.id, profile: "normal" });
+        } else if (params.sandbox !== undefined) throw new ControlError("REFUSED", "OpenShell discovery is unavailable.");
+      } catch (error) {
+        if (error instanceof LaunchRefusal) throw new ControlError("REFUSED", error.message);
+        throw error;
+      }
+      if (this.closed) throw new ControlError("CLOSED", "Agent control is shutting down.");
+    }
+    if (request.method === "open") {
+      fields(params, ["provider", "cwd", "title", "thread"]);
+      const { provider } = params;
+      if (provider !== "terminal" && !isControlProvider(provider)) throw new ControlError("INVALID_PARAMS", "Choose terminal or a provider from providers.");
+      const cards = this.options.terminals.listMetadata();
+      const source = agent ?? this.options.terminals.lastInputSessionId;
+      if (agent && !cards.some(card => card.id === agent && card.exitCode === null)) {
+        throw new ControlError("STALE_SESSION", "The requesting card is no longer running.");
+      }
+      const position = findAgentSessionPosition(cards, source, this.options.placementCanvas?.());
+      const cwd = string(params.cwd, 4096, "cwd");
+      if (!isAbsolute(cwd)) throw new ControlError("INVALID_PARAMS", "cwd must be absolute.");
+      const title = params.title === undefined ? undefined : string(params.title, 80, "title");
+      const resumeThreadId = params.thread === undefined ? undefined : string(params.thread, 36, "thread").toLowerCase();
+      if (resumeThreadId) {
+        if (provider !== "codex" || !/^[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/.test(resumeThreadId)) {
+          throw new ControlError("INVALID_PARAMS", "Use a Codex conversation UUID with --provider codex.");
+        }
+        const existing = this.options.terminals.findLocalConversation?.(provider, resumeThreadId);
+        if (existing?.exitCode === null) return { session: { id: existing.id, provider, status: existing.status }, reused: true };
+      }
+      // Hand the visible card to the person. No controller ownership, input, or result capture.
+      try {
+        const session = this.options.terminals.create({ provider, profile: "normal", cwd, title, position,
+          ...(sandboxId ? { environment: containerChoice(sandboxId) } : {}),
+          ...(resumeThreadId ? { resumeThreadId } : {})
+        }, { origin: "control" });
+        return { session: { id: session.id, provider, status: session.status } };
+      } catch (error) {
+        if (error instanceof LaunchRefusal) throw new ControlError("REFUSED", error.message);
+        throw error;
+      }
+    }
     if (request.method === "skin-list" || request.method === "skin-install" || request.method === "skin-select") {
       // An agent's connection changes nothing of CanvasTTY's own: settings, themes, protection are the person's.
       if (agent) throw new ControlError("NOT_ALLOWED", "An agent's control connection cannot change CanvasTTY's settings or themes; only the person can, in the app.");
@@ -548,7 +603,7 @@ export class AgentControlGateway {
       if (agent) throw new ControlError("NOT_ALLOWED", "Only the person's control connection can change CanvasTTY appearance.");
       return this.performWallpaperOperation(request.method, params);
     }
-    if (request.method === "create" && params.target !== undefined) {
+    if (request.method === "create" && params.target !== undefined && !sandboxId) {
       const defaults = delegatedContainerDefaults(this.options.settings?.get().containerTargets, params.target);
       if (!defaults) throw new ControlError("REFUSED", "Container target is unavailable. Check providers for approved ids.");
       params = { ...defaults, ...params };

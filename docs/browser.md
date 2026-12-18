@@ -21,9 +21,14 @@ Hiding the browser card does not close its tabs. **Close all** removes the tabs 
 | **Agent access** | Allows CanvasTTY-launched Claude Code, Codex, Kimi, OpenCode, and Hermes sessions to use the typed browser tool surface; enabled by default |
 | **Agent indicators** | Shows trusted-chrome badges after an agent actually uses a browser command and cursors only after a real pointer position exists; enabled by default |
 | **Restore tabs** | Persists tab order, active tab, and safe restore URLs; enabled by default |
+| **Site permissions** | Individual switches for each site. All are off by default |
 | **Downloads** | Shows up to six recent downloads and their local progress/status |
 | **Browser activity** | Shows the ten most recent in-memory human/agent command results; the runtime buffer is capped at 1,000 events and resets when the app restarts |
-| **Clear browser data** | Closes tabs and removes the restored-tab state, site storage, cache, HTTP auth cache, staged uploads, and the current download list |
+| **Clear browser data** | Closes tabs and removes the restored-tab state, site storage and permissions, cache, HTTP auth cache, staged uploads, and the current download list |
+
+For games, open the game in CanvasTTY, go to **Settings → Browser → Site permissions**, select the game's address, and turn on **Pointer lock**. Start or resume the game. Press **Esc** to release the mouse.
+
+Permissions are saved for the selected scheme, host, and port. The list includes open sites and sites with saved permissions. Changes apply to the next request from the main page in the visible active tab. To stop an existing microphone or camera stream, turn off the permission and reload the page.
 
 Clearing browser data does **not** delete the persistent audit log described below.
 
@@ -51,7 +56,7 @@ An agent's `browser_new_tab` may open its tab in the background in a browser eng
 
 - Remote pages run sandboxed with context isolation and no Node.js or CanvasTTY preload.
 - Top-level navigation is limited to canonical HTTP(S) URLs. HTTP(S) popups become internal tabs; privileged/external schemes are rejected.
-- Hardware, geolocation, notifications, clipboard read, insecure certificate bypass, webviews, client certificates, and HTTP-auth prompts are denied.
+- Camera, microphone, location, notifications, and clipboard access require individual grants. WebUSB, WebHID, Web Serial, insecure certificate bypass, webviews, client certificates, and HTTP-auth prompts remain blocked.
 - Downloads go to a CanvasTTY-managed directory below the user's Downloads folder. Uploads must pass path, file-count, and total-size checks and are copied through a no-follow descriptor into private staging before Chromium receives them.
 - Website data can still leave the computer through the website itself. CanvasTTY's local-only boundary is not a privacy promise made on behalf of visited sites.
 

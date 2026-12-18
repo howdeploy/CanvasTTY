@@ -1,5 +1,27 @@
 # OpenShell and Podman targets
 
+## Launch by sandbox name
+
+The host can authorize one OpenShell workspace for agent discovery with `agent-openshell.json` in the CanvasTTY user data directory. This is a workspace-wide grant for its provider, including future sandboxes. It is independent of permission to launch individual saved profiles. Changes take effect on the next app start.
+
+```json
+{
+  "gateway": "local",
+  "workspace": "studio",
+  "provider": "pi",
+  "cwd": "/home/me/studio",
+  "workdir": "/sandbox/projects"
+}
+```
+
+Optional `runtimeDir`, `agentHome`, `piProvider` and `model` use the same format as saved targets. Only configure `startup` with an absolute path to a trusted host executable that handles `--gateway-only`. It may run at launch or restore. Never accept this path from an agent or a sandbox.
+
+`providers` and `list_providers` show live names and states in `openShell.sandboxes`. They never start a gateway. Use `open --sandbox NAME` for a visible card, `create --sandbox NAME` for a controlled worker or `spawn_agent({"sandbox":"NAME"})` from an orchestrator. Each uses normal mode. Without a local CLI, an agent request for the workspace provider with no explicit mode or target can also select the sandbox automatically. A named sandbox never falls back to the host. A saved `target` still requires its own permission.
+
+Automatic selection (`sandbox: "auto"`) uses a matching project, a sole ready sandbox, the gateway-provider name, then a sole eligible sandbox. Ambiguous choices return their names. The local project must stay inside the authorized root. The sandbox starts in the workspace's remote working directory. Credentials, runtime paths and startup commands stay on the host.
+
+## Saved targets
+
 A profile (also called a target) connects a project on your personal canvas to an existing OpenShell sandbox or Podman container. Profiles live in your local settings. A new installation has no profiles.
 
 ## Set up a target

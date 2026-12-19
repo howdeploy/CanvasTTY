@@ -8,8 +8,8 @@ CanvasTTY 运行时插件从 HTTPS GitHub 仓库安装。插件可以提供 sand
 
 安装插件等同于允许第三方浏览器代码在本地运行。CanvasTTY 会压缩这一信任面，但无法让未知代码变得可信：
 
-- CanvasTTY 只下载 GitHub 仓库根 URL 对应默认分支的 tar 归档，安装或更新期间绝不运行 `npm install`、构建钩子、原生模块或仓库脚本。
-- 包内不得包含符号链接，且限制为 500 个文件或目录 / 25 MB。单个对外提供的资源限制为 8 MB。
+- CanvasTTY 会检查默认分支上的清单。对于模块化包，它会下载选定的文件。对于其他包，它可能会下载仓库归档以获取资源。安装或更新时不会安装依赖，也不会执行构建钩子或仓库脚本。
+- 包内不得包含符号链接。归档下载上限为 25 MiB。解压后的包最多包含 500 个文件和目录，总大小不超过 64 MiB。单个对外提供的资源上限为 8 MiB。
 - 插件 frame 拥有不透明的 sandbox origin，无法访问父级 DOM，没有 `window.canvasTTY`，也没有 Node.js API。
 - 独立窗口的 preload 不暴露任何 Node 原语。它通过一个带身份校验的 IPC handler 转发同样的 SDK 消息。
 - 每个特权 SDK 方法都由 manifest 中的权限把关。权限会在用户确认安装之前展示。
@@ -22,10 +22,10 @@ CanvasTTY 不嵌入任意的原生操作系统窗口。`window` 贡献是一个�
 
 ## 包结构
 
-仓库根目录必须包含 `canvastty.plugin.json`。Entry 是相对的静态 HTML 文件；内联脚本会被插件的 Content Security Policy 拦截。
+CanvasTTY 优先查找 `metadata/canvastty.plugin.json`。如果该文件不存在，则使用仓库根目录中的 `canvastty.plugin.json`。建议只保留一份清单，避免版本冲突。无论清单放在哪里，网页入口路径都相对于仓库根目录。插件的内容安全策略禁止内联脚本。
 
 ```text
-canvastty.plugin.json
+metadata/canvastty.plugin.json
 shared/plugin.css
 widgets/status.html
 widgets/status.js
@@ -35,6 +35,8 @@ windows/focus.html
 windows/focus.js
 hooks/audit.mjs
 ```
+
+如需让 GitHub 插件展示页找到插件，请将公开仓库命名为 `canvastty-plugin-<名称>`。通过仓库 URL 直接安装时也可以使用其他名称。社区的 API v2 示例包括提供启动选项的 [Accounts](https://github.com/BIackFIame/canvastty-plugin-accounts) 和处理后台浏览器标签页的 [Lightpanda](https://github.com/BIackFIame/canvastty-plugin-lightpanda)。两者均包含原生服务，请在授予信任前检查代码和权限。
 
 不包含特权 hook 的 sandboxed web surface 端到端示例见 [`examples/plugins/studio-kit`](../examples/plugins/studio-kit)。调用自身服务的最小 canvas 应用示例见 [`examples/plugins/service-echo`](../examples/plugins/service-echo)。启动贡献者示例见 [`examples/plugins/launch-env`](../examples/plugins/launch-env)，启动策略示例见 [`examples/plugins/yolo-guard`](../examples/plugins/yolo-guard)。会话环境（git worktree）示例见 [`examples/plugins/env-worktree`](../examples/plugins/env-worktree)。决策服务示例见 [`examples/plugins/deny-rm`](../examples/plugins/deny-rm)。agent 工具、卡片动作和会话事件示例见 [`examples/plugins/collect-demo`](../examples/plugins/collect-demo)。
 编辑器工具可以使用 [manifest JSON Schema](canvastty-plugin.schema.json) 和 [SDK TypeScript 声明](plugin-api.d.ts)。

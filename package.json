@@ -39,6 +39,7 @@
     "test": "node scripts/test-isolated.mjs",
     "smoke:desktop-windows": "powershell -NoProfile -NonInteractive -STA -ExecutionPolicy Bypass -File scripts/smoke-desktop-windows.ps1",
     "smoke:desktop-plugin": "node scripts/smoke-desktop-plugin.mjs",
+    "smoke:plugin-appearance": "node scripts/smoke-plugin-canvas-appearance.mjs",
     "smoke:settings-discovery": "node scripts/smoke-settings-discovery.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "postinstall": "install-electron && patch-package --error-on-fail && electron-rebuild -f -w node-pty --build-from-source && node scripts/build-windows-agent-pipe-host.mjs",

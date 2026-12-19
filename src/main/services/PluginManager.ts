@@ -3454,7 +3454,8 @@ const PLUGIN_SDK_SOURCE = `(() => {
       delete: (key) => request("secrets.delete", { key })
     }),
     canvas: Object.freeze({
-      open: (contributionId) => request("canvas.open", { contributionId })
+      open: (contributionId) => request("canvas.open", { contributionId }),
+      setAppearance: (options) => request("canvas.setAppearance", options)
     }),
     files: Object.freeze({
       pickFolder: () => request("files.pickFolder"),

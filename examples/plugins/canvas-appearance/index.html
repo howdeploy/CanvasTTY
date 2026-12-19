@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Canvas background demo</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="canvastty-plugin://host/sdk.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <h1>Keep the content clear</h1>
+  <p>The canvas shows through the background. Text and controls stay opaque.</p>
+  <label>Background opacity <input id="alpha" type="range" min="0" max="100" value="100" disabled> <output id="value">100%</output></label>
+  <p id="status" role="status">Checking host support…</p>
+</body>
+</html>

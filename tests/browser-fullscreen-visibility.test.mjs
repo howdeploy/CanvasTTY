@@ -67,22 +67,24 @@ test("the native browser yields while modal dialogs or overlays are rendered", a
   const mounted = app.match(/\{ready && (.*?) && <WorkspaceCanvas/)?.[1];
   const expression = (name) => app.match(new RegExp("const " + name + " = ([\\s\\S]*?);"))?.[1];
   const settings = expression("settingsModal");
+  const onboarding = expression("onboardingModal");
   const top = expression("topLayerDialogOpen");
   const dialogs = expression("otherWindowDialogOpen");
   const windowDialogs = expression("windowDialogOpen");
-  assert.ok(mounted && visibility && settings && top && dialogs && windowDialogs);
+  assert.ok(mounted && visibility && settings && onboarding && top && dialogs && windowDialogs);
   const evaluate = new Function("state", `with (state) {
     const settingsModal = (${settings});
+    const onboardingModal = (${onboarding});
     const topLayerDialogOpen = (${top});
     const otherWindowDialogOpen = (${dialogs});
     const windowDialogOpen = (${windowDialogs});
     return (${mounted}) && (${visibility}); }`);
   const state = { duoGuest:false, duoDocument:true, duoFullCanvas:false, duoRestricted:false,
-    settingsOpen:false,settingsPresent:false,clockEditorPresent:false,closeConfirmOpen:false,
+    settingsOpen:false,settingsPresent:false,onboardingOpen:false,onboardingPresent:false,clockEditorPresent:false,closeConfirmOpen:false,
     usageHistoryOpen:false,duoOpen:false,shortcutReferenceOpen:false,
     launchProvider:null,pendingTerminalUrl:null,handoffRemarkIds:null };
   assert.equal(evaluate(state), true);
-  for (const change of [{settingsPresent:true}, {clockEditorPresent:true}, {settingsOpen:true}, {closeConfirmOpen:true}, {usageHistoryOpen:true}, {duoOpen:true}, {shortcutReferenceOpen:true},
+  for (const change of [{settingsPresent:true}, {onboardingOpen:true}, {onboardingPresent:true}, {clockEditorPresent:true}, {settingsOpen:true}, {closeConfirmOpen:true}, {usageHistoryOpen:true}, {duoOpen:true}, {shortcutReferenceOpen:true},
     {launchProvider:"codex"}, {pendingTerminalUrl:"https://example.com"}, {handoffRemarkIds:["r1"]},
     {duoFullCanvas:true, duoGuest:true, duoDocument:false}, {duoRestricted:true}]) {
     assert.equal(evaluate({...state, ...change}), false);

@@ -5,6 +5,7 @@ import * as url from "node:url";
 import * as paths from "node:path";
 import * as crypto from "node:crypto";
 import * as resourceReader from "../src/shared/readDuoResource.ts";
+import * as agentAccountProfiles from "../src/shared/agentAccountProfiles.ts";
 import * as projectHistory from "../src/shared/projectHistory.ts";
 import * as projectHistoryService from "../src/main/services/projectHistory.ts";
 import * as duoDocument from "../src/shared/duoDocument.ts";
@@ -34,7 +35,7 @@ function handlerSource(source, channel) {
 
 // Load the actual registration modules, as in the existing VM main-service tests.
 // Unused service imports and Electron APIs are doubles; sender checks and callbacks are not replaced.
-async function ipcModules({ platform = process.platform, shell = {}, dialog = {}, terminalFileEditor = {}, canvasHud = {}, userData = tmpdir() } = {}) {
+async function ipcModules({ platform = process.platform, shell = {}, dialog = {}, terminalFileEditor = {}, canvasHud = {}, userData = tmpdir(), DuoService = CanvasDuoService } = {}) {
   const unusedImports = [
     "../../shared/canvasNavigation", "../windowState", "../services/SkinRegistry",
     "../services/PixelSkinPackRegistry", "../services/AuthorThemeService", "../services/providerCliRegistry", "../services/LimitsService",
@@ -51,12 +52,14 @@ async function ipcModules({ platform = process.platform, shell = {}, dialog = {}
     "../../shared/duoDocument":duoDocument,
     "../../shared/readDuoResource":resourceReader,
     "../../shared/projectHistory": projectHistory,
+    "../../shared/agentAccountProfiles": agentAccountProfiles,
+    "node:os": { uptime: () => 100 },
     "../services/projectHistory": projectHistoryService,
     "node:path":paths,"node:crypto":crypto,
     electron: { shell, dialog, app: { getPath: () => userData, getVersion:()=>"1.8.7", once() {} } },
     "../services/workspacePresetLayout": workspacePresetLayout,
     "../services/WorkspacePresetStore": { WorkspacePresetStore },
-    "../services/CanvasDuoService": { CanvasDuoService }, "node:fs/promises": fileSystem, "node:url": url,
+    "../services/CanvasDuoService": { CanvasDuoService: DuoService }, "node:fs/promises": fileSystem, "node:url": url,
     "../services/terminalFileEditor": terminalFileEditor,
     "../../shared/contracts": contracts, "../../shared/contracts.ts": contracts,
     "./PluginBrowserOpenBroker": { PluginBrowserOpenBroker },
@@ -154,6 +157,7 @@ test("channels that change settings, plugins, secrets or terminals accept only t
     // Reads and window-level actions only the app's own renderer asks for.
     "clipboardRead",
     "clipboardWrite",
+    "systemUptime",
     "settingsGet",
     "authorThemesList",
     "dialogPickDirectory",
@@ -181,6 +185,7 @@ test("channels that change settings, plugins, secrets or terminals accept only t
     "terminalSetVisible",
     // The frameless window's own controls.
     "windowMinimize",
+    "windowDisconnectOpenAni",
     "windowToggleMaximize",
     "windowClose",
     "windowGetState"
@@ -304,6 +309,41 @@ test("a favorite update matches a Windows project after its path spelling change
   assert.equal(history.find((entry) => entry.environment).favorite, false);
 });
 
+test("full-canvas host IPC checks the selected account revision before creating a terminal", async () => {
+  const state = { role: "host", fullCanvas: true };
+  const created = [];
+  class HostedDuo {
+    state() { return state; }
+    validateAccountSelection(request, provider) {
+      assert.equal(provider, "codex");
+      if (request.accountProfileRevision !== "current") throw new Error("account changed");
+    }
+  }
+  const { registerIpc } = await ipcModules({ DuoService: HostedDuo });
+  const { window, event } = rendererIdentity();
+  const handlers = new Map();
+  registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
+    getMainWindow: () => window, settings: { get: () => ({}) },
+    terminals: { configureProjectLaunch() {}, create: request => created.push(request) }
+  });
+  const create = handlers.get(contracts.IPC.terminalCreate);
+  const named = { provider: "codex", accountProfileId: "work", accountProfileRevision: "current" };
+  assert.throws(() => create(event, { ...named, accountProfileRevision: "old" }), /account changed/);
+  create(event, named);
+  state.personalCanvas = true;
+  assert.throws(() => create(event, named), /workspace changed/);
+  assert.deepEqual(created, [named]);
+});
+
+function projectHistorySettings(updateLatest) {
+  const local = { homeLauncherProviders: ["claude"], agentAccountProfiles: [] };
+  return {
+    get: () => local,
+    getWithAvailability: () => ({ availability: { claude: true }, settings: local }),
+    updateLatest
+  };
+}
+
 test("history preserves the chosen symbolic link and parent component", { skip: process.platform === "win32" }, async (t) => {
   const base = await fileSystem.mkdtemp(paths.join(tmpdir(), "ctty-history-link-"));
   t.after(() => fileSystem.rm(base, { recursive: true, force: true }));
@@ -321,7 +361,7 @@ test("history preserves the chosen symbolic link and parent component", { skip: 
   let recorded;
   registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
     getMainWindow: () => window, terminals: manager,
-    settings: { get: () => ({}), updateLatest: async (derive) => { recorded = derive({ projectHistory: [] }).projectHistory; return { projectHistory: recorded }; } }
+    settings: projectHistorySettings(async (derive) => { recorded = derive({ projectHistory: [] }).projectHistory; return { projectHistory: recorded }; })
   });
   const selected = `${base}/work/link/..`;
   handlers.get(contracts.IPC.terminalCreate)(event, {
@@ -345,7 +385,7 @@ test("a history write failure never fails or repeats an already started agent", 
   let writes = 0;
   registerIpc({ handle: (channel, handler) => handlers.set(channel, handler), on() {} }, {
     getMainWindow: () => window, terminals: manager,
-    settings: { get: () => ({}), updateLatest: async () => { writes++; throw new Error("disk unavailable"); } }
+    settings: projectHistorySettings(async () => { writes++; throw new Error("disk unavailable"); })
   });
   const session = handlers.get(contracts.IPC.terminalCreate)(event, {
     provider: "claude", profile: "normal", cwd: process.cwd(), position: { x: 0, y: 0 }

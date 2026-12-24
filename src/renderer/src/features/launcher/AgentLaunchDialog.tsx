@@ -23,6 +23,7 @@ import { PROVIDERS } from "../../lib/providers";
 import { directoryPathFromClipboard } from "../../lib/directoryPathFromClipboard";
 import { LaunchOptionsSection } from "./LaunchOptionsSection";
 import { AccountProfilePicker } from "./AccountProfilePicker";
+import { SettingDropdown } from "../settings/SettingsControls";
 import {
   availableProfiles,
   BYPASS_CHANGES_NOTHING,
@@ -585,7 +586,7 @@ export function AgentLaunchDialog({
 
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget && !event.currentTarget.querySelector(".launch-account-profile__menu:popover-open")) onClose();
+      if (event.target === event.currentTarget && !event.currentTarget.querySelector('[role="listbox"]:popover-open')) onClose();
     }}>
       <section ref={dialogRef} className="launch-dialog" role="dialog" aria-modal="true" aria-label={isTerminal ? t(locale, "launchTerminal") : `${t(locale, "launchAgent")}: ${PROVIDERS[provider].label}`}>
         <div className="launch-dialog__toolbar">
@@ -654,10 +655,10 @@ export function AgentLaunchDialog({
         </div>
 
         {targets.length > 0 && <div className="launch-advanced">
-          <label className="launch-advanced__where">
+          <div className="launch-advanced__where">
             {t(locale, "launchWhere")}
-            <select value={targetId} disabled={busy || !!resumeTargetId} onChange={event => {
-              setTargetId(event.currentTarget.value);
+            <SettingDropdown locale={locale} ariaLabel={t(locale, "launchWhere")} value={targetId} disabled={busy || !!resumeTargetId} onChange={value => {
+              setTargetId(value);
               chooseAccount("");
               setFork(false);
               setCardId("");
@@ -665,12 +666,14 @@ export function AgentLaunchDialog({
               setError(null);
               setConfirmDanger(false);
             }}>
-              <option value="" disabled={!hasLocalRoute}>{hasLocalRoute ? t(locale, "launchWhereLocal") : ru ? "Выбери профиль" : "Choose a target"}</option>
-              {targets.map(item => <option key={item.id} value={item.id}>
-                {item.engine === "openshell" ? "OpenShell" : "Podman"} · {item.id} · {item.name}
-              </option>)}
-            </select>
-          </label>
+              {[
+                <option key="" value="" disabled={!hasLocalRoute}>{hasLocalRoute ? t(locale, "launchWhereLocal") : ru ? "Выбери профиль" : "Choose a target"}</option>,
+                ...targets.map(item => <option key={item.id} value={item.id}>
+                  {item.engine === "openshell" ? "OpenShell" : "Podman"} · {item.id} · {item.name}
+                </option>)
+              ]}
+            </SettingDropdown>
+          </div>
           {target && !isTerminal && provider !== "devin" && (
             <label className="launch-advanced__where">
               {ru ? "ID диалога" : "Conversation ID"}
@@ -691,13 +694,15 @@ export function AgentLaunchDialog({
             <span>{ru ? "Выбери копию, если прежний Pi ещё работает. У копии будет свой ID."
               : "Choose a copy if the original Pi is still running. The copy gets its own ID."}</span>
           </label>}
-          {target && threadId.trim() && !fork && stopped.length > 0 && <label className="launch-advanced__where">
+          {target && threadId.trim() && !fork && stopped.length > 0 && <div className="launch-advanced__where">
             {ru ? "Карточка" : "Card"}
-            <select value={cardId} disabled={busy} onChange={event => setCardId(event.currentTarget.value)}>
-              <option value="">{ru ? "Новая карточка" : "New card"}</option>
-              {stopped.map(card => <option value={card.id} key={card.id}>{ru ? "Восстановить" : "Reconnect"} · {card.title}</option>)}
-            </select>
-          </label>}
+            <SettingDropdown locale={locale} ariaLabel={ru ? "Карточка" : "Card"} value={cardId} disabled={busy} onChange={setCardId}>
+              {[
+                <option key="" value="">{ru ? "Новая карточка" : "New card"}</option>,
+                ...stopped.map(card => <option value={card.id} key={card.id}>{ru ? "Восстановить" : "Reconnect"} · {card.title}</option>)
+              ]}
+            </SettingDropdown>
+          </div>}
           {target && <div className="role-note">{ru
             ? "Обычный режим. Используются настройки и CLI внутри контейнера. Закрытие окна не удалит среду."
             : "Normal mode uses the CLI and settings inside the container. Closing the card keeps the environment."}</div>}

@@ -117,12 +117,12 @@ test('management permission is enforced and revision tokens cannot cross workspa
   assert.equal(f.calls.length, 0);
 });
 
-test('renderer transport routes named full-canvas host launches through validation and rejects old-host selection without fallback', async t => {
+test('full-canvas guests use validated host accounts and never fall back to a local launch', async t => {
   const f = await fixture(t, { fullCanvas: true });
   const oldWindow = globalThis.window;
   t.after(() => { globalThis.window = oldWindow; duoWorkspace.publish({ state: { role: 'idle' } }); });
-  globalThis.window = { canvasTTY: { duo: { command: command => f.host.command(command) } } };
-  duoWorkspace.publish(await f.host.command({ action: 'snapshot' }));
+  globalThis.window = { canvasTTY: { duo: { command: command => f.guest.command(command) } } };
+  duoWorkspace.publish(f.joined);
   let local = 0;
   const transport = duoTerminalTransport({ create: async () => { local++; return { id: 'default' }; } });
   const selection = f.selection(duoWorkspace.get().reply.state.accounts, 'b');
@@ -131,11 +131,13 @@ test('renderer transport routes named full-canvas host launches through validati
   assert.equal(card.accountProfileBadge.id, 'b');
   assert.equal(card.accountProfile, undefined);
   await transport.create({ provider: 'codex', profile: 'normal', position: { x: 0, y: 0 } });
-  assert.equal(local, 1, 'default full-canvas host routing remains local');
+  assert.equal(local, 0, 'default guest launches also stay on the host');
+  assert.equal(f.calls.length, 2);
   const previous = duoWorkspace.get().reply;
   duoWorkspace.publish({ ...previous, state: { ...previous.state, accounts: undefined } });
   await assert.rejects(transport.create({ provider: 'codex', profile: 'normal', position: { x: 0, y: 0 }, ...selection }), /does not support/);
-  assert.equal(local, 1);
+  assert.equal(local, 0);
+  assert.equal(f.calls.length, 2, 'no default account fallback on the host');
 });
 
 test('a host without account capability explicitly rejects named requests', async t => {
@@ -154,11 +156,17 @@ test("full-canvas host plugin options reach the manager for both default and nam
   t.after(() => { globalThis.window = oldWindow; duoWorkspace.publish({ state: { role: 'idle' } }); });
   globalThis.window = { canvasTTY: { duo: { command: command => f.host.command(command) } } };
   duoWorkspace.publish(await f.host.command({ action: 'snapshot' }));
-  const transport = duoTerminalTransport({ create: async request => f.manager.create(request) });
+  const local = [];
+  const transport = duoTerminalTransport({ create: async request => {
+    local.push(request);
+    return f.manager.create(request);
+  } });
   const options = { 'fixture.tools': { extraTool: true } };
   const request = { provider: 'codex', profile: 'normal', cwd: f.root, position: { x: 0, y: 0 }, launchOptions: options };
   await transport.create(request);
-  await transport.create({ ...request, ...f.selection(duoWorkspace.get().reply.state.accounts) });
+  const named = { ...request, ...f.selection(duoWorkspace.get().reply.state.accounts) };
+  await transport.create(named);
+  assert.deepEqual(local, [request, named], "full-canvas hosts pass both launches to local IPC with the account revision intact");
   assert.deepEqual(seen, [options, options]);
   const count = f.calls.length;
   await assert.rejects(f.guest.command(f.request({ ...f.selection(f.joined.state.accounts), launchOptions: options })), /selected by the host/);

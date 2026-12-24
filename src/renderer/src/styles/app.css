@@ -2530,9 +2530,9 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 .launch-advanced__plugin { margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; border: 0; }
 .launch-advanced__use, .launch-advanced__field { display: flex; align-items: center; gap: 8px; }
 .launch-advanced__field { padding-left: 22px; }
-.launch-advanced__field input[type="text"], .launch-advanced__field select { flex: 1; min-width: 0; padding: 4px 8px; border: 0; border-radius: 8px; font: inherit; }
+.launch-advanced__field input[type="text"], .launch-advanced__where input { flex: 1; min-width: 0; padding: 4px 8px; border: 0; border-radius: 8px; font: inherit; }
 .launch-advanced__where { margin-top: 8px; display: flex; align-items: center; gap: 8px; }
-.launch-advanced__where select, .launch-advanced__where input { flex: 1; min-width: 0; padding: 4px 8px; border: 0; border-radius: 8px; font: inherit; }
+.launch-advanced .setting-dropdown { flex: 1; }
 .container-mapping { padding: 10px 14px; justify-content: center; }
 .container-mapping small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .terminal-card__confirm { display: flex; flex-direction: column; gap: 6px; max-width: 300px; }
@@ -3159,6 +3159,7 @@ html[data-browser-hud-panel="titlebar"] .canvas-hud-host { width: 100%; }
 .setting-dropdown__popover[popover]:not(:popover-open) { display: none; }
 .setting-dropdown__option { width: 100%; min-height: 2.35em; padding: .42em .7em; display: flex; align-items: center; justify-content: space-between; gap: .6em; border: 0; border-radius: .55em; color: var(--text); background: transparent; cursor: pointer; font-size: .86em; text-align: left; transition: background .14s ease, color .14s ease; }
 .setting-dropdown__option > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setting-dropdown__option:disabled { opacity: .55; cursor: default; }
 .setting-dropdown__option:hover, .setting-dropdown__option:focus-visible { outline: 0; background: var(--surface-soft); }
 .setting-dropdown__option--active, .setting-dropdown__option--active:hover { background: var(--primary); color: var(--text-dark); font-weight: 700; }
 .setting-dropdown__empty { margin: 0; padding: .6em .7em; color: var(--text-muted-on-dark); font-size: .82em; }

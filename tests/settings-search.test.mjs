@@ -5,7 +5,7 @@ import { searchSettings, SETTINGS_SEARCH_ENTRIES } from "../src/renderer/src/fea
 test("settings search finds limit controls in either language and ignores whitespace/case", () => {
   for (const locale of ["ru", "en"]) {
     for (const query of ["  LIMIT   DISPLAY ", "отображение лимитов"]) {
-      assert.ok(searchSettings(query, locale).some((result) => result.section === "agents" && result.label === "homeLimitProviders"));
+      assert.ok(searchSettings(query, locale).some((result) => result.section === "agents" && result.label === "homeZoneAgentsAndLimits" && !result.expert));
     }
   }
 });

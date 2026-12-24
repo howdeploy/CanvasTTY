@@ -106,7 +106,7 @@ test("Windows native launch preserves the resolved executable and child PATH", (
   const registry = createProviderCliRegistry({
     platform: "win32",
     environment: { Path: "D:\\Tools;C:\\Windows\\System32" },
-    homeDirectory: "C:\\Users\\Kisa",
+    homeDirectory: "C:\\Users\\TestUser",
     inspectCandidate: inspection(new Map([[codex, null]])),
     directoryExists: () => true
   });
@@ -128,7 +128,7 @@ test("Windows resolves explicit native and batch filenames on PATH without appen
     const registry = createProviderCliRegistry({
       platform: "win32",
       environment: { Path: "C:\\Tools", ComSpec: commandPrompt },
-      homeDirectory: "C:\\Users\\Kisa",
+      homeDirectory: "C:\\Users\\TestUser",
       directoryExists: () => true,
       inspectCandidate: inspection(new Map([[executable, null], [commandPrompt, null]]))
     });
@@ -139,12 +139,12 @@ test("Windows resolves explicit native and batch filenames on PATH without appen
 });
 
 test("Windows batch launch uses the startup-resolved command prompt", () => {
-  const claude = "C:\\Users\\Kisa\\AppData\\Roaming\\npm\\claude.cmd";
+  const claude = "C:\\Users\\TestUser\\AppData\\Roaming\\npm\\claude.cmd";
   const commandPrompt = "C:\\Windows\\System32\\cmd.exe";
   const registry = createProviderCliRegistry({
     platform: "win32",
-    environment: { APPDATA: "C:\\Users\\Kisa\\AppData\\Roaming", ComSpec: commandPrompt },
-    homeDirectory: "C:\\Users\\Kisa",
+    environment: { APPDATA: "C:\\Users\\TestUser\\AppData\\Roaming", ComSpec: commandPrompt },
+    homeDirectory: "C:\\Users\\TestUser",
     inspectCandidate: inspection(new Map([[claude, null], [commandPrompt, null]])),
     directoryExists: () => true
   });
@@ -422,7 +422,7 @@ test("on the real file system, candidates in missing directories are missing and
 // line, caret escapes and quote toggling (phase 2), operators outside quotes,
 // the second phase-2 pass over the text %* expands to, and MSVC argv rules.
 // This is a model, not cmd.exe; real-Windows verification is still pending.
-const CMD_ENV = new Map([["PATH", "C:\\Windows"], ["APPDATA", "C:\\Users\\Kisa\\AppData\\Roaming"]]);
+const CMD_ENV = new Map([["PATH", "C:\\Windows"], ["APPDATA", "C:\\Users\\TestUser\\AppData\\Roaming"]]);
 
 function cmdExpandPercent(line) {
   let out = "";
@@ -524,7 +524,7 @@ function runBatchShimModel(commandLine, batchPath) {
 }
 
 test("Windows batch arguments survive cmd.exe and the shim's %* re-parse unchanged (cmd.exe model)", () => {
-  const claude = "C:\\Users\\Kisa\\AppData\\Roaming\\npm\\claude.cmd";
+  const claude = "C:\\Users\\TestUser\\AppData\\Roaming\\npm\\claude.cmd";
   const hook = "set \"ELECTRON_RUN_AS_NODE=1\" && \"C:\\Program Files\\CanvasTTY\\CanvasTTY.exe\" \"C:\\hooks\\hook.cjs\" pretool";
   const settings = JSON.stringify({ hooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hook }] }] } });
   const args = [
@@ -539,8 +539,8 @@ test("Windows batch arguments survive cmd.exe and the shim's %* re-parse unchang
 
   const registry = createProviderCliRegistry({
     platform: "win32",
-    environment: { APPDATA: "C:\\Users\\Kisa\\AppData\\Roaming", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
-    homeDirectory: "C:\\Users\\Kisa",
+    environment: { APPDATA: "C:\\Users\\TestUser\\AppData\\Roaming", ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+    homeDirectory: "C:\\Users\\TestUser",
     inspectCandidate: inspection(new Map([[claude, null], ["C:\\Windows\\System32\\cmd.exe", null]])),
     directoryExists: () => true
   });

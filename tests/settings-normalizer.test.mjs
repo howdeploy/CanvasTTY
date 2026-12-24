@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { normalizeHomeTime } from "../src/shared/homeTime.ts";
 import { keyboardPresetShortcuts } from "../src/shared/contracts.ts";
 import { createProviderCliRegistry, providerCliAvailability } from "../src/main/services/providerCliRegistry.ts";
 import {
@@ -168,16 +169,20 @@ test("appearance shortcut migration frees F8 without replacing customized bindin
   }
 });
 
-test("the classic clock is the default and only a new profile receives the clock design offer", async (t) => {
+test("new profiles default to the centered new clock while existing profiles without homeClockDesign keep classic", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "canvastty-clock-design-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const fresh = new SettingsStore(dir, "en");
-  assert.equal((await fresh.load()).homeClockDesign, "classic");
+  const initial = await fresh.load();
+  assert.equal(initial.homeClockDesign, "new");
+  const clock = normalizeHomeTime(initial.homeTime);
+  assert.equal(clock.centerClock, true);
+  assert.equal(clock.showTimers, false);
   assert.equal(fresh.isNewProfile, true);
-  assert.equal((await fresh.update({ homeClockDesign: "new" })).homeClockDesign, "new");
+  assert.equal((await fresh.update({ homeClockDesign: "classic" })).homeClockDesign, "classic");
 
   const reopened = new SettingsStore(dir, "en");
-  assert.equal((await reopened.load()).homeClockDesign, "new");
+  assert.equal((await reopened.load()).homeClockDesign, "classic");
   assert.equal(reopened.isNewProfile, false);
 
   await writeFile(join(dir, "settings.json"), JSON.stringify({ locale: "en", homeClockFont: "pixel" }));

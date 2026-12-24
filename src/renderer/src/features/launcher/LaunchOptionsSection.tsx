@@ -11,6 +11,7 @@ import type {
 } from "../../../../shared/contracts";
 import { t } from "../../lib/i18n";
 import { withServiceOptions } from "./launchFieldOptions";
+import { SettingDropdown } from "../settings/SettingsControls";
 
 interface LaunchOptionPlugin {
   pluginId: string;
@@ -55,26 +56,29 @@ function defaults(fields: readonly PluginLaunchField[]): PluginLaunchValues {
     ?? (field.kind === "boolean" ? false : field.kind === "select" ? field.options?.[0]?.value ?? "" : "")]));
 }
 
-function FieldInputs({ fields, values, onChange }: {
+function FieldInputs({ locale, fields, values, onChange }: {
+  locale: LocaleId;
   fields: readonly PluginLaunchField[];
   values: PluginLaunchValues;
   onChange(values: PluginLaunchValues): void;
 }): React.JSX.Element {
   return (
     <>
-      {fields.map((field) => (
+      {fields.map((field) => field.kind === "select" ? (
+        <div key={field.key} className="launch-advanced__field launch-advanced__field--select">
+          <span>{field.label}</span>
+          <SettingDropdown locale={locale} ariaLabel={field.label} value={String(values[field.key])}
+            onChange={value => onChange({ ...values, [field.key]: value })}>
+            {(field.options ?? []).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </SettingDropdown>
+        </div>
+      ) : (
         <label key={field.key} className={`launch-advanced__field launch-advanced__field--${field.kind}`}>
           {field.kind === "boolean" && (
             <input type="checkbox" checked={values[field.key] === true}
               onChange={(event) => onChange({ ...values, [field.key]: event.target.checked })} />
           )}
           <span>{field.label}</span>
-          {field.kind === "select" && (
-            <select value={String(values[field.key])}
-              onChange={(event) => onChange({ ...values, [field.key]: event.target.value })}>
-              {field.options?.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-            </select>
-          )}
           {field.kind === "text" && (
             <input type="text" value={String(values[field.key])} maxLength={field.maxLength ?? 200}
               onChange={(event) => onChange({ ...values, [field.key]: event.target.value })} />
@@ -152,26 +156,28 @@ export function LaunchOptionsSection({ provider, locale, onChange, onEnvironment
       <summary>{t(locale, "launchAdvanced")}</summary>
       {environments.length > 0 && (
         <fieldset className="launch-advanced__plugin">
-          <label className="launch-advanced__where">
+          <div className="launch-advanced__where">
             <span>{t(locale, "launchWhere")}</span>
-            <select value={String(selectedIndex)} onChange={(event) => {
-              const option = environments[Number(event.target.value)];
+            <SettingDropdown locale={locale} ariaLabel={t(locale, "launchWhere")} value={String(selectedIndex)} onChange={value => {
+              const option = environments[Number(value)];
               setWhere(option ? {
                 pluginId: option.pluginId,
                 kind: option.kind.kind,
                 ...(option.kind.fields?.length ? { options: defaults(option.kind.fields) } : {})
               } : null);
             }}>
-              <option value="-1">{t(locale, "launchWhereLocal")}</option>
-              {environments.map((option, index) => (
-                <option key={`${option.pluginId}/${option.kind.kind}`} value={String(index)} title={option.kind.description}>
-                  {option.kind.label} · {option.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              {[
+                <option key="-1" value="-1">{t(locale, "launchWhereLocal")}</option>,
+                ...environments.map((option, index) => (
+                  <option key={`${option.pluginId}/${option.kind.kind}`} value={String(index)} title={option.kind.description}>
+                    {option.kind.label} · {option.name}
+                  </option>
+                ))
+              ]}
+            </SettingDropdown>
+          </div>
           {selected && where?.options && (
-            <FieldInputs fields={selected.kind.fields ?? []} values={where.options}
+            <FieldInputs locale={locale} fields={selected.kind.fields ?? []} values={where.options}
               onChange={(options) => setWhere({ ...where, options })} />
           )}
         </fieldset>
@@ -186,7 +192,7 @@ export function LaunchOptionsSection({ provider, locale, onChange, onEnvironment
                 onChange={(event) => update(plugin.pluginId, event.target.checked ? defaults(fields) : null)} />
               <span>{t(locale, "launchUsePlugin")} {plugin.name}</span>
             </label>
-            {values && <FieldInputs fields={fields} values={values} onChange={(next) => update(plugin.pluginId, next)} />}
+            {values && <FieldInputs locale={locale} fields={fields} values={values} onChange={(next) => update(plugin.pluginId, next)} />}
           </fieldset>
         );
       })}

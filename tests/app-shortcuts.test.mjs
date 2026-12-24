@@ -167,10 +167,10 @@ test("App restores native Command+A before its native-input guard without interc
   const actions = [];
   const window = { canvasTTY: { window: { isMacOS: true } } };
   const settings = { shortcuts: { toggleFullscreen: "Meta+F", home: "Home", renameWindow: "F2" } };
-  const createHandler = new Function("window", "settings", "performShortcut", "handleMacNativeSelectAll", "shouldKeepNativeKeyboardInput", "isShortcutCaptureTarget", "isRenameInputTarget", "matchesShortcut", "shortcutReferenceOpen", "handoffRemarkIds", "usageHistoryOpen", "duoOpen", "settingsModal", "clockEditorPresent", "closeConfirmOpen", `return (event) => {${body}}`);
+  const createHandler = new Function("window", "settings", "performShortcut", "handleMacNativeSelectAll", "shouldKeepNativeKeyboardInput", "isShortcutCaptureTarget", "isRenameInputTarget", "matchesShortcut", "shortcutReferenceOpen", "handoffRemarkIds", "usageHistoryOpen", "duoOpen", "settingsModal", "clockEditorPresent", "closeConfirmOpen", "launchProvider", `return (event) => {${body}}`);
   const appHandler = ({ handoffRemarkIds = null, settingsModal = false, clockEditorPresent = false, closeConfirmOpen = false } = {}) =>
     createHandler(window, settings, (action) => actions.push(action), handleMacNativeSelectAll, shouldKeepNativeKeyboardInput,
-      isShortcutCaptureTarget, isRenameInputTarget, matchesShortcut, false, handoffRemarkIds, false, false, settingsModal, clockEditorPresent, closeConfirmOpen);
+      isShortcutCaptureTarget, isRenameInputTarget, matchesShortcut, false, handoffRemarkIds, false, false, settingsModal, clockEditorPresent, closeConfirmOpen, null);
   const handler = appHandler();
   const event = (target, changes = {}) => {
     const state = { prevented: false, stopped: false };

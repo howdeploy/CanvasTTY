@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { transformSync } from "esbuild";
 import { AGENT_PROVIDERS, DEFAULT_RADIAL_LAUNCHER_ITEMS, RADIAL_LAUNCHER_ITEMS } from "../src/shared/contracts.ts";
+import { hasConfiguredAccountCli } from "../src/shared/agentAccountProfiles.ts";
 import { filterUnavailableProviders } from "../src/shared/providerSelections.ts";
 import { setRadialLauncherItemEnabled } from "../src/renderer/src/features/launcher/radialLauncher.ts";
 import { persistSettingsUpdate } from "../src/renderer/src/features/settings/persistSettings.ts";
@@ -44,6 +45,9 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
   const render = new Function("rawSettings", "agentAvailability", "availabilityConfirmed", "pendingOverrideWrites",
     "useMemo", "useState", "useLayoutEffect", "setSettings", "AGENT_PROVIDERS", "filterUnavailableProviders",
     `${viewCode}\nreturn { settings, editorSettings, availableProviders };`);
+  const snapshotStart = source.indexOf("  const applySettingsSnapshot =");
+  const snapshotEnd = source.indexOf("  const pluginBrowserOpenQueueRef =", snapshotStart);
+  assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart, "expected the settings snapshot handler");
   const onChangedStart = source.indexOf("    const unsubscribeSettings = window.canvasTTY.settings.onChanged(");
   const onChangedEnd = source.indexOf("    void loadCriticalSnapshot(", onChangedStart);
   const sequencedStart = source.indexOf("  const runSequencedSettingsOp =");
@@ -54,7 +58,7 @@ async function createAppSettingsHandlers(update, recheck = async () => ({ availa
   assert.ok(sequencedStart >= 0 && sequencedEnd > sequencedStart, "expected runSequencedSettingsOp and persistSettings in App.tsx");
   assert.ok(recheckStart >= 0 && recheckEnd > recheckStart, "expected recheckAgentClis in App.tsx");
   const code = transformSync(
-    `const active = true;\n${source.slice(onChangedStart, onChangedEnd)}\n${source.slice(sequencedStart, sequencedEnd)}\n${source.slice(recheckStart, recheckEnd)}`,
+    `const active = true;\n${source.slice(snapshotStart, snapshotEnd)}\n${source.slice(onChangedStart, onChangedEnd)}\n${source.slice(sequencedStart, sequencedEnd)}\n${source.slice(recheckStart, recheckEnd)}`,
     { loader: "ts", target: "esnext" }
   ).code;
   const applied = [];
@@ -263,7 +267,7 @@ async function renderRadialMenu(rawSettings, settings, available, onChange) {
   const { code } = transformSync(`${counts?.join("\n") ?? ""}
     const menu = <div>${panel.slice(start, end)}</div>;`, { loader: "tsx", target: "esnext", jsxFactory: "createElement" });
   const scope = {
-    rawSettings, settings, onChange, RADIAL_LAUNCHER_ITEMS, setRadialLauncherItemEnabled,
+    rawSettings, settings, onChange, RADIAL_LAUNCHER_ITEMS, setRadialLauncherItemEnabled, hasConfiguredAccountCli,
     agentAvailability: Object.fromEntries([...available].map((id) => [id, true])),
     locale: "en", t: (_, key) => key === "quickLauncherCount" ? "{count}/8" : key,
     itemLabel: (_, item) => item, missingAgentRow: () => null,

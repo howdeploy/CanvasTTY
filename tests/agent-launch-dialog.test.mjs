@@ -145,7 +145,7 @@ test("Continue from the OpenShell launcher requires an exact id and keeps the se
   render();
   const submit = tree => findAll(tree, node => node.props?.className === "launch-submit")[0].props;
   const tree = render();
-  const environment = findAll(tree, node => node.type === "select")[0].props;
+  const environment = findAll(tree, node => node.type?.name === "SettingDropdown")[0].props;
   assert.equal(environment.value, "two");
   assert.equal(environment.disabled, true);
   assert.equal(submit(tree).disabled, true);
@@ -183,10 +183,11 @@ test("a remote-only Pi can reconnect a stopped matching card with an exact id", 
   const input = findAll(tree, node => node.type === "input" && node.props.maxLength === 128)[0];
   input.props.onChange({ currentTarget: { value: " " + threadId + " " } });
   render();
-  const selects = findAll(tree, node => node.type === "select");
+  const selects = findAll(tree, node => node.type?.name === "SettingDropdown");
   assert.equal(selects[0].props.value, "test-pi");
   assert.deepEqual(findAll(selects[1], node => node.type === "option").map(node => node.props.value), ["", "old"]);
-  selects[1].props.onChange({ currentTarget: { value: card.id } });
+  assert.equal(selects[0].props.children[0].props.disabled, true, "local launch is unavailable");
+  selects[1].props.onChange(card.id);
   render();
   findAll(tree, node => node.type === "button" && node.props.className === "launch-submit")[0].props.onClick();
   await tick();
@@ -196,7 +197,7 @@ test("a remote-only Pi can reconnect a stopped matching card with an exact id", 
   findAll(tree, node => node.type === "input" && node.props.type === "checkbox")[0]
     .props.onChange({ currentTarget: { checked: true } });
   render();
-  assert.equal(findAll(tree, node => node.type === "select").length, 1);
+  assert.equal(findAll(tree, node => node.type?.name === "SettingDropdown").length, 1);
   findAll(tree, node => node.type === "button" && node.props.className === "launch-submit")[0].props.onClick();
   await tick();
   assert.deepEqual(launches[1][7], { threadId, fork: true });
@@ -370,7 +371,7 @@ test("account picker offers matching enabled accounts and forwards the selected 
   await tick();
   assert.equal(dialog.launches.length, 1);
   assert.equal(dialog.launches[0][0], "codex");
-  assert.equal(dialog.launches[0][6], "codex-two");
+  assert.equal(dialog.launches[0][8], "codex-two");
 });
 
 test("the launcher backdrop leaves the first dismissal to an open account menu", (t) => {
@@ -394,8 +395,8 @@ test("local account choice clears for plugin environments and is not restored im
   assert.equal(dialog.select().props.value, "");
   dialog.submit();
   await tick();
-  assert.deepEqual(dialog.launches[0][5], environment);
-  assert.equal(dialog.launches[0][6], undefined, "host account paths are never forwarded to another runtime");
+  assert.deepEqual(dialog.launches[0][6], environment);
+  assert.deepEqual(dialog.launches[0].slice(8), [undefined, undefined], "no host account or revision reaches another runtime");
   dialog.environment(null);
   assert.equal(dialog.select().props.disabled, false);
   assert.equal(dialog.select().props.value, "", "returning to local runtime requires an explicit account choice");
@@ -413,8 +414,8 @@ test("changing account owner keeps the stale selection until an explicit choice"
   assert.equal(dialog.launches.length, 0);
   dialog.choose("codex-one");
   dialog.submit(); await tick();
-  assert.equal(dialog.launches[0][6], "codex-one");
-  assert.equal(dialog.launches[0][7], "host-revision");
+  assert.equal(dialog.launches[0][8], "codex-one");
+  assert.equal(dialog.launches[0][9], "host-revision");
 });
 
 test("switching agent resets the account picker to that CLI's default", (t) => {
@@ -443,7 +444,7 @@ test("host profile replacement, removal, disablement and workspace changes requi
   }
   dialog.choose(""); dialog.submit(); await tick();
   assert.equal(dialog.launches.length, 1);
-  assert.equal(dialog.launches[0][6], undefined);
+  assert.equal(dialog.launches[0][8], undefined);
 });
 
 test("older Duo hosts never offer guest-local accounts and show an explicit unsupported message", t => {
@@ -469,5 +470,5 @@ test("a redundant environment-section null notification cannot clear a stale acc
   assert.equal(dialog.launches.length, 0);
   dialog.choose(""); dialog.submit(); await tick();
   assert.equal(dialog.launches.length, 1);
-  assert.equal(dialog.launches[0][6], undefined);
+  assert.equal(dialog.launches[0][8], undefined);
 });

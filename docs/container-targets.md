@@ -9,7 +9,7 @@ The host can authorize one OpenShell workspace for agent discovery with `agent-o
   "gateway": "local",
   "workspace": "studio",
   "provider": "pi",
-  "cwd": "/home/me/studio",
+  "cwd": "/srv/projects/studio",
   "workdir": "/sandbox/projects"
 }
 ```
@@ -50,7 +50,7 @@ A profile (also called a target) connects a project on your personal canvas to a
   "gateway": "local",
   "workspace": "default",
   "name": "studio",
-  "cwd": "/home/me/studio",
+  "cwd": "/srv/projects/studio",
   "workdir": "/sandbox/projects/studio",
   "agentHome": "/sandbox/agent_home"
 }
@@ -66,7 +66,7 @@ Set `agentHome` only if you need to set `HOME` and source that user's `.bashrc` 
   "engine": "podman",
   "provider": "terminal",
   "name": "studio",
-  "cwd": "/home/me/studio",
+  "cwd": "/srv/projects/studio",
   "workdir": "/work"
 }
 ```

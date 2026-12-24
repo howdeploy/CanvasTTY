@@ -314,7 +314,7 @@ test("Windows batch quoting with Codex resume thread UUID", () => {
   const uuid = "12345678-1234-4234-8234-123456789abc";
   const providerCli = available(
     "codex",
-    "C:\\Users\\Kisa\\AppData\\Roaming\\npm\\codex.cmd",
+    "C:\\Users\\TestUser\\AppData\\Roaming\\npm\\codex.cmd",
     { launcher: "batch", commandPrompt, environment: { Path: "C:\\resolved" } }
   );
   const launch = resolveTerminalLaunch("codex", "normal", ["--bridge"], {
@@ -372,7 +372,7 @@ test("Windows batch provider is routed through the registry command prompt", () 
   const commandPrompt = "C:\\Windows\\System32\\cmd.exe";
   const providerCli = available(
     "claude",
-    "C:\\Users\\Kisa\\AppData\\Roaming\\npm\\claude.cmd",
+    "C:\\Users\\TestUser\\AppData\\Roaming\\npm\\claude.cmd",
     { launcher: "batch", commandPrompt, environment: { Path: "C:\\resolved" } }
   );
   const launch = resolveTerminalLaunch("claude", "normal", ["--bridge"], {
@@ -400,23 +400,23 @@ test("unavailable provider reports the structured diagnostic before PTY launch",
 
 test("the Windows terminal falls back to the system cmd.exe, never one found on PATH, like provider launches", () => {
   const system = "C:\\Windows\\System32\\cmd.exe";
-  const planted = "C:\\Users\\Kisa\\project\\cmd.exe";
+  const planted = "C:\\Users\\TestUser\\project\\cmd.exe";
   const launch = resolveTerminalLaunch("terminal", "normal", [], {
     platform: "win32",
-    environment: { SystemRoot: "C:\\Windows", Path: "C:\\Users\\Kisa\\project;C:\\Windows\\System32" },
+    environment: { SystemRoot: "C:\\Windows", Path: "C:\\Users\\TestUser\\project;C:\\Windows\\System32" },
     fileExists: (path) => path === planted || path === system
   });
   assert.deepEqual(launch, { command: system, args: ["/d"] });
 
   const configured = resolveTerminalLaunch("terminal", "normal", [], {
     platform: "win32",
-    environment: { ComSpec: "D:\\Windows\\System32\\cmd.exe", Path: "C:\\Users\\Kisa\\project" },
+    environment: { ComSpec: "D:\\Windows\\System32\\cmd.exe", Path: "C:\\Users\\TestUser\\project" },
     fileExists: (path) => path === planted || path === "D:\\Windows\\System32\\cmd.exe"
   });
   assert.equal(configured.command, "D:\\Windows\\System32\\cmd.exe");
   assert.throws(() => resolveTerminalLaunch("terminal", "normal", [], {
     platform: "win32",
-    environment: { Path: "C:\\Users\\Kisa\\project" },
+    environment: { Path: "C:\\Users\\TestUser\\project" },
     fileExists: (path) => path === planted
   }), /No supported Windows shell/);
 });

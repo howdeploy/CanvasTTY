@@ -291,7 +291,7 @@ export function SettingDropdown<T extends string>({ locale, value, ariaLabel, di
   ariaLabel: string;
   disabled?: boolean;
   onChange(value: T): void;
-  children: ReactElement<{ value: T; children: ReactNode }, "option">[];
+  children: ReactElement<{ value: T; children: ReactNode; disabled?: boolean; title?: string }, "option">[];
 }): React.JSX.Element {
   const { id, open, close, rootProps, triggerProps, menuProps } = useListboxPopover(locale, disabled);
   const selected = children.find(item => item.props.value === value);
@@ -305,7 +305,7 @@ export function SettingDropdown<T extends string>({ locale, value, ariaLabel, di
         {children.map(({ props }) => {
           const active = props.value === value;
           return (
-            <button key={props.value} type="button" role="option" aria-selected={active} tabIndex={-1}
+            <button key={props.value} type="button" role="option" aria-selected={active} tabIndex={-1} disabled={props.disabled} title={props.title}
               className={active ? "setting-dropdown__option setting-dropdown__option--active" : "setting-dropdown__option"}
               onClick={() => { onChange(props.value); close(true); }}>
               <span>{props.children}</span>

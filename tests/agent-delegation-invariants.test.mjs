@@ -201,7 +201,7 @@ async function gatewayFixture(t, options = {}) {
   gateway = new AgentControlGateway({ userDataPath: userData, terminals, pixelSkinPacks, settings, lifecycleEnabled: () => true,
     spawnSubagent: options.spawnSubagent ? (request) => options.spawnSubagent(request, terminals) : (request) => control.spawn(request) });
   const appConnection = await gateway.start();
-  terminals.setControlConnection({ connectionPath: appConnection, cliPath: "/cli.mjs", grant: (id) => gateway.grantSession(id) });
+  terminals.setControlConnection({ connectionPath: appConnection, cliPath: "/cli.mjs", grant: (id, openOnly) => gateway.grantSession(id, openOnly) });
   t.after(async () => { await gateway.close(); await terminals.shutdown(); });
   return { root, project, inner, other, userData, terminals, calls, gateway, appConnection, settings };
 }
@@ -271,7 +271,15 @@ test("an orchestrator's own control connection: never the app-wide one, subagent
   f.terminals.dispose(orchestrator.id);
   assert.equal(existsSync(dirname(connectionPath)), false);
   await assert.rejects(request("list"), /./u);
-  // Ordinary agents get no connection at all.
-  f.terminals.create({ provider: "codex", profile: "auto", cwd: f.project, position: at });
-  assert.equal(f.calls.at(-1).options.env.CANVASTTY_CONTROL_CONNECTION, undefined);
+  // Ordinary agents can discover providers and open cards, but cannot control sessions.
+  const agent = f.terminals.create({ provider: "codex", profile: "auto", cwd: f.project, position: at });
+  const agentPath = f.calls.at(-1).options.env.CANVASTTY_CONTROL_CONNECTION;
+  assert.ok(agentPath && agentPath !== f.appConnection && agentPath !== connectionPath);
+  const agentRequest = (method, params = {}) => controlRequest({ connectionPath: agentPath,
+    clientPath: join(dirname(agentPath), "controller.json"), method, params, requestId: randomUUID() });
+  assert.ok((await agentRequest("providers")).providers.length > 0);
+  await assert.rejects(agentRequest("list"), { code: "INVALID_REQUEST" });
+  await assert.rejects(agentRequest("create", { provider: "opencode", cwd: f.inner }), { code: "INVALID_REQUEST" });
+  f.terminals.dispose(agent.id);
+  assert.equal(existsSync(dirname(agentPath)), false);
 });

@@ -307,33 +307,34 @@ test("palette changes retheme the live xterm without recreating it", async () =>
   assert.ok(start >= 0 && end > marker);
   const effect = source.slice(start, end + 3);
   const dependencies = effectDependenciesContaining(source, "terminal.options.theme =").split(",").map((value) => value.trim());
-  for (const dependency of ["palette", "pixelSkinTheme", "hasAsciiBackground"]) {
+  for (const dependency of ["palette", "pixelSkinTheme", "hasAsciiBackground", "transparentSurface"]) {
     assert.ok(dependencies.includes(dependency), `${dependency} must invalidate the theme effect`);
   }
   const theme = source.match(/^function terminalTheme\([\s\S]*?^\}/m)?.[0];
   assert.ok(theme);
   const { code } = await transform(`${theme}\n${effect}`, { loader: "ts", target: "esnext" });
   const renderEffect = new Function("useEffect", "terminalRef", "ghosttySurfaceRef", "palette", "pixelSkinTheme", "hasAsciiBackground",
-    "backgroundReadability", "backgroundReadabilityStrength", code);
+    "backgroundReadability", "backgroundReadabilityStrength", "transparentSurface", code);
   const refreshes = [];
   const terminal = { options: {}, rows: 24, refresh: (...args) => refreshes.push(args) };
   const terminalRef = { current: terminal };
   const ghosttySurfaceRef = { current: null };
   // Execute the actual effect callback; mount identity is guarded separately above, not simulated here.
-  for (const [palette, skin, ascii, background, cursor] of [
+  for (const [palette, skin, ascii, background, cursor, transparent = false] of [
     ["night", null, false, "#171a24", "#b8cf99"],
     ["lilac", null, false, "#202430", "#bfc9ee"],
     ["night", "pixel:sakura", false, "#00000000", "#b8cf99"],
-    ["night", null, true, "#00000000", "#b8cf99"]
+    ["night", null, true, "#00000000", "#b8cf99"],
+    ["night", null, false, "#00000000", "#b8cf99", true]
   ]) {
-    renderEffect((callback) => callback(), terminalRef, ghosttySurfaceRef, palette, skin, ascii, true, 0.7);
+    renderEffect((callback) => callback(), terminalRef, ghosttySurfaceRef, palette, skin, ascii, true, 0.7, transparent);
     assert.strictEqual(terminalRef.current, terminal);
     assert.deepEqual(terminal.options.theme, { background, foreground: "#f7f4ec", cursor, selectionBackground: "#7b789966" });
   }
-  assert.deepEqual(refreshes, [[0, 23], [0, 23], [0, 23], [0, 23]]);
+  assert.deepEqual(refreshes, Array(5).fill([0, 23]));
   terminalRef.current = null;
   renderEffect((callback) => callback(), terminalRef, ghosttySurfaceRef, "night", null, false, false, 0);
-  assert.equal(refreshes.length, 4, "an unmounted terminal must not refresh");
+  assert.equal(refreshes.length, 5, "an unmounted terminal must not refresh");
 });
 
 test("terminal copy shortcuts write the xterm selection without reaching the PTY", async () => {
@@ -399,7 +400,10 @@ test("Grok waits for the measured xterm grid before its first TUI draw", async (
   assert.match(manager, /this\.spawnPty\([\s\S]*?cols,\s*rows,\s*cwd/);
   assert.match(manager, /session\.cols = safeCols;\s*session\.rows = safeRows/);
   assert.match(manager, /request\.provider === "grok"[\s\S]*?awaitingInitialResize: awaitMeasuredGrid/);
-  assert.match(manager, /if \(session\.awaitingInitialResize\) \{\s*this\.launchAwaitingSession\(id, session\)/);
+  const initialResize = manager.match(/if \(session\.awaitingInitialResize\) \{([\s\S]*?)\n    \}/)?.[1];
+  assert.ok(initialResize);
+  assert.match(initialResize, /if \(session\.restoringLaunch && this\.hasRestoreHeadroom\)[\s\S]*?this\.drainRestoreQueue\(\);\s*return;/);
+  assert.match(initialResize, /this\.launchAwaitingSession\(id, session\);\s*return;\s*$/);
   assert.match(manager, /session\.metadata\.cwd,\s*session\.cols,\s*session\.rows/);
   assert.match(manager, /session\.metadata\.provider === "grok"[\s\S]*?session\.awaitingInitialResize = true/);
   assert.match(styles, /\.terminal-card--grok \.terminal-card__surface \{ padding: 6px 8px 8px; \}/);
@@ -497,7 +501,8 @@ test("an exited PTY can restart in place without recreating its xterm card", asy
     readFile(terminalManagerPath, "utf8")
   ]);
 
-  assert.match(manager, /restart\(id: string, options: \{ resume\?: boolean \} = \{\}\): SessionSnapshot/);
+  assert.match(manager, /restart\(id: string, options: RestartSessionOptions = \{\}\): SessionSnapshot/);
+  assert.match(await readFile(contractsPath, "utf8"), /interface RestartSessionOptions \{\s*resume\?: boolean;/);
   assert.match(manager, /session\.metadata\.exitCode === null/);
   assert.match(manager, /session\.metadata\.status = initialSessionStatus\(session\.metadata\.provider\)/);
   assert.match(manager, /session\.metadata\.failureDetails = null/);

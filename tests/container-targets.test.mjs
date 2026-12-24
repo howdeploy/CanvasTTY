@@ -307,7 +307,7 @@ test("the sandbox shell forwards argv to a Pi stand-in and loads the ephemeral e
   const standIn = join(f.cwd, "pi.mjs");
   await writeFile(standIn, stub);
   inner.splice(index, 1, process.execPath, standIn);
-  const { stdout, stderr } = await promisify(execFile)(inner[0], inner.slice(1), { env: { PATH: process.env.PATH } });
+  const { stdout, stderr } = await promisify(execFile)(inner[0], inner.slice(1), { env: { PATH: process.env.PATH, HOME: join(f.cwd, "host-home") } });
   assert.equal(stderr, "");
   const thread = getArg(call, "--session-id");
   assert.equal(stdout, piFrame(call, thread) + piFrame(call, thread, "working") + piFrame(call, thread));
@@ -388,13 +388,15 @@ test("explicit service startup is shared and the host environment is not forward
   });
   const target = f.targets[0];
   target.startup = join(f.cwd, "start-services.sh");
-  const env = { PATH: process.env.PATH, CANVASTTY_RUNTIME_KEY: "private", OPENAI_API_KEY: "private", OPENSHELL_GATEWAY_ENDPOINT: "untrusted" };
+  const env = { PATH: process.env.PATH, CANVASTTY_RUNTIME_KEY: randomUUID(), OPENAI_API_KEY: randomUUID(), OPENSHELL_GATEWAY_ENDPOINT: randomUUID() };
   const plan = () => f.runtime.plan(f.runtime.bind(target.id, "pi", f.cwd, false), f.request, null, randomUUID(), env);
   const launches = await Promise.all([plan(), plan()]);
   assert.equal(f.probes.filter(probe => probe.client.command === target.startup).length, 1);
   assert.equal(f.probes.filter(probe => probe.args[1] === "get").length, 1);
-  assert.ok(!JSON.stringify([f.probes, launches]).includes("private"));
-  assert.ok(!JSON.stringify([f.probes, launches]).includes("untrusted"));
+  const forwarded = JSON.stringify([f.probes, launches]);
+  for (const key of ["CANVASTTY_RUNTIME_KEY", "OPENAI_API_KEY", "OPENSHELL_GATEWAY_ENDPOINT"]) {
+    assert.ok(!forwarded.includes(env[key]), key);
+  }
 });
 
 test("revoking a target while inspecting it also blocks starts and host fallback", async t => {

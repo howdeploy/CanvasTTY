@@ -16,6 +16,7 @@ function fixture(platform, failure) {
   const context = {
     process: { platform }, console: { warn: action("warning") }, clearTimeout, clearInterval,
     diagnostics: { record: (_level, _scope, event) => calls.push(event), flush: action("flush") },
+    localOpenAni: { close: async () => action("openani")() },
     attentionNotifications: null, mascotManager: null, agentChatHistory: null, agentControl: null,
     updateTimer: null, updateInterval: null, browserRequests: new Map(),
     evenG2: { close: async () => action("companion")() },
@@ -27,11 +28,11 @@ function fixture(platform, failure) {
   return { calls, context, run: runInNewContext(`${stripTypeScriptTypes(shutdown)}; shutdownServices`, context) };
 }
 
-test("Mac quit completes independent cleanup after a companion, history, handoff or exit-wait failure", async () => {
-  for (const failure of ["companion", "terminals", "exits", "history", "limits", "handoff", "flush"]) {
+test("Mac quit completes independent cleanup after an OpenANI, companion, history, handoff or exit-wait failure", async () => {
+  for (const failure of ["openani", "companion", "terminals", "exits", "history", "limits", "handoff", "flush"]) {
     const { calls, run } = fixture("darwin", failure);
     await assert.doesNotReject(run(), failure);
-    for (const step of ["terminals", "exits", "history", "limits", "handoff", "shutdown.completed", "flush"]) {
+    for (const step of ["openani", "terminals", "exits", "history", "limits", "handoff", "shutdown.completed", "flush"]) {
       assert.ok(calls.includes(step), `${failure}: ${step} still runs`);
     }
     assert.ok(calls.includes("warning"), `${failure}: the failure is reported`);

@@ -83,15 +83,18 @@ async function fixture(t) {
   const orchestrator = terminals.create({ provider: "claude", profile: "normal", cwd, position: at, role: "orchestrator" });
   assert.equal(calls.length, 1, "the orchestrator itself starts at once");
   const execute = (tool, args) => handler.execute(orchestrator.id, { tool, arguments: args });
-  const answerNext = async (answer) => {
+  const waitForPrepare = async () => {
     for (let i = 0; i < 100 && pending.length === 0; i++) await tick();
+    assert.ok(pending.length, "a prepare request is waiting");
+  };
+  const answerNext = async (answer) => {
+    await waitForPrepare();
     const next = pending.shift();
-    assert.ok(next, "a prepare request is waiting");
     next.answer(answer);
     return next;
   };
   return {
-    terminals, control, handler, calls, pending, orchestrator, execute, answerNext, readiness,
+    terminals, control, handler, calls, pending, orchestrator, execute, waitForPrepare, answerNext, readiness,
     attachSessions: (value) => { sessions = value; }
   };
 }
@@ -130,6 +133,7 @@ test("spawn_agent with launchOptions and a prompt: the prompt reaches the PTY on
 test("a launch policy alone (no launch options) also delays delivery; send_to_agent waits the same way", async (t) => {
   const f = await fixture(t);
   const spawned = f.execute("spawn_agent", { provider: "codex", cwd, prompt: "Review the diff" });
+  await f.waitForPrepare();
   const childId = f.control.children(f.orchestrator.id)[0].id;
   assert.equal(await state(spawned), "pending");
   // send_to_agent while the same launch is still pending: queued behind the first prompt, delivered in order.
@@ -153,6 +157,7 @@ test("a launch policy alone (no launch options) also delays delivery; send_to_ag
 test("a refused launch is not a delivery: spawn_agent and send_to_agent fail with the reason and nothing is written later", async (t) => {
   const f = await fixture(t);
   const spawned = f.execute("spawn_agent", { provider: "claude", cwd, prompt: "Secret plan", launchOptions: { "p.accounts": { on: true } } });
+  await f.waitForPrepare();
   const childId = f.control.children(f.orchestrator.id)[0].id;
   await f.answerNext({ refuse: { reason: "account locked" } });
   await assert.rejects(spawned, (error) => {
@@ -177,8 +182,8 @@ test("a refused launch is not a delivery: spawn_agent and send_to_agent fail wit
 test("cancelled before it was ready: the prompt is dropped, never written to a late launch", async (t) => {
   const f = await fixture(t);
   const spawned = f.execute("spawn_agent", { provider: "claude", cwd, prompt: "Never", launchOptions: { "p.accounts": { on: true } } });
+  await f.waitForPrepare();
   const childId = f.control.children(f.orchestrator.id)[0].id;
-  for (let i = 0; i < 50 && f.pending.length === 0; i++) await tick();
   assert.deepEqual(await f.execute("cancel_agent", { sessionId: childId }), { sessionId: childId, canceled: true });
   await assert.rejects(spawned, /not delivered: The session was closed before (?:it started|delivery)/u);
   await f.answerNext(null);

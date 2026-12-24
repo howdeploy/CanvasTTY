@@ -39,10 +39,17 @@ for (const prematureEnd of [false, true]) {
       source.indexOf("async function browserSmokePageState"));
     let now = 0, generation = 0, nativeUpdates = 0, refreshedAt = null, previousIdleQueued = false;
     const deliveries = [];
-    let receive;
+    let receive, wheel;
     const renderer = {
       Date: { now: () => now },
-      window: { canvasTTY: { browser: { onCanvasFreezeFrame(listener) { receive = listener; return () => {}; } } } },
+      window: { innerWidth: 920, innerHeight: 620, canvasTTY: {
+        browser: { onCanvasFreezeFrame(listener) { receive = listener; return () => {}; } }
+      } },
+      document: {
+        elementFromPoint(x) {
+          return { closest: (selector) => selector === ".workspace" || x < 180 };
+        }
+      },
     };
     const emit = (active) => owner.webContents.send("browser:canvas-freeze-frame", {
       active, generation: ++generation, dataUrl: "data:image/jpeg;base64,fixture",
@@ -57,9 +64,16 @@ for (const prematureEnd of [false, true]) {
     };
     const owner = {
       getParentWindow: () => null,
+      getContentBounds: () => ({ x: 20, y: 30 }),
       webContents: {
         send(_channel, payload) { deliveries.push(payload); },
-        sendInputEvent() {},
+        sendInputEvent(event) {
+          assert.equal(event.type, "mouseWheel");
+          assert.ok(event.x >= 180, "wheel must start outside the local scrolling widget");
+          assert.equal(event.globalX, event.x + 20);
+          assert.equal(event.globalY, event.y + 30);
+          wheel = event;
+        },
         async executeJavaScript(code) {
           for (const event of deliveries.splice(0)) receive?.(event);
           const result = runInNewContext(code, renderer);
@@ -79,7 +93,11 @@ for (const prematureEnd of [false, true]) {
       setViewport(viewport) {
         if (viewport.surface === "placeholder") { if (prematureEnd) emit(false); return; }
         if (++nativeUpdates === 1) emit(false);
-        else if (nativeUpdates === 2) emit(true);
+        else if (nativeUpdates === 2) {
+          assert.equal(viewport.x, wheel.x + 3);
+          assert.equal(viewport.y + viewport.height / 2, wheel.y);
+          emit(true);
+        }
       },
       beginRendererWheelSequence() { refreshedAt = now; emit(true); },
     };

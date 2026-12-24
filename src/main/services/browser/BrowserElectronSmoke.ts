@@ -254,7 +254,8 @@ async function assertBrowserRendererZoom(service: BrowserService, url: string): 
       (() => {
         const slot = document.createElement('div');
         slot.id = 'browser-zoom-smoke-slot';
-        slot.style.cssText = 'position:fixed;left:200px;top:160px;width:420px;height:260px;transform-origin:0 0';
+        // Keep the 1.25 × 1.4 case inside the minimum 920 × 620 window.
+        slot.style.cssText = 'position:fixed;left:120px;top:100px;width:420px;height:260px;transform-origin:0 0';
         document.body.append(slot);
         globalThis.__canvasttyZoomPointers = [];
         globalThis.__canvasttyZoomFreeze = [];
@@ -390,7 +391,7 @@ async function assertFocusAwarePhysicalWheel(service: BrowserService, url: strin
     service.setViewport({ x: 0, y: 0, width: 820, height: 620, surface: "native", canvasScale: 1 });
     await preparePhysicalWheelSmoke(owner, contents);
     await waitForWheelIdle();
-    const pageScrollY = await sendWheelUntilPageScrolls(contents, { x: 700, y: 300 });
+    const pageScrollY = await sendWheelUntilPageScrolls(owner, contents, { x: 700, y: 300 });
     if (pageScrollY === 400) throw new Error("Focused Browser plain wheel did not scroll the page.");
     if (await wheelRelayCount(owner) !== 0) {
       throw new Error("Focused Browser plain wheel unexpectedly created a canvas relay.");
@@ -399,7 +400,7 @@ async function assertFocusAwarePhysicalWheel(service: BrowserService, url: strin
     await waitForWheelIdle();
     service.setInputFocused(false);
     await contents.executeJavaScript("window.scrollTo(0, 400)");
-    contents.sendInputEvent({ type: "mouseWheel", x: 700, y: 300, deltaX: 0, deltaY: -120 });
+    sendPageWheel(owner, contents, { x: 700, y: 300, deltaX: 0, deltaY: -120 });
     await waitUntil(async () => await wheelRelayCount(owner) === 1);
     const unfocusedScrollY = await contents.executeJavaScript("window.scrollY");
     if (unfocusedScrollY !== 400) {
@@ -410,8 +411,7 @@ async function assertFocusAwarePhysicalWheel(service: BrowserService, url: strin
     service.setInputFocused(true);
     service.setViewport({ x: 0, y: 0, width: 820, height: 620, surface: "native", canvasScale: 1 });
     await contents.executeJavaScript("window.scrollTo(0, 400)");
-    contents.sendInputEvent({
-      type: "mouseWheel",
+    sendPageWheel(owner, contents, {
       x: 700,
       y: 300,
       deltaX: 0,
@@ -481,16 +481,16 @@ async function assertBrowserOriginPanCrossesBoundary(service: BrowserService, ur
       void 0;
     `);
     const initialPageMetrics = await browserPageMetrics(contents);
-    contents.sendInputEvent({ type: "mouseWheel", x: 100, y: 40, deltaX: 12, deltaY: 18 });
+    sendPageWheel(owner, contents, { x: 100, y: 40, deltaX: 12, deltaY: 18 });
     await waitUntil(async () => owner.webContents.executeJavaScript(
       "globalThis.__canvasttyBrowserOriginFreezeEvents?.some((event) => event.active) === true"
     ));
     assertStableSinkPageMetrics(initialPageMetrics, await browserPageMetrics(contents), "native sink activation");
     service.setViewport({ x: 520, y: 320, width: 300, height: 240, surface: "native", canvasScale: 1 });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    contents.sendInputEvent({ type: "mouseWheel", x: 2, y: 2, deltaX: 10, deltaY: 14 });
+    sendPageWheel(owner, contents, { x: 2, y: 2, deltaX: 10, deltaY: 14 });
     await new Promise((resolve) => setTimeout(resolve, 100));
-    contents.sendInputEvent({ type: "mouseWheel", x: 2, y: 2, deltaX: 8, deltaY: 12 });
+    sendPageWheel(owner, contents, { x: 2, y: 2, deltaX: 8, deltaY: 12 });
     await waitUntil(async () => await wheelRelayCount(owner, "__canvasttyBrowserOriginWheelRelays") === 3);
     assertStableSinkPageMetrics(
       initialPageMetrics,
@@ -526,7 +526,7 @@ async function assertBrowserOriginPanCrossesBoundary(service: BrowserService, ur
       globalThis.__canvasttySinkResizeCount = 0;
     `);
     const scaledPageMetrics = await browserPageMetrics(contents);
-    contents.sendInputEvent({ type: "mouseWheel", x: 50, y: 40, deltaX: 6, deltaY: 9 });
+    sendPageWheel(owner, contents, { x: 50, y: 40, deltaX: 6, deltaY: 9 });
     await waitUntil(async () => await wheelRelayCount(owner, "__canvasttyBrowserOriginWheelRelays") === 4);
     assertStableSinkPageMetrics(
       scaledPageMetrics,
@@ -534,7 +534,7 @@ async function assertBrowserOriginPanCrossesBoundary(service: BrowserService, ur
       "scaled native sink activation"
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
-    contents.sendInputEvent({ type: "mouseWheel", x: 2, y: 2, deltaX: 5, deltaY: 7 });
+    sendPageWheel(owner, contents, { x: 2, y: 2, deltaX: 5, deltaY: 7 });
     await waitUntil(async () => await wheelRelayCount(owner, "__canvasttyBrowserOriginWheelRelays") === 5);
     await waitForWheelIdle();
     assertStableSinkPageMetrics(
@@ -635,6 +635,21 @@ async function assertRendererPanCrossesBrowser(service: BrowserService, url: str
 async function assertOwnerWheelFreezesCrossingBrowser(service: BrowserService): Promise<void> {
   const owner = BrowserWindow.getAllWindows().find((candidate) => candidate.getParentWindow() === null);
   if (!owner) throw new Error("Browser smoke could not resolve the owner window for freeze validation.");
+  // Home widgets handle their own scrolling. Locate a canvas target with room for the crossing.
+  const pointer = await owner.webContents.executeJavaScript(`
+    (() => {
+      for (let y = 160; y + 100 < window.innerHeight; y += 80) {
+        for (let x = 100; x + 300 < window.innerWidth; x += 80) {
+          const target = document.elementFromPoint(x, y);
+          if (target?.closest(".workspace") && !target.closest('[data-canvas-wheel-priority="local"], .canvas-overlays')) {
+            return { x, y };
+          }
+        }
+      }
+      return null;
+    })()
+  `) as { x: number; y: number } | null;
+  if (!pointer) throw new Error("No canvas wheel target outside local scrolling controls.");
   await owner.webContents.executeJavaScript(`
     globalThis.__canvasttyFreezeEvents = [];
     globalThis.__canvasttyFreezeOff = window.canvasTTY.browser.onCanvasFreezeFrame((event) => {
@@ -658,8 +673,8 @@ async function assertOwnerWheelFreezesCrossingBrowser(service: BrowserService): 
   };
   try {
     const initialViewport = {
-      x: 500,
-      y: 200,
+      x: pointer.x + 100,
+      y: pointer.y - 100,
       width: 200,
       height: 200,
       surface: "native" as const,
@@ -670,15 +685,17 @@ async function assertOwnerWheelFreezesCrossingBrowser(service: BrowserService): 
       "globalThis.__canvasttyFreezeEvents?.some((event) => event.dataUrlLength > 0) === true"
     ));
 
+    const bounds = owner.getContentBounds();
     owner.webContents.sendInputEvent({
       type: "mouseWheel",
-      x: 400,
-      y: 300,
+      ...pointer,
+      globalX: bounds.x + pointer.x,
+      globalY: bounds.y + pointer.y,
       deltaX: 8,
       deltaY: 12
     });
     await new Promise((resolve) => setTimeout(resolve, 30));
-    service.setViewport({ ...initialViewport, x: 403 });
+    service.setViewport({ ...initialViewport, x: pointer.x + 3 });
     await waitUntil(async () => owner.webContents.executeJavaScript(
       "globalThis.__canvasttyFreezeEvents?.some((event) => event.active && event.dataUrlLength > 0) === true"
     ));
@@ -686,10 +703,10 @@ async function assertOwnerWheelFreezesCrossingBrowser(service: BrowserService): 
     // interval. Refresh it before testing the surface transition.
     const sequenceEventStart = emittedFreezeEvents.length;
     const sequenceRefreshedAt = Date.now();
-    service.beginRendererWheelSequence({ clientX: 400, clientY: 300 });
-    service.setViewport({ ...initialViewport, x: 403, surface: "placeholder" });
+    service.beginRendererWheelSequence({ clientX: pointer.x, clientY: pointer.y });
+    service.setViewport({ ...initialViewport, x: pointer.x + 3, surface: "placeholder" });
     await new Promise((resolve) => setTimeout(resolve, 80));
-    service.setViewport({ ...initialViewport, x: 403, surface: "native" });
+    service.setViewport({ ...initialViewport, x: pointer.x + 3, surface: "native" });
     await new Promise((resolve) => setTimeout(resolve, 80));
     const endedDuringPlaceholder = freezeEndedBeforeIdle(
       emittedFreezeEvents.slice(sequenceEventStart), sequenceRefreshedAt, BROWSER_CANVAS_WHEEL_IDLE_MS
@@ -764,14 +781,28 @@ async function preparePhysicalWheelSmoke(
   }
 }
 
+function sendPageWheel(owner: BrowserWindow, contents: Electron.WebContents, event: Omit<Electron.MouseWheelInputEvent, "type">): void {
+  // Electron defaults missing screen coordinates to (0, 0), which can land on the native titlebar in CI.
+  const page = findBrowserSmokeNativeSurface(owner, contents)?.pageBounds;
+  if (!page) throw new Error("Browser wheel smoke lost the native page.");
+  const bounds = owner.getContentBounds();
+  contents.sendInputEvent({
+    ...event,
+    type: "mouseWheel",
+    globalX: bounds.x + page.x + event.x,
+    globalY: bounds.y + page.y + event.y
+  });
+}
+
 async function sendWheelUntilPageScrolls(
+  owner: BrowserWindow,
   contents: Electron.WebContents,
   point: { x: number; y: number }
 ): Promise<number> {
   for (const deltaY of [-120, 120]) {
     await contents.executeJavaScript("window.scrollTo(0, 400)");
     const baseline = requireBrowserSmokeScrollBaseline(await browserSmokePageState(contents), point, 400);
-    contents.sendInputEvent({ type: "mouseWheel", ...point, deltaX: 0, deltaY });
+    sendPageWheel(owner, contents, { ...point, deltaX: 0, deltaY });
     for (let attempt = 0; attempt < 20; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 25));
       const scrollY = await contents.executeJavaScript("window.scrollY") as number;

@@ -31,10 +31,15 @@ async function runClient(client: Client, args: string[], timeout = 8_000): Promi
 
 function clientFor(target: ContainerConnection & { id?: string; cwd?: string }, source: Record<string, string>): Client {
   const env: Record<string, string> = {};
+  // A plain copy of the Windows environment preserves spelling (often "Path") but loses case-insensitive lookup.
+  const windowsEnv = process.platform === "win32"
+    ? new Map(Object.entries(source).map(([name, value]) => [name.toUpperCase(), value]))
+    : undefined;
   for (const key of ["HOME", "USER", "LOGNAME", "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM",
     "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "DBUS_SESSION_BUS_ADDRESS",
     "SystemRoot", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"]) {
-    if (source[key]) env[key] = source[key];
+    const value = source[key] ?? windowsEnv?.get(key.toUpperCase());
+    if (value) env[key] = value;
   }
   const search = [env.PATH, join(homedir(), ".local", "bin")].filter(Boolean).join(delimiter);
   const command = resolveCommand(target.engine, search);

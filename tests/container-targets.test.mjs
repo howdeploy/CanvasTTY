@@ -140,10 +140,12 @@ test("Podman discovery reads all containers and returns just their names and sta
   const f = await fixture(t, async () => JSON.stringify([
     { Names: ["worker"], State: "exited", Labels: { owner: "private" } }, { Names: "studio", State: "running" }
   ]));
-  const result = await f.runtime.inventory({ engine: "podman", runtimeDir: f.cwd }, { PATH: process.env.PATH, API_KEY: "private" });
+  const path = process.platform === "win32" ? { Path: process.env.PATH } : { PATH: process.env.PATH };
+  const result = await f.runtime.inventory({ engine: "podman", runtimeDir: f.cwd }, { ...path, API_KEY: "private" });
   assert.deepEqual(result, { gateways: [], workspaces: [], containers: [{ name: "worker", state: "exited" }, { name: "studio", state: "running" }] });
   assert.equal(f.probes.length, 1);
   assert.deepEqual(f.probes[0].args, ["ps", "--all", "--format", "json"]);
+  assert.equal(f.probes[0].client.env.PATH, process.env.PATH);
   assert.equal(f.probes[0].client.env.API_KEY, undefined);
   assert.equal(getArg(f.probes[0].client, "--root"), join(f.cwd, "podman", "storage"));
 });

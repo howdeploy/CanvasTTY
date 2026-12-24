@@ -1,0 +1,144 @@
+/* Only opt in the affected types. Draw one fill under the content, including at summary zoom. */
+[data-translucent-windows~="note"] .sticky-note-card {
+  --card-header-height: 3.15em;
+  --window-alpha: var(--window-note-alpha);
+  --window-header: color-mix(in srgb, var(--yellow) 76%, var(--secondary));
+  --window-body: var(--yellow);
+}
+[data-translucent-windows~="material"] .material-card {
+  --window-alpha: var(--window-material-alpha);
+  --window-body: color-mix(in srgb, var(--surface) 78%, black);
+}
+[data-translucent-windows~="browser"] .browser-card {
+  --window-alpha: var(--window-browser-alpha);
+  --window-body: #272934;
+}
+.plugin-canvas-card {
+  --window-alpha: calc(var(--window-plugin-alpha, 1) * var(--plugin-background-alpha, 1));
+}
+[data-translucent-windows~="note"] .sticky-note-card,
+[data-translucent-windows~="material"] .material-card,
+[data-translucent-windows~="browser"] .browser-card,
+[data-translucent-windows~="plugin"] .plugin-canvas-card:not(.plugin-canvas-card--mascot),
+.plugin-canvas-card--translucent:not(.plugin-canvas-card--mascot) {
+  background: linear-gradient(to bottom,
+    color-mix(in srgb, var(--window-header, var(--surface-soft)) calc(var(--window-alpha) * 100%), transparent) 0 var(--card-header-height),
+    color-mix(in srgb, var(--window-body, var(--surface)) calc(var(--window-alpha) * 100%), transparent) var(--card-header-height) 100%);
+}
+[data-translucent-windows~="note"] .sticky-note-card__header,
+[data-translucent-windows~="material"] :is(.material-card__header, .material-card__body, .material-card__summary, .material-text__number),
+[data-translucent-windows~="browser"] :is(.browser-card__header, .browser-card__tabs, .browser-card__navigation,
+  .browser-card__viewport, .browser-card__page-state, .browser-card__summary),
+[data-translucent-windows~="plugin"] .plugin-canvas-card:not(.plugin-canvas-card--mascot) > :is(.plugin-canvas-card__header, .plugin-canvas-card__summary),
+.plugin-canvas-card--translucent > :is(.plugin-canvas-card__header, .plugin-canvas-card__summary) {
+  background: transparent;
+}
+[data-translucent-windows~="browser"] .browser-card--summary :is(.browser-card__viewport, .browser-card__page-state),
+[data-translucent-windows~="material"] .material-card--summary:not(.material-card--image) .material-card__body {
+  visibility: hidden;
+}
+
+/* The file browser has adjacent panes with distinct fills. Keep the controls and previews intact. */
+[data-translucent-windows~="files"] .file-browser-card {
+  --file-fill: calc(var(--window-files-alpha) * 100%);
+  background: transparent;
+}
+[data-translucent-windows~="files"] .file-browser-card__header {
+  background: color-mix(in srgb, var(--surface-soft) var(--file-fill), transparent);
+}
+[data-translucent-windows~="files"] .file-browser-card__path {
+  background: color-mix(in srgb, color-mix(in srgb, var(--surface-soft) 68%, var(--surface)) var(--file-fill), transparent);
+}
+[data-translucent-windows~="files"] .file-browser-card__sidebar {
+  background: color-mix(in srgb, color-mix(in srgb, var(--surface-soft) 45%, var(--surface)) var(--file-fill), transparent);
+}
+[data-translucent-windows~="files"] .file-browser-card__tree {
+  background: color-mix(in srgb, var(--file-panel-bg) var(--file-fill), transparent);
+}
+[data-translucent-windows~="files"] .file-browser-card__viewer {
+  background: color-mix(in srgb, var(--file-viewer-bg) var(--file-fill), transparent);
+}
+[data-translucent-windows~="files"] :is(.file-browser-card__preview-title, .file-browser-card__viewer-text) { background: transparent; }
+[data-translucent-windows~="files"] .file-browser-card__summary {
+  background: color-mix(in srgb, var(--surface) var(--file-fill), transparent);
+}
+
+[data-translucent-windows~="widget"] :is(.home-widget-slot, .clock-appearance__preview) > .tile {
+  background-color: color-mix(in srgb, var(--tile-fill, var(--surface)) calc(var(--window-widget-alpha) * 100%), transparent);
+}
+:is(.home-widget-slot, .clock-appearance__preview) > .clock-tile { --tile-fill: var(--home-clock); }
+.home-widget-slot > .mini-media { --tile-fill: var(--home-media); }
+.home-widget-slot > .mini-media--custom { --tile-fill: var(--surface-soft); }
+.home-widget-slot > .launcher-dock { --tile-fill: var(--home-launcher-dock); }
+.home-widget-slot > .settings-button { --tile-fill: var(--home-settings); }
+[data-translucent-windows~="widget"] :is(.home-widget-slot, .clock-appearance__preview) .clock-tile__background { opacity: var(--window-widget-alpha); }
+[data-translucent-windows~="widget"] :is(.home-widget-slot, .clock-appearance__preview) > .clock-tile:has(.clock-tile__background) { background: transparent; }
+
+/* xterm and Ghostty clear their own default pixels. Keep ANSI cell colors and the skin frame. */
+[data-translucent-windows~="terminal"] .terminal-card {
+  --terminal-transition-fill: transparent;
+  --terminal-fill: color-mix(in srgb, var(--terminal-background) calc(var(--window-terminal-alpha) * 100%), transparent);
+  background: transparent;
+}
+[data-translucent-windows~="terminal"] .terminal-card[data-border-skin="gradient"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  padding: 2px;
+  border-radius: inherit;
+  background: linear-gradient(125deg, #f0ab7c, #d28ac3 48%, #75c8d4);
+  mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+}
+[data-translucent-windows~="terminal"] .terminal-card__header {
+  isolation: isolate;
+  background: transparent;
+}
+[data-translucent-windows~="terminal"] .terminal-card:not([data-pixel-skin="true"]) .terminal-card__header {
+  position: relative;
+}
+[data-translucent-windows~="terminal"] .terminal-card__header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--terminal-header-fill, var(--surface-soft));
+  opacity: var(--window-terminal-alpha);
+}
+[data-translucent-windows~="terminal"] .terminal-card:not([data-pixel-skin="true"]) :is(.terminal-card__surface, .terminal-card__summary) {
+  background: var(--terminal-fill);
+}
+[data-translucent-windows~="terminal"] .terminal-card .terminal-card__pinned-input,
+[data-translucent-windows~="terminal"] .terminal-card__surface .xterm-viewport {
+  background: transparent !important;
+}
+.terminal-card__backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: #07090f;
+  pointer-events: none;
+  opacity: var(--window-terminal-alpha, 1);
+}
+[data-translucent-windows~="terminal"] .terminal-card .terminal-card__surface--ascii {
+  background: transparent !important;
+}
+[data-translucent-windows~="terminal"] .terminal-card[data-pixel-skin="true"] .terminal-skin-canvas:not(.terminal-skin-canvas--frame) {
+  opacity: var(--window-terminal-alpha);
+}
+[data-translucent-windows~="terminal"] .terminal-card[data-border-skin="sakura"]::before { background: transparent; }
+[data-translucent-windows~="terminal"] .terminal-card[data-pixel-skin="true"] .terminal-card__summary { background: transparent; }
+[data-translucent-windows~="terminal"] .terminal-card[data-pixel-skin="true"]:has(.terminal-skin-canvas[data-overlay="true"]) .terminal-card__summary,
+[data-translucent-windows~="terminal"] .terminal-card[data-pixel-skin="true"]:has(.terminal-skin-canvas[data-overlay="true"]) .terminal-card__surface {
+  background: color-mix(in srgb, var(--pixel-skin-surface) calc(var(--window-terminal-alpha) * 100%), transparent);
+  box-shadow: none;
+}
+[data-translucent-windows~="terminal"] .terminal-card[data-pixel-skin="true"]:has(.terminal-skin-media) .terminal-card__surface {
+  background: transparent;
+}
+[data-translucent-windows~="terminal"] .terminal-card:has(.terminal-card__backdrop):not(.terminal-card--summary) .terminal-skin-canvas:not(.terminal-skin-canvas--frame) {
+  visibility: hidden;
+}

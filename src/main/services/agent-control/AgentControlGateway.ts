@@ -144,7 +144,7 @@ export interface AgentControlGatewayOptions {
   /** Why a worker's model would not start (its CLI lists models and not this one), or null. */
   checkModel?(provider: AgentProviderId, model: string): Promise<string | null>;
   openShell?: ProviderDirectorySources["openShell"];
-  providers?(): ProviderDirectory | Promise<ProviderDirectory>;
+  providers?(account?: SessionMetadata["accountProfile"]): ProviderDirectory | Promise<ProviderDirectory>;
   /** Called after the Windows pipe host was restarted and connection.json names the new endpoint. */
   onTransportRestarted?(connectionPath: string): void;
   /**
@@ -666,7 +666,7 @@ export class AgentControlGateway {
     }
     if (request.method === "providers") {
       fields(params, []);
-      return this.options.providers?.() ?? listProviderDirectory({ cli: () => null, limits: () => null });
+      return this.options.providers?.(agent ? this.options.terminals.listMetadata().find(session => session.id === agent)?.accountProfile : undefined) ?? listProviderDirectory({ cli: () => null, limits: () => null });
     }
     if (request.method === "list") {
       fields(params, []);

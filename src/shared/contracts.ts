@@ -563,7 +563,22 @@ export type AuthorThemeWallpaperSlot = "canvas" | "avatar" | "clock";
 export type SystemWindowPosition = "center" | "left" | "right";
 export type TerminalPadding = "none" | "comfortable" | "spacious" | "custom";
 
+export interface AgentAccountProfile {
+  id: string;
+  name: string;
+  provider: AgentProviderId;
+  /** A wrapper without a dedicated login must not be probed for another account's quota. */
+  executableOnly?: true;
+  homePath: string;
+  /** Omitted uses the provider's normally resolved executable. */
+  binaryPath?: string;
+  launcherEnabled: boolean;
+  limitsEnabled: boolean;
+}
+
 export interface AppSettings {
+  /** Named local CLI accounts. These are independent of Auto/Manual launch modes. */
+  agentAccountProfiles: AgentAccountProfile[];
   appearanceFont?: "default" | "mono" | "serif";
   locale: LocaleId;
   sessionRestoreMode: SessionRestoreMode;
@@ -596,9 +611,12 @@ export interface AppSettings {
   uiFont: string;
   monoFont: string;
   canvasColor: CanvasColorId;
+  windowTransparency: import("./windowTransparency.ts").WindowTransparency;
   canvasBackground: CanvasBackgroundId;
   homeAvatarWallpaper?: WallpaperId | null;
   homeClockWallpaper?: WallpaperId | null;
+  homeClockBackgroundBrightness?: number;
+  homeClockBackgroundContrast?: number;
   homeClockFont?: ClockFont;
   homeClockDesign?: "classic" | "new";
   duoCursorDesign?: import("./canvasDuo").DuoCursorDesign;
@@ -609,6 +627,8 @@ export interface AppSettings {
   expertSettingsEnabled: boolean;
   /** True once the first-run quick-start wizard has been completed or skipped. */
   onboardingCompleted: boolean;
+  /** Allow local game clients (OpenANI OS) to request sharing this CanvasTTY window after native confirmation. */
+  openAniOsEnabled: boolean;
   homeTime?: import("./homeTime.ts").HomeTimeSettings;
   canvasBackgroundPaused: boolean;
   canvasBackgroundFit: "contain" | "cover";
@@ -741,6 +761,10 @@ export interface SessionIsolation {
 }
 
 export interface CreateSessionRequest {
+  /** A person-configured local account; omitted uses the CLI's existing default. */
+  accountProfileId?: string;
+  /** Host-issued selection revision, consumed by the Duo transport only. */
+  accountProfileRevision?: string;
   provider: ProviderId;
   cwd: string;
   profile: LaunchProfileId;
@@ -824,6 +848,10 @@ export type AgentChatHistoryResumeResult =
   | { error: { code: "invalid-id" | "cli-unavailable" | "conversation-missing" | "cwd-unknown" | "cwd-unavailable" | "resume-failed"; message: string } };
 
 export interface SessionMetadata {
+  /** Launch-time account snapshot, retained on restart even after its settings change. */
+  accountProfile?: AgentAccountProfile;
+  /** Safe account label received from a Duo host, without its connection settings. */
+  accountProfileBadge?: Pick<AgentAccountProfile, "id" | "name" | "provider">;
   id: string;
   revision: number;
   provider: ProviderId;
@@ -938,7 +966,17 @@ export interface MediaSelection {
   dataUrl: string;
 }
 
+export interface SystemUptimeSnapshot {
+  pcUptimeMs: number;
+  appUptimeMs: number;
+  sampledAt: number;
+}
+
 export interface WindowState {
+  /** Canvas is a surface of an OpenANI OS monitor, with its own dock. */
+  embedded?: boolean;
+  /** The user granted a live, local OpenANI OS connection. */
+  openAniConnected?: boolean;
   /** Native visibility remains reliable when browser background throttling is disabled. */
   visible?: boolean;
   isMacOS: boolean;
@@ -2028,6 +2066,8 @@ export interface LimitWindow {
 
 export type ProviderLimitsSnapshot =
   | {
+    accountProfileId?: string;
+    accountProfileName?: string;
     provider: AgentProviderId;
     state: "available";
     source: LimitSource;
@@ -2039,6 +2079,8 @@ export type ProviderLimitsSnapshot =
   | {
     provider: AgentProviderId;
     state: "stale";
+    accountProfileId?: string;
+    accountProfileName?: string;
     source: LimitSource;
     fetchedAt: number;
     failedAt: number;
@@ -2050,6 +2092,8 @@ export type ProviderLimitsSnapshot =
   | {
     provider: AgentProviderId;
     state: "unavailable";
+    accountProfileId?: string;
+    accountProfileName?: string;
     source: LimitSource;
     checkedAt: number;
     reason: LimitUnavailableReason;
@@ -2125,6 +2169,7 @@ export interface CanvasTTYApi {
   canvasLink: import('./canvasLink.ts').CanvasLinkApi;
   appVersion(): Promise<string>;
   systemFonts(): Promise<string[]>;
+  systemUptime(): Promise<SystemUptimeSnapshot>;
   clipboard: {
     readText(): Promise<string>;
     hasImage(): Promise<boolean>;
@@ -2375,6 +2420,7 @@ export interface CanvasTTYApi {
     platform: string;
     onOpenUpdates(listener: () => void): () => void;
     minimize(): void;
+    disconnectOpenAni(): void;
     toggleMaximize(): Promise<WindowState>;
     close(): void;
     getState(): Promise<WindowState>;
@@ -2568,6 +2614,7 @@ export const IPC = {
   canvasNavigationOverrideState: "canvas-navigation:override-state",
   appVersion: "app:version",
   systemFontsList: "system:fonts:list",
+  systemUptime: "system:uptime",
   updateStatus: "update:status",
   updateCheck: "update:check",
   updateDownload: "update:download",
@@ -2606,6 +2653,7 @@ export const IPC = {
   terminalGitRisk: "terminal:git-risk",
   terminalResolveGitRisk: "terminal:resolve-git-risk",
   windowMinimize: "window:minimize",
+  windowDisconnectOpenAni: "window:disconnect-openani",
   windowToggleMaximize: "window:toggle-maximize",
   windowClose: "window:close",
   windowGetState: "window:get-state",

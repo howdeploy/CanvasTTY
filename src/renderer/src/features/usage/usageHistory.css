@@ -61,7 +61,7 @@
   z-index: 9050;
   display: grid;
   place-items: center;
-  padding: 20px;
+  padding: 14px;
   background: rgba(29, 30, 39, .56);
   backdrop-filter: blur(10px);
   animation: usage-history-fade .16s ease both;
@@ -69,8 +69,8 @@
 @keyframes usage-history-fade { from { opacity: 0; } }
 
 .usage-history {
-  width: min(1120px, 100%);
-  height: min(56em, 100%);
+  width: min(1240px, 100%);
+  height: min(70em, 100%);
   max-height: 100%;
   min-height: 0;
   display: grid;

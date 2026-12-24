@@ -1,3 +1,4 @@
+import type { AgentAccountProfile } from "../../../../shared/contracts";
 import { DuoCanvasCursors } from "../duo/DuoCanvasCursors";
 import type { SettingsDestination } from "../settings/settingsNavigation";
 import { WallpaperView } from "../skins/WallpaperView";
@@ -57,6 +58,7 @@ import { useRemarkDraft } from "../materials/useRemarkDraft";
 import { stickyNoteAtPoint } from "../notes/stickyNoteBounds";
 import { PluginCanvasCard } from "../plugins/PluginCanvasCard";
 import { TerminalCard } from "../terminal/TerminalCard";
+import { transparencyFor } from "../../../../shared/windowTransparency";
 import { PersistentTerminalCardHost } from "../terminal/PersistentTerminalCardHost";
 import { shouldTogglePixelSkinMasterView } from "../terminal/terminalShortcuts";
 import { isPixelSkinThemeId } from "../skins/skinCatalog";
@@ -221,6 +223,7 @@ interface WorkspaceCanvasProps {
   sessions: SessionSnapshot[];
   limits: LimitsSnapshot | null;
   limitsLoadState: LimitsLoadState;
+  limitAccountProfiles?: readonly Pick<AgentAccountProfile, "id" | "provider" | "name" | "limitsEnabled" | "executableOnly">[];
   plugins: InstalledPlugin[];
   browser: BrowserSnapshot;
   browserViewVisible: boolean;
@@ -1134,6 +1137,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
     const o = settings.terminalBackgroundOverrides[sessionId];
     return {
       background: o?.terminalBackground ?? settings.terminalBackground,
+      transparentSurface: transparencyFor(settings.windowTransparency, "terminal") > 0,
       backgroundBrightness: o?.terminalBackgroundBrightness ?? settings.terminalBackgroundBrightness,
       backgroundContrast: o?.terminalBackgroundContrast ?? settings.terminalBackgroundContrast,
       backgroundSaturation: o?.terminalBackgroundSaturation ?? settings.terminalBackgroundSaturation,
@@ -1430,6 +1434,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
           sessions={sessions}
           limits={limits}
           limitsLoadState={limitsLoadState}
+          limitAccountProfiles={props.limitAccountProfiles}
           plugins={plugins}
           editing={homeEditing}
           onOpenSettings={onOpenSettings}

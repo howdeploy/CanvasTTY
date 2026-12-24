@@ -41,6 +41,10 @@ This contract preserves the approved MVP concept and prevents feature ownership 
 - The named Linux keyboard preset copies terminal selection with `Ctrl+Shift+C`; Windows uses `Ctrl+C`. Both paste with `Ctrl+Shift+V`. Existing named Linux presets migrate their former `Ctrl+C` copy binding; named Windows presets migrate the mistakenly assigned `Ctrl+Shift+C` back to `Ctrl+C`. Custom presets retain their saved combinations.
 - Snapping is enabled by default and can be disabled without changing existing window bounds. Edge panning remains off by default and exposes slow/normal/fast speed. Wheel direction is configurable separately for terminal scrolling and canvas navigation; canvas inversion applies to both pan axes and historical wheel zoom. Fresh profiles pan on ordinary scroll, while migrated profiles retain ordinary wheel zoom, direction, and sensitivity.
 
+## OpenANI OS
+
+The phone opens on its home screen. A click on CanvasTTY requests access to the regular workspace. The user approves in CanvasTTY and can revoke access at any time with **Disconnect OpenANI** in the title bar or toggle local sharing in General settings. The game shows the main window with its original aspect ratio. Native dialogs and extra windows stay on the desktop. **Esc** returns to the room and **Shift + Esc** sends Escape to CanvasTTY. Switching off a virtual display keeps the real workspace open.
+
 ## Visual system
 
 - Canvas image backgrounds fill the workspace below the title bar with `cover`, preserving image proportions and permitting edge cropping. This applies to ordinary, ultrawide and all-monitor fullscreen windows without special fit modes. Backgrounds belong to the workspace element, outside the camera-transformed scene; canvas zoom and panning do not move or scale them. Resizing and OS fullscreen update background geometry through CSS using the actual workspace bounds. Built-in and imported backgrounds use the same rules.

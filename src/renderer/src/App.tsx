@@ -54,6 +54,7 @@ import {
 } from "../../shared/contracts";
 import { normalizeExternalUrl } from "../../shared/externalUrl";
 import { filterUnavailableProviders } from "../../shared/providerSelections";
+import { CANVAS_WINDOW_TYPES, transparencyFor } from "../../shared/windowTransparency";
 import { containerChoice, isContainerEnvironment } from "../../shared/containerTargets";
 import type { TerminalBackgroundId } from "../../shared/terminalBackground";
 import type { TerminalBackgroundAppearance } from "../../shared/terminalBackgroundAppearance";
@@ -93,7 +94,7 @@ import type { LimitsLoadState } from "./features/home/homeModel";
 import { markBootOnce } from "./lib/bootMarks";
 import { afterNextPaint, loadCriticalSnapshot } from "./lib/bootSequence";
 import { t } from "./lib/i18n";
-import { AGENT_PROVIDERS, LIMIT_PROVIDERS } from "./lib/providers";
+import { AGENT_PROVIDERS, LIMIT_PROVIDERS, hasConfiguredAccountCli } from "./lib/providers";
 import { updateNoticeForStatus, updateNoticeKey, type UpdateNoticeAction } from "./lib/updateNotice";
 import {
   mergeSessionSnapshots,
@@ -174,6 +175,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   confirmCloseWindow: true,
   expertSettingsEnabled: false,
   onboardingCompleted: true,
+  openAniOsEnabled: true,
   systemWindowPosition: "center",
   terminalPadding: "comfortable",
   terminalPaddingPx: 16,
@@ -181,6 +183,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   uiFont: "",
   monoFont: "",
   canvasColor: "sage",
+  windowTransparency: {},
   canvasBackground: "none",
     canvasBackgroundPaused: false,
     canvasBackgroundFit: "cover",
@@ -238,6 +241,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   acknowledgedDangerousProfiles: [],
   homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
   homeLayout: structuredClone(DEFAULT_HOME_LAYOUT),
+  homeClockDesign: "new",
   canvasRegions: [],
   stickyNotes: [],
   pluginCanvas: [],
@@ -263,6 +267,7 @@ const FALLBACK_SETTINGS: AppSettings = {
   orchestrationMaxSubagents: 8,
   defaultLaunchProfile: "auto",
   defaultLaunchProfiles: {},
+  agentAccountProfiles: [],
   providerCliOverrides: {},
   containerTargets: []
 };
@@ -514,6 +519,18 @@ export function App(): React.JSX.Element {
    */
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const applySettingsSnapshot = useCallback((updated: AppSettings): void => {
+    const profilesKey = JSON.stringify(updated.agentAccountProfiles ?? []);
+    const accountsChanged = profilesKey !== JSON.stringify(settingsRef.current.agentAccountProfiles ?? []);
+    if (accountsChanged) {
+      // A stable profile id may now name another account home: never show its old quota under the new label.
+      setLimits(null);
+      setLimitsLoadState("loading");
+      setLimitsRevision(current => current + 1);
+    }
+    settingsRef.current = updated;
+    setSettings(updated);
+  }, []);
   const pluginBrowserOpenQueueRef = useRef(new PluginBrowserOpenQueue());
   /** Non-persisted Files-card runtime (root handle + loaded listings), keyed by card id. */
   const [fileCardRuntime, setFileCardRuntime] = useState<Record<string, FileCardRuntimeState>>({});
@@ -656,21 +673,6 @@ export function App(): React.JSX.Element {
       setOnboardingOpen(true);
     }
   }, [ready, duoActive, settings.isNewProfile, settings.onboardingCompleted]);
-  const clockDesignOfferShown = useRef(false);
-  useEffect(() => {
-    if (!ready || duoActive || !settings.isNewProfile || settings.homeClockDesign === "new" || clockDesignOfferShown.current) return;
-    clockDesignOfferShown.current = true;
-    setToast(t(settings.locale, "homeClockDesignOffer"));
-    setToastAction({
-      label: t(settings.locale, "homeClockDesign"),
-      run: () => {
-        setToast(null);
-        setToastAction(null);
-        setSettingsTarget({ section: "appearance", label: "homeClockDesign" });
-        setSettingsOpen(true);
-      }
-    });
-  }, [ready, duoActive, settings.isNewProfile, settings.homeClockDesign, settings.locale]);
   // A plugin page could not reach its service because its native code or module is off: say so with the way there.
   const showPluginError = useCallback((message: string): void => {
     const notice = pluginServiceNoticeKind(message);
@@ -833,11 +835,11 @@ export function App(): React.JSX.Element {
         skippedSavedSettingsRef.current = null;
         latestSettingsSaveFailedRef.current = false;
         setSettingsWorkspace(workspaceId);
-        setSettings(next);
+        applySettingsSnapshot(next);
         return;
       }
       if (dispatchingSettingsUpdateRef.current) {
-        setSettings(next);
+        applySettingsSnapshot(next);
         return;
       }
       if (
@@ -853,12 +855,12 @@ export function App(): React.JSX.Element {
       minFallbackSettingsSequenceRef.current = settingsSaveSequenceRef.current;
       skippedSavedSettingsRef.current = null;
       latestSettingsSaveFailedRef.current = false;
-      setSettings(next);
+      applySettingsSnapshot(next);
     });
     void loadCriticalSnapshot(window.canvasTTY)
       .then((snapshot) => {
         if (!active) return;
-        setSettings(snapshot.settings);
+        applySettingsSnapshot(snapshot.settings);
         setAgentAvailability(snapshot.availability);
         setAvailabilityConfirmed(true);
         setSessions((current) => mergeSessionSnapshots(current, snapshot.sessions, removedBeforeList));
@@ -876,7 +878,7 @@ export function App(): React.JSX.Element {
       unsubscribeGitRisk();
       unsubscribeSettings();
     };
-  }, [showToast]);
+  }, [showToast, applySettingsSnapshot]);
 
   useEffect(() => {
     // Deferred until the first stable frame is on screen: the browser card's runtime (its WebContents and page
@@ -928,13 +930,14 @@ export function App(): React.JSX.Element {
     () => settings.homeLayout.some((placement) => placement.widgetId === "core.limits"),
     [settings.homeLayout]
   );
-  const homeLimitProvidersKey = settings.homeLimitProviders.join(",");
+  const homeLimitProvidersKey = `${settings.homeLimitProviders.join(",")}:${JSON.stringify(settings.agentAccountProfiles ?? [])}`;
   const homeLimitsActive = homeLimitsWidgetEnabled && settings.homeLimitProviders.length > 0;
 
   useEffect(() => {
     // Limits are not part of the first frame (HOME shows them as loading) and a read can start provider CLIs in
     // the main process: they wait for the first stable frame and skip polling entirely when limits are disabled.
     if (!surfacesMounted) return;
+    if (duoGuest) return;
     if (!homeLimitsActive) {
       setLimits(null);
       setLimitsLoadState("ready");
@@ -947,13 +950,14 @@ export function App(): React.JSX.Element {
     const refreshLimits = async (): Promise<void> => {
       if (requestRunning) return;
       requestRunning = true;
+      const profilesKey = JSON.stringify(settingsRef.current.agentAccountProfiles ?? []);
       try {
         const snapshot = await window.canvasTTY.limits.get();
-        if (!active) return;
+        if (!active || profilesKey !== JSON.stringify(settingsRef.current.agentAccountProfiles ?? [])) return;
         setLimits(snapshot);
         setLimitsLoadState("ready");
       } catch {
-        if (active) setLimitsLoadState("error");
+        if (active && profilesKey === JSON.stringify(settingsRef.current.agentAccountProfiles ?? [])) setLimitsLoadState("error");
       } finally {
         requestRunning = false;
       }
@@ -998,7 +1002,7 @@ export function App(): React.JSX.Element {
       document.removeEventListener("visibilitychange", resumeWhenVisible);
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [limitsRevision, surfacesMounted, homeLimitsActive, homeLimitProvidersKey]);
+  }, [limitsRevision, surfacesMounted, homeLimitsActive, homeLimitProvidersKey, duoGuest]);
 
   useEffect(() => {
     const recenterHome = (): void => {
@@ -1020,7 +1024,7 @@ export function App(): React.JSX.Element {
           minFallbackSettingsSequenceRef.current = sequence;
           skippedSavedSettingsRef.current = null;
           latestSettingsSaveFailedRef.current = false;
-          setSettings(updated);
+          applySettingsSnapshot(updated);
         } else if (
           sequence > minFallbackSettingsSequenceRef.current
           && (skippedSavedSettingsRef.current === null || sequence > skippedSavedSettingsRef.current.sequence)
@@ -1042,11 +1046,11 @@ export function App(): React.JSX.Element {
         skippedSavedSettingsRef.current = null;
         latestSettingsSaveFailedRef.current = false;
         if (fallback !== null) {
-          setSettings(fallback);
+          applySettingsSnapshot(fallback);
         }
       }
     }
-  }, []);
+  }, [applySettingsSnapshot]);
 
   const persistSettings = useCallback(async (patch: Partial<AppSettings>): Promise<void> => {
     const changesOverrides = "providerCliOverrides" in patch;
@@ -1145,7 +1149,9 @@ export function App(): React.JSX.Element {
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
     initial?: { initialPrompt: string; initialImagePath: string } | { resumeThreadId: string; forkConversation?: true },
-    hermesProfile?: string | null
+    hermesProfile?: string | null,
+    accountProfileId?: string,
+    accountProfileRevision?: string
   ): Promise<SessionSnapshot> => {
     const currentSettings = settingsRef.current;
     const workspace = duoWorkspace.get().reply?.state;
@@ -1175,7 +1181,7 @@ export function App(): React.JSX.Element {
               cardSize
             )
           : { x: existing.length ? Math.max(...existing.map(c=>c.position.x+c.size.width))+40 : 80, y: 80 };
-      const shared=await terminalApi.create({provider,profile,cwd,position,role});
+      const shared=await terminalApi.create({provider,profile,cwd,position,role, ...(launchOptions ? { launchOptions } : {}), ...(accountProfileId ? { accountProfileId, accountProfileRevision } : {})});
       if (duoWorkspace.get().reply?.state.workspaceId !== workspace.workspaceId) return shared;
       setActiveSessionId(shared.id);isHomeCamera.current=false;setCamera(focusCamera(shared.position,shared.size));
       return shared;
@@ -1208,7 +1214,8 @@ export function App(): React.JSX.Element {
         provider, profile, cwd, position, role, ...(launchOptions ? { launchOptions } : {}),
         ...(environment ? { environment } : {}),
         ...(provider === "hermes" && hermesProfile ? { hermesProfile } : {}),
-        ...(initial ?? {})
+        ...(initial ?? {}),
+        ...(accountProfileId ? { accountProfileId, accountProfileRevision } : {})
       });
       const sizedSession = pixelSkin ? { ...session, size: { ...cardSize } } : session;
       if (pixelSkin) window.canvasTTY.terminal.setBounds(session.id, { position, size: sizedSession.size });
@@ -1278,14 +1285,14 @@ export function App(): React.JSX.Element {
       setLaunchProvider(provider);
       return;
     }
-    if (!agentAvailability?.[provider] && !((!state || state.role === "idle")
-      && settingsRef.current.containerTargets.some(target => target.provider === provider))) {
+    if (!agentAvailability?.[provider] && !hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "launcher") && !((!state || state.role === "idle")
+      && settingsRef.current.containerTargets?.some(target => target.provider === provider))) {
       showToast(t(settings.locale, "agentCliNotFound"));
       return;
     }
     setLaunchPosition(position ?? null);
     setLaunchProvider(provider);
-  }, [agentAvailability, settings.locale, showToast]);
+  }, [agentAvailability, settings.locale, settings.agentAccountProfiles, showToast]);
 
   useEffect(() => window.canvasTTY.plugins.onOpenLauncher(({ provider }) => {
     if (provider === "terminal") void openTerminal();
@@ -1301,7 +1308,9 @@ export function App(): React.JSX.Element {
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
-    resume?: { threadId: string; cardId?: string; fork?: true }
+    resume?: { threadId: string; cardId?: string; fork?: true },
+    accountProfileId?: string,
+    accountProfileRevision?: string
   ): Promise<void> => {
     if (resume?.cardId && environment && isContainerEnvironment(environment)) {
       const state = duoWorkspace.get().reply?.state;
@@ -1313,7 +1322,7 @@ export function App(): React.JSX.Element {
       setCamera(focusCamera(card.position, card.size));
     } else {
       await createSession(provider, profile, cwd, launchPosition ?? undefined, role, launchOptions, environment,
-        resume ? { resumeThreadId: resume.threadId, forkConversation: resume.fork } : undefined, hermesProfile);
+        resume ? { resumeThreadId: resume.threadId, forkConversation: resume.fork } : undefined, hermesProfile, accountProfileId, accountProfileRevision);
     }
     setLaunchPosition(null);
     showToast(provider === "terminal" ? t(settings.locale, "terminalStarted") : `${t(settings.locale, "sessionStarted")}: ${provider}`);
@@ -2718,7 +2727,7 @@ export function App(): React.JSX.Element {
   const hostProviders = duoGuest ? duoView.reply?.state.availableProviders : undefined;
   const displaySettings = useMemo(
     () => resolveDisplaySettings(
-      hostProviders ? filterUnavailableProviders({ ...rawSettings, containerTargets: [] }, new Set(hostProviders)) : settings,
+      hostProviders ? filterUnavailableProviders({ ...rawSettings, containerTargets: [], agentAccountProfiles: [] }, new Set(hostProviders)) : settings,
       backgroundsSuspended,
       designDisabled
     ),
@@ -2738,6 +2747,7 @@ export function App(): React.JSX.Element {
     };
     window.addEventListener('canvas-duo-action',action);return()=>window.removeEventListener('canvas-duo-action',action);
   },[openTerminal,goHome,createStickyNote,cameraStore]);
+  const fullscreenHud = windowState.isMacOS && windowState.fullscreen && !windowState.openAniConnected;
   const rootClasses = useMemo(
     () => [
       "app",
@@ -2745,9 +2755,9 @@ export function App(): React.JSX.Element {
       `app--home-${appearance.homeAccentPreset}`,
       `app--canvas-${appearance.canvasColor}`,
       windowState.isMacOS ? "app--macos" : "",
-      windowState.isMacOS && windowState.fullscreen ? "app--macos-fullscreen" : ""
+      fullscreenHud ? "app--macos-fullscreen" : ""
     ].filter(Boolean).join(" "),
-    [appearance.canvasColor, appearance.homeAccentPreset, settings.palette, windowState.fullscreen, windowState.isMacOS]
+    [appearance.canvasColor, appearance.homeAccentPreset, settings.palette, fullscreenHud, windowState.isMacOS]
   );
   const closeDialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -2779,6 +2789,8 @@ export function App(): React.JSX.Element {
     window.canvasTTY.window.close();
   }, []);
 
+  const { windowTransparency } = displaySettings;
+  const translucentWindows = CANVAS_WINDOW_TYPES.filter(type => transparencyFor(windowTransparency, type) > 0).join(" ");
   const rootStyle = useMemo(
     () => {
       const customPx = Math.max(0, Math.min(48, Math.round(settings.terminalPaddingPx ?? 16)));
@@ -2790,14 +2802,17 @@ export function App(): React.JSX.Element {
             ? { y: `${Math.round(customPx * 0.65)}px`, x: `${customPx}px` }
             : { y: "8px", x: "12px" };
       return ({
+        ...Object.fromEntries(CANVAS_WINDOW_TYPES.map(type => [
+          `--window-${type}-alpha`, (100 - transparencyFor(windowTransparency, type)) / 100
+        ])),
         ...(appearance.homeAccentPreset === "custom" ? customHomeAccentStyle(appearance.homeAccentColors) : {}),
         "--ui-scale": settings.uiScale,
-        "--titlebar-height": `${canvasTitlebarHeight(windowState.isMacOS, windowState.fullscreen)}px`,
+        "--titlebar-height": `${canvasTitlebarHeight(windowState.isMacOS, fullscreenHud)}px`,
         "--terminal-padding-y": padding.y,
         "--terminal-padding-x": padding.x
       }) as React.CSSProperties;
     },
-    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.terminalPadding, settings.terminalPaddingPx, settings.uiScale, windowState.isMacOS, windowState.fullscreen]
+    [appearance.homeAccentColors, appearance.homeAccentPreset, settings.terminalPadding, settings.terminalPaddingPx, settings.uiScale, windowState.isMacOS, fullscreenHud, windowTransparency]
   );
 
   useEffect(() => {
@@ -2823,9 +2838,10 @@ export function App(): React.JSX.Element {
     return {
       ...displaySettings,
       ...(homeEditDraft ? { homeGridSize: homeEditDraft.homeGridSize, homeLayout: homeEditDraft.homeLayout } : {}),
-      homeLauncherProviders: hostProviders ?? displaySettings.homeLauncherProviders
+      homeLauncherProviders: hostProviders ?? displaySettings.homeLauncherProviders,
+      homeLimitProviders: duoGuest ? duoView.reply?.state.accounts?.limitProviders ?? [] : displaySettings.homeLimitProviders
     };
-  }, [hostProviders, homeEditDraft, displaySettings]);
+  }, [duoGuest, duoView.reply?.state.accounts?.limitProviders, hostProviders, homeEditDraft, displaySettings]);
 
   const duoCursorEnabled = duoActive
     && !duoOpen
@@ -2836,14 +2852,15 @@ export function App(): React.JSX.Element {
     && pendingTerminalUrl === null
     && handoffRemarkIds === null;
 
-  const fullscreenHud = windowState.isMacOS && windowState.fullscreen;
   const otherWindowDialogOpen = topLayerDialogOpen || usageHistoryOpen || duoOpen
     || launchProvider !== null || pendingTerminalUrl !== null || handoffRemarkIds !== null;
   const windowDialogOpen = settingsModal || otherWindowDialogOpen;
   const updateNotice = updateNoticeForStatus(updateStatus, dismissedUpdateNotice);
 
   return (
-    <div ref={setOverlayHost} className={`${rootClasses}${duoFullCanvas?" app--duo-full":""}`} style={rootStyle} data-app-skin={displaySettings.appSkin} data-appearance-font={displaySettings.appearanceFont} data-system-window-position={settings.systemWindowPosition ?? "center"}>
+    <div ref={setOverlayHost} className={`${rootClasses}${duoFullCanvas?" app--duo-full":""}`} style={rootStyle}
+      data-translucent-windows={translucentWindows || undefined} data-app-skin={displaySettings.appSkin}
+      data-appearance-font={displaySettings.appearanceFont} data-system-window-position={settings.systemWindowPosition ?? "center"}>
       <Suspense fallback={null}>
         <BrowserCanvasHud root={overlayHost} workspace={workspaceHud} topLayerDialogOpen={topLayerDialogOpen}
           onCoverageChange={setHudCoverage} />
@@ -2884,8 +2901,9 @@ export function App(): React.JSX.Element {
           backgroundsSuspended={backgroundsSuspended || designDisabled}
           mediaData={mediaData}
           sessions={sessions}
-          limits={limits}
-          limitsLoadState={limitsLoadState}
+          limits={duoGuest ? duoView.reply?.state.accounts?.limits ?? null : limits}
+          limitsLoadState={duoGuest ? (duoView.reply?.state.accounts?.limits ? "ready" : "loading") : limitsLoadState}
+          limitAccountProfiles={duoGuest ? duoView.reply?.state.accounts?.profiles ?? [] : undefined}
           plugins={plugins}
           browser={browser}
           browserViewVisible={!duoRestricted && !windowDialogOpen}
@@ -3004,6 +3022,10 @@ export function App(): React.JSX.Element {
           localAvailable={duoGuest || launchProvider === "terminal" || Boolean(launchProvider && agentAvailability?.[launchProvider])}
           projectsAvailable={personalCanvas}
           hostFolders={duoSharedFolders}
+          duoAccounts={duoView.reply?.state.role && duoView.reply.state.role !== "idle" ? {
+            workspaceId: duoView.reply.state.workspaceId ?? "", canManage: !duoGuest || duoView.reply.state.manage === true,
+            catalog: duoView.reply.state.accounts
+          } : undefined}
           onUpdateHostFolders={canManageDuoFolders ? updateDuoSharedFolders : undefined}
           hermesProfiles={hermesProfiles}
           onClose={closeLauncher}
@@ -3035,6 +3057,7 @@ export function App(): React.JSX.Element {
         />
         <SettingsPanel
           openTarget={settingsTarget}
+          windowState={windowState}
           sessions={sessions}
           open={settingsOpen}
           foreground={!otherWindowDialogOpen}
@@ -3054,7 +3077,6 @@ export function App(): React.JSX.Element {
           materialStorage={materials.snapshot.storage}
           onClose={() => setSettingsOpen(false)}
           onChange={saveSettings}
-          onSaveContainerTargets={persistSettings}
           onSaveCliOverrides={async (providerCliOverrides) => {
             try {
               await persistSettings({ providerCliOverrides });
@@ -3064,6 +3086,7 @@ export function App(): React.JSX.Element {
               return false;
             }
           }}
+          onPersist={persistSettings}
           onPreviewPlugin={previewPlugin}
           onInstallPlugin={installPlugin}
           onSearchPlugins={searchPlugins}

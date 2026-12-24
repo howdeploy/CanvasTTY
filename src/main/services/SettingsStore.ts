@@ -1,3 +1,4 @@
+import { normalizeAgentAccountProfiles } from "../../shared/agentAccountProfiles.ts";
 import { normalizeHomeTime } from "../../shared/homeTime.ts";
 import { normalizeBrowserSitePermissions, type BrowserSitePermission } from "../../shared/browserPermissions.ts";
 import { filterUnavailableProviders } from "../../shared/providerSelections.ts";
@@ -12,6 +13,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { isWallpaperId } from "../../shared/wallpaper.ts";
 import { isHomeMediaPath } from "./homeMedia.ts";
 import { normalizeBackgroundOverrides, normalizeBackgroundPresets } from "../../shared/terminalBackgroundAppearance.ts";
+import { normalizeWindowTransparency } from "../../shared/windowTransparency.ts";
 import { isTerminalBackgroundId } from "../../shared/terminalBackground.ts";
 import { DEFAULT_HERMES_PROFILE, isValidHermesProfileName } from "./hermesProfiles.ts";
 import type {
@@ -243,6 +245,7 @@ export class SettingsStore {
         || !("agentChatHistorySearchSessions" in source)
         || !("agentControlEnabled" in source)
         || !("defaultLaunchProfiles" in source)
+        || !("agentAccountProfiles" in source)
         || !("providerCliOverrides" in source)
         || !("sessionRestoreMode" in source)
         || !("terminalEngine" in source)
@@ -303,7 +306,8 @@ export class SettingsStore {
       const normalized = normalizeSettings(migratedCandidate, {
         ...this.defaults,
         useScrollWheelToZoom: true,
-        onboardingCompleted: true
+        onboardingCompleted: true,
+        homeClockDesign: "classic"
       }, this.platform, this.projectPlatform);
       // Resolve custom CLI paths before pruning and persisting the user's selections.
       if (resolveAvailability) {
@@ -423,7 +427,7 @@ export class SettingsStore {
         ? { ...updatePatch, canvasWheelOverride: defaultCanvasWheelBinding(this.platform) }
         : updatePatch;
       const nextValue = filterUnavailableProviders(
-        normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform),
+        activateAccountProfileSelections(this.value, normalizeSettings({ ...this.value, ...nextPatch }, this.value, this.platform, this.projectPlatform), nextPatch),
         this.availableProviders
       );
 
@@ -527,6 +531,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     confirmCloseWindow: true,
     expertSettingsEnabled: false,
     onboardingCompleted: false,
+    openAniOsEnabled: true,
     systemWindowPosition: "center",
     terminalPadding: "comfortable",
     terminalPaddingPx: 16,
@@ -534,6 +539,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     uiFont: "",
     monoFont: "",
     canvasColor: "sage",
+    windowTransparency: {},
     canvasBackground: "none",
     canvasBackgroundPaused: false,
     canvasBackgroundFit: "cover",
@@ -593,7 +599,9 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     apiProfiles: [],
     homeGridSize: { ...DEFAULT_HOME_GRID_SIZE },
     homeLayout: structuredClone(DEFAULT_HOME_LAYOUT),
-    homeClockDesign: "classic",
+    homeClockDesign: "new",
+    homeClockBackgroundBrightness: 100,
+    homeClockBackgroundContrast: 100,
     canvasRegions: [],
     stickyNotes: [],
     pluginCanvas: [],
@@ -619,6 +627,7 @@ function createDefaults(systemLocale: string, platform: string): AppSettings {
     orchestrationMaxSubagents: DEFAULT_ORCHESTRATION_MAX_SUBAGENTS,
     defaultLaunchProfile: "auto",
     defaultLaunchProfiles: {},
+    agentAccountProfiles: [],
     providerCliOverrides: {},
     containerTargets: []
   };
@@ -821,6 +830,9 @@ export function normalizeSettings(
     onboardingCompleted: typeof source.onboardingCompleted === "boolean"
       ? source.onboardingCompleted
       : fallback.onboardingCompleted ?? true,
+    openAniOsEnabled: typeof source.openAniOsEnabled === "boolean"
+      ? source.openAniOsEnabled
+      : fallback.openAniOsEnabled ?? true,
     systemWindowPosition: source.systemWindowPosition === "left" || source.systemWindowPosition === "right"
       ? source.systemWindowPosition
       : source.systemWindowPosition === "center"
@@ -840,11 +852,20 @@ export function normalizeSettings(
       ? source.monoFont.replace(/["';{}<>]/gu, "").trim().slice(0, 120)
       : fallback.monoFont ?? "",
     canvasColor,
+    windowTransparency: normalizeWindowTransparency(source.windowTransparency ?? fallback.windowTransparency),
     canvasBackground,
     homeAvatarWallpaper: isWallpaperId(source.homeAvatarWallpaper) ? source.homeAvatarWallpaper : null,
     homeClockWallpaper: isWallpaperId(source.homeClockWallpaper) ? source.homeClockWallpaper : null,
+    homeClockBackgroundBrightness: typeof source.homeClockBackgroundBrightness === "number" && Number.isFinite(source.homeClockBackgroundBrightness)
+      ? Math.min(100, Math.max(10, source.homeClockBackgroundBrightness)) : fallback.homeClockBackgroundBrightness ?? 100,
+    homeClockBackgroundContrast: typeof source.homeClockBackgroundContrast === "number" && Number.isFinite(source.homeClockBackgroundContrast)
+      ? Math.min(200, Math.max(0, source.homeClockBackgroundContrast)) : fallback.homeClockBackgroundContrast ?? 100,
     homeTime: normalizeHomeTime(source.homeTime),
-    homeClockDesign: source.homeClockDesign === "new" ? "new" : "classic",
+    homeClockDesign: source.homeClockDesign === "new"
+      ? "new"
+      : source.homeClockDesign === "classic"
+        ? "classic"
+        : fallback.homeClockDesign ?? "new",
     duoCursorDesign: normalizeDuoCursorDesign(source.duoCursorDesign),
     duoCursorNickname: normalizeDuoCursorNickname(source.duoCursorNickname),
     appearanceFont: source.appearanceFont === "mono" || source.appearanceFont === "serif" ? source.appearanceFont : "default",
@@ -1037,6 +1058,7 @@ export function normalizeSettings(
       ? source.defaultLaunchProfile
       : isDefaultLaunchProfile(fallback.defaultLaunchProfile) ? fallback.defaultLaunchProfile : "auto",
     defaultLaunchProfiles,
+    agentAccountProfiles: normalizeAgentAccountProfiles(source.agentAccountProfiles ?? fallback.agentAccountProfiles),
     providerCliOverrides,
     containerTargets: normalizeContainerTargets(source.containerTargets ?? fallback.containerTargets)
   };
@@ -1549,4 +1571,20 @@ function clamp(value: number, min: number, max: number): number {
 
 function isMissingFile(error: unknown): boolean {
   return Boolean(error && typeof error === "object" && "code" in error && error.code === "ENOENT");
+}
+
+/** Derive activation from the latest queued state; explicit visibility choices always win. */
+function activateAccountProfileSelections(before: AppSettings, next: AppSettings, patch: Partial<AppSettings>): AppSettings {
+  if (patch.agentAccountProfiles === undefined) return next;
+  for (const profile of next.agentAccountProfiles) {
+    const previous = before.agentAccountProfiles.find(candidate => candidate.id === profile.id && candidate.provider === profile.provider);
+    if (profile.launcherEnabled && !previous?.launcherEnabled) {
+      if (patch.homeLauncherProviders === undefined) next.homeLauncherProviders = AGENT_PROVIDERS.filter(id => id === profile.provider || next.homeLauncherProviders.includes(id));
+      if (patch.canvasLauncherItems === undefined) next.canvasLauncherItems = CANVAS_LAUNCHER_ITEMS.filter(id => id === profile.provider || next.canvasLauncherItems.includes(id));
+    }
+    if (profile.limitsEnabled && !previous?.limitsEnabled && patch.homeLimitProviders === undefined) {
+      next.homeLimitProviders = LIMIT_PROVIDERS.filter(id => id === profile.provider || next.homeLimitProviders.includes(id));
+    }
+  }
+  return next;
 }

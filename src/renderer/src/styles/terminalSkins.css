@@ -4,7 +4,7 @@
   box-shadow: 0 7px 24px rgba(0, 0, 0, .26);
 }
 .terminal-card[data-border-skin="minimal"] .terminal-card__header {
-  background: #292d33;
+  --terminal-header-fill: #292d33;
 }
 .terminal-card[data-border-skin="minimal"]:is(:focus-within, .terminal-card--selected) {
   box-shadow: 0 0 0 3px var(--primary), 0 7px 24px rgba(0, 0, 0, .26);
@@ -16,7 +16,7 @@
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .14), 0 14px 36px rgba(0, 0, 0, .28);
 }
 .terminal-card[data-border-skin="glass"] .terminal-card__header {
-  background: linear-gradient(135deg, rgba(127, 180, 195, .37), rgba(75, 82, 106, .86) 55%, rgba(183, 127, 167, .32));
+  --terminal-header-fill: linear-gradient(135deg, rgba(127, 180, 195, .37), rgba(75, 82, 106, .86) 55%, rgba(183, 127, 167, .32));
 }
 .terminal-card[data-border-skin="glass"]:is(:focus-within, .terminal-card--selected) {
   box-shadow: 0 0 0 3px var(--primary), 0 14px 36px rgba(0, 0, 0, .28);
@@ -28,7 +28,7 @@
   box-shadow: 0 0 0 1px rgba(12, 79, 86, .8), 0 0 18px rgba(62, 213, 220, .28), var(--shadow-lg);
 }
 .terminal-card[data-border-skin="cyber"] .terminal-card__header {
-  background: linear-gradient(90deg, #123c44, #202c3c 68%, #432b4b);
+  --terminal-header-fill: linear-gradient(90deg, #123c44, #202c3c 68%, #432b4b);
 }
 .terminal-card[data-border-skin="cyber"]:is(:focus-within, .terminal-card--selected) {
   box-shadow: 0 0 0 3px var(--primary), 0 0 20px rgba(62, 213, 220, .42), var(--shadow-lg);
@@ -40,7 +40,7 @@
   box-shadow: 0 0 0 1px rgba(25, 45, 55, .8), var(--shadow-lg);
 }
 .terminal-card[data-border-skin="nord"] .terminal-card__header {
-  background: linear-gradient(#526e7a, #344b58);
+  --terminal-header-fill: linear-gradient(#526e7a, #344b58);
 }
 .terminal-card[data-border-skin="nord"]:is(:focus-within, .terminal-card--selected) {
   box-shadow: 0 0 0 3px var(--primary), var(--shadow-lg);
@@ -53,7 +53,7 @@
     linear-gradient(125deg, #f0ab7c, #d28ac3 48%, #75c8d4) border-box;
 }
 .terminal-card[data-border-skin="gradient"] .terminal-card__header {
-  background: linear-gradient(110deg, #564152, #51445d 50%, #315b67);
+  --terminal-header-fill: linear-gradient(110deg, #564152, #51445d 50%, #315b67);
 }
 
 .terminal-card--attention[data-border-skin]:is(:focus-within, .terminal-card--selected) {

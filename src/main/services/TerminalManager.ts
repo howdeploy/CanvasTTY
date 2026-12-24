@@ -1,3 +1,5 @@
+import { accountProfileCli, accountProfileBaseEnvironment, assertAccountProfileContribution } from "./agentAccountProfiles.ts";
+import type { AgentAccountProfile } from "../../shared/contracts.ts";
 import { randomUUID } from "node:crypto";
 import { containerChoice, isContainerEnvironment } from "../../shared/containerTargets.ts";
 import { ContainerRuntime, markEmptyPiSession } from "./ContainerRuntime.ts";
@@ -330,6 +332,9 @@ export class TerminalManager {
   // only then. Unknown counts as off.
   private baseProtectionOn: () => boolean = () => false;
   // The model and effort of a card whose first launch runs before the card is registered (create, restore).
+  private accountProfiles: () => readonly AgentAccountProfile[] = () => [];
+  private restoredAccountProfiles: AgentAccountProfile[] = [];
+  private readonly startingAccounts = new Map<string, AgentAccountProfile>();
   private readonly startingModels = new Map<string, LaunchModelChoice>();
   private readonly initialCodexInputs = new Map<string, { prompt: string; imagePath: string }>();
   private quitting = false;
@@ -559,36 +564,43 @@ export class TerminalManager {
   }
 
   private async restoreSessionRecords(persisted: PersistedTerminalSession[], mode: SessionRestoreMode, opened?: Map<string, ManagedSession>): Promise<void> {
-    // Environments resume first, only for cards that come back at all; a card whose environment stopped comes
-    // back stopped with the plugin's reason and never runs locally instead. A card that does not come back (not
-    // restored, or a subagent whose parent is gone) leaves the saved state now: its environment is released.
-    const resumed = new Map<string, { ok: true } | { ok: false; reason: string }>();
-    const environments = this.environments;
-    if (environments) {
-      const restorable = new Set(restorableRecords(persisted, mode, (id) => this.sessions.has(id)).map((record) => record.id));
-      await Promise.all(persisted.map(async (record) => {
-        if (!record.environment || isContainerEnvironment(record.environment) || !environments.available(record.environment)) return;
-        if (!restorable.has(record.id)) {
-          if (!this.sessions.has(record.id)) await environments.release(record.environment, record.id, { keepData: true, reason: "closed" });
-          return;
-        }
-        if (record.lastState !== "running") return;
-        resumed.set(record.id, await environments.resume(record.environment, record.id));
-      }));
+    const batchProfiles = persisted.flatMap(record => record.accountProfile ? [structuredClone(record.accountProfile)] : []);
+    this.restoredAccountProfiles.push(...batchProfiles);
+    try {
+      // Environments resume first, only for cards that come back at all; a card whose environment stopped comes
+      // back stopped with the plugin's reason and never runs locally instead. A card that does not come back (not
+      // restored, or a subagent whose parent is gone) leaves the saved state now: its environment is released.
+      const resumed = new Map<string, { ok: true } | { ok: false; reason: string }>();
+      const environments = this.environments;
+      if (environments) {
+        const restorable = new Set(restorableRecords(persisted, mode, (id) => this.sessions.has(id)).map((record) => record.id));
+        await Promise.all(persisted.map(async (record) => {
+          if (!record.environment || isContainerEnvironment(record.environment) || !environments.available(record.environment)) return;
+          if (!restorable.has(record.id)) {
+            if (!this.sessions.has(record.id)) await environments.release(record.environment, record.id, { keepData: true, reason: "closed" });
+            return;
+          }
+          if (record.lastState !== "running") return;
+          resumed.set(record.id, await environments.resume(record.environment, record.id));
+        }));
+      }
+      // Then parents come first; a subagent whose owning session is gone restores
+      // as nothing, since its parent's runtime state no longer exists.
+      const steps = planSessionRestore(persisted, mode, {
+        liveCards: [...this.sessions.values()].map(({ metadata, extras }) => ({
+          id: metadata.id, provider: metadata.provider, cwd: metadata.cwd, environment: extras.environment
+        })),
+        isLiveSession: (id) => this.sessions.has(id),
+        environmentAvailable: (environment, record) => resumed.get(record.id)?.ok ?? this.environmentUsable(environment),
+        launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
+      });
+      for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id), opened);
+      this.drainRestoreQueue();
+      await this.persistSessions();
+    } finally {
+      const owned = new Set(batchProfiles);
+      this.restoredAccountProfiles = this.restoredAccountProfiles.filter(profile => !owned.has(profile));
     }
-    // Then parents come first; a subagent whose owning session is gone restores
-    // as nothing, since its parent's runtime state no longer exists.
-    const steps = planSessionRestore(persisted, mode, {
-      liveCards: [...this.sessions.values()].map(({ metadata, extras }) => ({
-        id: metadata.id, provider: metadata.provider, cwd: metadata.cwd, environment: extras.environment
-      })),
-      isLiveSession: (id) => this.sessions.has(id),
-      environmentAvailable: (environment, record) => resumed.get(record.id)?.ok ?? this.environmentUsable(environment),
-      launchOptionsAvailable: (options) => this.unavailableLaunchPlugins(options).length === 0
-    });
-    for (const step of steps) this.restorePersistedSession(step, resumed.get(step.record.id), opened);
-    this.drainRestoreQueue();
-    await this.persistSessions();
   }
 
   // Register every card before starting PTYs: a quit during slow startup must save the whole workspace.
@@ -830,6 +842,16 @@ export class TerminalManager {
    * New agents receive role-scoped connections. Existing sessions are
    * not re-spawned, so their environment stays as it was at launch.
    */
+  /** Includes every saved home before restore starts its first process. */
+  accountProfilesForIsolation(): readonly AgentAccountProfile[] {
+    return [...this.restoredAccountProfiles, ...this.startingAccounts.values(),
+      ...[...this.sessions.values()].flatMap(session => session.metadata.accountProfile ? [session.metadata.accountProfile] : [])];
+  }
+
+  configureAccountProfiles(profiles: () => readonly AgentAccountProfile[]): void {
+    this.accountProfiles = profiles;
+  }
+
   setControlConnection(connection: ControlConnection | null): void {
     this.controlConnection = connection ? { ...connection } : null;
   }
@@ -894,6 +916,21 @@ export class TerminalManager {
       throw new Error("Parent terminal session does not exist.");
     }
 
+    let accountProfile: AgentAccountProfile | undefined;
+    if (request.accountProfileId !== undefined) {
+      if (typeof request.accountProfileId !== "string" || origin !== "person" || request.provider === "terminal" || request.environment) {
+        throw new LaunchRefusal("Account profiles are selected by the person for local agent sessions only.");
+      }
+      const selected = this.accountProfiles().find((p) => p.id === request.accountProfileId && p.provider === request.provider && p.launcherEnabled);
+      if (!selected) throw new LaunchRefusal("The selected account profile is missing or disabled. Choose a profile again.");
+      accountProfile = structuredClone(selected);
+    } else if (origin === "subagent" && request.parentSessionId) {
+      const parent = this.sessions.get(request.parentSessionId)?.metadata.accountProfile;
+      if (parent?.provider === request.provider) accountProfile = structuredClone(parent);
+    }
+    if (accountProfile && request.environment) {
+      throw new LaunchRefusal("A local account profile cannot be combined with a plugin environment.");
+    }
     const delegated = origin === "subagent" || control.ownerPluginId !== undefined;
     const launchOptions = this.launchPipeline
       ? this.launchPipeline.normalizeOptions(request.provider, request.launchOptions, origin === "subagent" ? { delegated: true } : undefined)
@@ -921,6 +958,7 @@ export class TerminalManager {
       id,
       revision: 0,
       provider: request.provider,
+      ...(accountProfile ? { accountProfile } : {}),
       profile: request.profile,
       title: request.title?.trim() || defaultTitle(request.provider, request.cwd, hermesProfile),
       titleCustomized: Boolean(request.title?.trim()),
@@ -944,6 +982,7 @@ export class TerminalManager {
     const contributed = (Boolean(launchOptions) || Boolean(environmentChoice) || this.policyApplies(request.provider)) && !awaitMeasuredGrid;
     this.startingModels.set(id, modelChoice);
     if (hermesProfile) this.startingHermesProfiles.set(id, hermesProfile);
+    if (accountProfile) this.startingAccounts.set(id, accountProfile);
     if (request.initialPrompt && request.initialImagePath) {
       this.initialCodexInputs.set(id, { prompt: request.initialPrompt, imagePath: request.initialImagePath });
     }
@@ -958,6 +997,7 @@ export class TerminalManager {
     } finally {
       this.startingModels.delete(id);
       this.startingHermesProfiles.delete(id);
+      this.startingAccounts.delete(id);
       this.startingOwners.delete(id);
     }
     setEditorBindings(metadata, launched.nativeEditor);
@@ -1042,7 +1082,7 @@ export class TerminalManager {
       if (!options.resume || !threadId || !canResumeThreadById(provider) || typeof options.container.target !== "string"
         || role !== "agent" || profile !== "normal" || session.extras.ownerPluginId
         || (previous && (!isContainerEnvironment(previous) || previous.kind !== options.container.target))
-        || session.extras.environmentChoice || session.extras.options || session.metadata.hermesProfile) {
+        || session.extras.environmentChoice || session.extras.options || session.metadata.hermesProfile || session.metadata.accountProfile) {
         throw new LaunchRefusal("Choose a stopped agent card in the same project and a valid conversation id.");
       }
       const bound = previous ?? this.containers.bind(options.container.target, provider, cwd, false);
@@ -1908,6 +1948,7 @@ export class TerminalManager {
       id: descriptor.id,
       revision: 0,
       provider: descriptor.provider,
+      ...(descriptor.accountProfile ? { accountProfile: structuredClone(descriptor.accountProfile) } : {}),
       profile: descriptor.profile,
       title: descriptor.title,
       titleCustomized: descriptor.titleCustomized,
@@ -1996,6 +2037,7 @@ export class TerminalManager {
       && (Boolean(extras.options) || Boolean(extras.environment) || this.policyApplies(descriptor.provider));
     if (directoryReady && !awaitMeasuredGrid && !contributed && !queued) {
       try {
+        if (metadata.accountProfile) this.startingAccounts.set(descriptor.id, metadata.accountProfile);
         this.startingModels.set(descriptor.id, { ...(metadata.model !== undefined ? { model: metadata.model } : {}),
           ...(metadata.effort !== undefined ? { effort: metadata.effort } : {}) });
         if (metadata.hermesProfile) this.startingHermesProfiles.set(descriptor.id, metadata.hermesProfile);
@@ -2019,6 +2061,7 @@ export class TerminalManager {
         } finally {
           this.startingModels.delete(descriptor.id);
           this.startingHermesProfiles.delete(descriptor.id);
+          this.startingAccounts.delete(descriptor.id);
         }
         setEditorBindings(metadata, launched.nativeEditor);
         process = launched.process;
@@ -2371,6 +2414,7 @@ export class TerminalManager {
       args: planned.args,
       env: planned.env,
       profile,
+      namedAccount: Boolean((this.startingAccounts.get(id) ?? this.sessions.get(id)?.metadata.accountProfile)?.homePath),
       ...(grant ? { grantedPrivate: [grant] } : {})
     });
     this.releaseIsolation(id);
@@ -2412,16 +2456,26 @@ export class TerminalManager {
     isolated = false,
     shellResume?: NestedCodexSession
   ): PlannedSpawn | { failure: LaunchFailure } {
-    const providerCli = provider === "terminal" ? undefined : this.providerClis.get(provider);
+    const selectedAccount = this.startingAccounts.get(id) ?? this.sessions.get(id)?.metadata.accountProfile;
+    if (selectedAccount && (selectedAccount.provider !== provider || environmentWrapped)) {
+      throw new LaunchRefusal("A local account profile cannot be used with another provider or a remote environment.");
+    }
+    const providerCli = provider === "terminal" ? undefined
+      : selectedAccount ? accountProfileCli(this.providerClis, selectedAccount) : this.providerClis.get(provider);
     if (providerCli?.state === "unavailable") return { failure: providerCli };
     // The person's environment: a plain shell the person starts keeps all of it but CanvasTTY's own credentials; their
     // own agent cards also lose admin keys; a delegated card (a subagent, or any card a plugin started, plain shell
     // included, since its owner drives it) gets only an allowlist (ambientProviderKeys.ts). Every launch builder below
     // reads this, never process.env; what a launch sets explicitly is added on top.
     const delegated = this.isDelegated(id, role);
-    const baseEnvironment = provider === "terminal" && !delegated
-      ? shellEnvironment(terminalEnvironment())
-      : agentEnvironment(terminalEnvironment(), { delegated });
+    const inheritedEnvironment = {
+      ...(provider === "terminal" && !delegated
+        ? shellEnvironment(terminalEnvironment())
+        : agentEnvironment(terminalEnvironment(), { delegated })),
+    };
+    const baseEnvironment = selectedAccount
+      ? accountProfileBaseEnvironment(selectedAccount, inheritedEnvironment, this.platform)
+      : inheritedEnvironment;
     // What decides whether Claude's lifecycle hooks may go over HTTP (ClaudeHttpHooks.ts): where and how it runs.
     const claudeHttp = provider === "claude" && providerCli?.state === "available" ? {
       executable: providerCli.executable,
@@ -2474,6 +2528,7 @@ export class TerminalManager {
         : this.agentBrowser?.prepareLaunch({
           terminalSessionId: id,
           provider,
+          ...(providerCli?.state === "available" ? { providerCli } : {}),
           cwd,
           ...(hermesHomeDirectory ? { hermesHomeDirectory } : {}),
           ...(agentRuntime?.claudeChannel ? { claudeChannel: agentRuntime.claudeChannel.helper } : {}),
@@ -2537,6 +2592,9 @@ export class TerminalManager {
         && profileAvailable(provider, "acceptEdits", false));
       // A plugin may add to the person's environment, never replace what the core sets for this launch.
       const contributedEnvironment = contribution?.env ?? {};
+      if (selectedAccount && !selectedAccount.executableOnly && contribution) {
+        assertAccountProfileContribution(selectedAccount, contribution, this.platform);
+      }
       const coreNames = new Set([...Object.keys(providerEnvironment), ...Object.keys(launch.environment ?? {})].map((key) => envKey(key)));
       const collision = Object.keys(contributedEnvironment).find((key) => coreNames.has(envKey(key)));
       if (collision) {

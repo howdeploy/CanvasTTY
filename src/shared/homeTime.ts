@@ -4,12 +4,42 @@ export interface HomeTimer {
   id: string; label: string; durationMs: number; remainingMs: number;
   endsAt: number | null; status: "idle" | "running" | "paused";
 }
-export interface HomeTimeSettings { clocks: HomeClock[]; timers: HomeTimer[]; hour12: boolean; showSeconds: boolean }
+export type HomeClockRightPanel = "timers" | "stats" | "both";
+export interface HomeClockStatsConfig {
+  pcUptime: boolean;
+  canvasUptime: boolean;
+  longestAgentSession: boolean;
+  activeAgents: boolean;
+}
+export interface HomeTimeSettings {
+  clocks: HomeClock[];
+  timers: HomeTimer[];
+  hour12: boolean;
+  showSeconds: boolean;
+  showDate: boolean;
+  showTimers: boolean;
+  centerClock: boolean;
+  rightPanel: HomeClockRightPanel;
+  stats: HomeClockStatsConfig;
+}
 export const MAX_HOME_CLOCKS = 6;
 export const MAX_HOME_TIMERS = 8;
 export const MAX_TIMER_MS = 7 * 24 * 60 * 60 * 1000;
+export function defaultHomeClockStats(): HomeClockStatsConfig {
+  return { pcUptime: true, canvasUptime: true, longestAgentSession: true, activeAgents: true };
+}
 export function defaultHomeTime(): HomeTimeSettings {
-  return { clocks: [{ id: "local", label: "", timeZone: "local" }], timers: [], hour12: false, showSeconds: false };
+  return {
+    clocks: [{ id: "local", label: "", timeZone: "local" }],
+    timers: [],
+    hour12: false,
+    showSeconds: false,
+    showDate: true,
+    showTimers: false,
+    centerClock: true,
+    rightPanel: "timers",
+    stats: defaultHomeClockStats()
+  };
 }
 export function validTimeZone(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 100) return false;
@@ -35,8 +65,25 @@ export function normalizeHomeTime(value: unknown): HomeTimeSettings {
     timers.push({ id: timer.id, label: label(timer.label), durationMs: timer.durationMs,
       remainingMs: status === "idle" ? timer.durationMs : remainingMs, endsAt: running ? timer.endsAt : null, status });
   }
-  return { clocks: clocks.length ? clocks : defaultHomeTime().clocks, timers,
-    hour12: source.hour12 === true, showSeconds: source.showSeconds === true };
+  const rawStats = source.stats && typeof source.stats === "object" ? source.stats as Record<string, unknown> : {};
+  const rightPanel: HomeClockRightPanel = source.rightPanel === "stats" || source.rightPanel === "both" ? source.rightPanel : "timers";
+  const hasTimers = timers.length > 0;
+  return {
+    clocks: clocks.length ? clocks : defaultHomeTime().clocks,
+    timers,
+    hour12: source.hour12 === true,
+    showSeconds: source.showSeconds === true,
+    showDate: source.showDate !== false,
+    showTimers: typeof source.showTimers === "boolean" ? source.showTimers : hasTimers,
+    centerClock: typeof source.centerClock === "boolean" ? source.centerClock : !hasTimers,
+    rightPanel,
+    stats: {
+      pcUptime: rawStats.pcUptime !== false,
+      canvasUptime: rawStats.canvasUptime !== false,
+      longestAgentSession: rawStats.longestAgentSession !== false,
+      activeAgents: rawStats.activeAgents !== false
+    }
+  };
 }
 export function timerRemaining(timer: HomeTimer, now: number): number {
   return timer.status === "running" ? Math.max(0, timer.endsAt! - now) : timer.remainingMs;
@@ -53,6 +100,17 @@ export function formatTimer(ms: number): string {
   const seconds = Math.ceil(Math.max(0, ms) / 1000);
   const hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds % 3600 / 60);
   return `${hours ? `${hours}:` : ""}${hours ? String(minutes).padStart(2, "0") : minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+export function formatUptimeDuration(ms: number, ru: boolean): string {
+  const totalSeconds = Math.floor(Math.max(0, ms) / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (days > 0) return ru ? `${days}д ${hours}ч ${minutes}м` : `${days}d ${hours}h ${minutes}m`;
+  if (hours > 0) return ru ? `${hours}ч ${String(minutes).padStart(2, "0")}м` : `${hours}h ${String(minutes).padStart(2, "0")}m`;
+  if (minutes > 0) return ru ? `${minutes}м ${String(seconds).padStart(2, "0")}с` : `${minutes}m ${String(seconds).padStart(2, "0")}s`;
+  return ru ? `${seconds}с` : `${seconds}s`;
 }
 export function formatHomeClock(clock: HomeClock, now: Date, locale: string, options: Pick<HomeTimeSettings, "hour12" | "showSeconds">): { time: string; date: string; period: string } {
   const zone = clock.timeZone === "local" ? {} : { timeZone: clock.timeZone };

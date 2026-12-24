@@ -70,3 +70,5 @@ export function setHomeLimitProviderEnabled(
 export function homeLauncherColumnCount(providers: readonly AgentProviderId[]): number {
   return providers.length + 3;
 }
+
+export { hasConfiguredAccountCli } from "../../../shared/agentAccountProfiles.ts";

@@ -1,3 +1,4 @@
+import { accountProfileHome, accountProfileCli } from "./services/agentAccountProfiles.ts";
 import { acceptDuoInvitation } from "./services/DuoInvitation";
 import { WallpaperRegistry } from "./services/WallpaperRegistry";
 import "./stdio";
@@ -112,10 +113,13 @@ import { markMainBoot, mainBootMarks } from "./bootMarks";
 import { attachEditContextMenu } from "./editContextMenu";
 import { createQuitConfirmation, macApplicationMenuTemplate, startupMenuTemplate } from "./macApplicationMenu";
 import { configureCanvasLinkStartup, installCanvasLink } from "./services/canvasLink";
+import { configureOpenAniOs } from "./plugins/openani-os";
+import { createLocalOpenAniController, type LocalOpenAniController } from "./plugins/openani-os/local";
 import { connectedLaunchEnvironment } from "../agent-runtime/launch-environment.mjs";
 
 Object.assign(process.env, connectedLaunchEnvironment(process.env));
-configureCanvasLinkStartup(app);
+const openAniOs = configureOpenAniOs();
+if (!openAniOs) configureCanvasLinkStartup(app);
 
 // The separate local build keeps even a direct Finder launch on the same disk.
 const isLocalHomeLab = app.isPackaged && ["CanvasTTY Live Home Lab", "canvastty-live-home-lab"].includes(app.getName());
@@ -136,7 +140,16 @@ if (process.env.CANVASTTY_USER_DATA_DIR) {
   // Keep unpackaged dev builds in a dedicated persistent profile separate from release CanvasTTY.
   app.setPath("userData", join(app.getPath("appData"), "CanvasTTY-Dev"));
 }
-const skipSessionReopen = process.argv.includes("--no-reopen") || process.env.CANVASTTY_NO_REOPEN === "1";
+const skipSessionReopen = !!openAniOs || process.argv.includes("--no-reopen") || process.env.CANVASTTY_NO_REOPEN === "1";
+const isSmokeRun = Boolean(
+  process.env.CANVASTTY_SMOKE_TEST === "1"
+  || process.env.CANVASTTY_BROWSER_SMOKE_URL
+  || process.env.CANVASTTY_PROVIDER_SMOKE
+  || process.env.CANVASTTY_CLI_RESOLUTION_SMOKE === "1"
+  || process.env.CANVASTTY_DUO_LAB_OUTPUT
+  || process.env.CANVASTTY_HOME_LAB_SMOKE_OUTPUT
+);
+const canShareLocalOpenAni = !openAniOs && !isLocalLab && !isSmokeRun;
 
 function hasRestoreHeadroom(): boolean {
   if (process.platform !== "linux") return true;
@@ -199,7 +212,7 @@ protocol.registerSchemesAsPrivileged([
 const BROWSER_ENGINE_OPEN_TIMEOUT_MS = 20_000;
 let mainWindow: BrowserWindow | null = null;
 function receiveDuoLink(raw: unknown): void {
-  if (!acceptDuoInvitation(raw)) return;
+  if (openAniOs || !acceptDuoInvitation(raw)) return;
   const window=mainWindow;
   if (window && !window.isDestroyed()) {
     window.webContents.send(IPC.duoInvitation);
@@ -222,7 +235,7 @@ async function showCompanionBrowser():Promise<{title:string;url:string}> {
   const window = mainWindow;
   if (!window || window.isDestroyed() || window.webContents.isDestroyed() || !browserService) throw new Error("Window unavailable");
   if (browserRequests.size) throw new Error("Browser is opening");
-  window.show(); window.focus();
+  if (!openAniOs) { window.show(); window.focus(); }
   await new Promise<void>((resolve,reject) => {
     const id=randomUUID(), timer=setTimeout(()=>{browserRequests.delete(id);reject(new Error("Browser display timeout"));},12000);
     browserRequests.set(id,{resolve,reject,timer});window.webContents.send(IPC.evenG2BrowserRequest,id);
@@ -280,9 +293,14 @@ let observeMainWindowState: ((window: BrowserWindow | null) => void) | null = nu
 // the user asked for a quit and there is no failure left to report.
 let mainWindowClosing = false;
 let attentionNotifications: AttentionNotifications | null = null;
+let localOpenAni: LocalOpenAniController | null = null;
+let openAniSettingEnabled: () => boolean = () => true;
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
-if (!hasSingleInstanceLock) app.quit();
+if (!hasSingleInstanceLock) {
+  if (openAniOs) openAniOs.fail("busy");
+  else app.quit();
+}
 
 /**
  * Creates the shell window. Nothing is loaded into it here: startApplication loads
@@ -296,14 +314,15 @@ function createWindow(): BrowserWindow {
   markMainBoot("windowCreateStart");
   const window = new BrowserWindow({
     icon: appIcon,
-    width: 1440,
-    height: 900,
+    width: openAniOs?.size.width ?? 1620,
+    height: openAniOs?.size.height ?? 1000,
     minWidth: 920,
     minHeight: 620,
-    show: true,
-    ...mainWindowChromeOptions(),
+    show: !openAniOs,
+    ...(openAniOs ? { frame: false, useContentSize: true, skipTaskbar: true, resizable: false } : mainWindowChromeOptions()),
     backgroundColor: "#aaa7a2",
     webPreferences: {
+      ...(openAniOs ? { offscreen: true, backgroundThrottling: false } : {}),
       preload: join(__dirname, "../preload/index.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
@@ -311,7 +330,8 @@ function createWindow(): BrowserWindow {
     }
   });
   mainWindow = window;
-  if (app.isPackaged && !process.env.CANVASTTY_DUO_LAB_OUTPUT) app.setAsDefaultProtocolClient("canvasduo");
+  openAniOs?.attach(window);
+  if (!openAniOs && app.isPackaged && !process.env.CANVASTTY_DUO_LAB_OUTPUT) app.setAsDefaultProtocolClient("canvasduo");
   markMainBoot("windowCreated");
   observeMainWindowState?.(window);
   appSurfaceReady = false;
@@ -342,7 +362,7 @@ function createWindow(): BrowserWindow {
     preventMouseBindings: false,
     captureMacEditShortcuts: process.platform === "darwin"
   });
-  attachEditContextMenu(window.webContents, () => editMenuLocale(),
+  if (!openAniOs) attachEditContextMenu(window.webContents, () => editMenuLocale(),
     (template, contents) => Menu.buildFromTemplate(template).popup({ window: BrowserWindow.fromWebContents(contents) ?? undefined }));
   // Crash recovery: a dead renderer must never leave the user staring at a
   // blank window. The application surface is reloaded in place — the same entry
@@ -373,7 +393,7 @@ function createWindow(): BrowserWindow {
     // macOS keeps the application and its PTYs alive after the red close button.
     // Keep their parser/renderer too: destroying it stalls output at backpressure
     // and rebuilds every terminal and skin when the Dock reopens the window.
-    if (process.platform === "darwin" && !shutdownRunning && !shutdownComplete) {
+    if (!openAniOs && process.platform === "darwin" && !shutdownRunning && !shutdownComplete) {
       event.preventDefault();
       // Hiding a BrowserWindow while macOS native fullscreen is active leaves
       // the user stranded on an empty black fullscreen Space. Exit fullscreen first.
@@ -771,6 +791,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       notifications.forget(payload.id);
     }
   }, providerClis, agentBrowserBridge ?? undefined, agentRuntimeBridge ?? undefined, settings.get().agentLifecycleHooksEnabled);
+  terminalManager.configureAccountProfiles(() => settings.get().agentAccountProfiles);
   if (process.platform === "linux") {
     terminalManager.configureCodexSessionLauncher({
       command: process.execPath,
@@ -785,7 +806,12 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   terminalManager.setKeyboardShortcuts(settings.get().shortcuts);
   // The operating-system isolation layer (Settings → Agents → Agent isolation) and YOLO only where the person
   // acknowledged it: both decided here, in the main process, for every launch whoever asks for it.
-  terminalManager.configureIsolation(new AgentIsolation({ userDataPath, enabled: () => settings.get().agentIsolation === "on" }));
+  terminalManager.configureIsolation(new AgentIsolation({ userDataPath, enabled: () => settings.get().agentIsolation === "on",
+    accountHomes: () => [...settings.get().agentAccountProfiles, ...terminalManager!.accountProfilesForIsolation()].flatMap(profile => {
+      if (profile.executableOnly) return [];
+      try { return [accountProfileHome(profile)]; } catch { return []; }
+    })
+  }));
   terminalManager.configureYoloAcknowledgement((provider) => settings.get().acknowledgedDangerousProfiles.includes(provider as AgentProviderId));
   // OpenCode's auto profile runs shell commands without asking only while base protection guards them.
   terminalManager.configureBaseProtection(() => settings.get().baseProtectionEnabled);
@@ -841,10 +867,11 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
         !isProviderId(args.provider) || args.provider === "terminal" || providerClis?.get(args.provider).state !== "unavailable")
     },
     containerTargets: () => settings.get().containerTargets,
-    cli: (provider) => providerClis?.get(provider).state ?? null,
+    cli: (provider, account) => account?.provider === provider
+      ? accountProfileCli(providerClis!, account).state : providerClis?.get(provider).state ?? null,
     models: (provider) => providerModels.peek(provider),
     checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
-    limits: () => limitsService?.peek() ?? null,
+    limits: (account) => limitsService?.peekForAccount(account) ?? null,
     launchContributors: () => pluginManager?.launchContributors() ?? [],
     containment: () => terminalManager?.containment() === true
   };
@@ -925,8 +952,8 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       },
       // The CLI's create takes no plugin launch options, so none are listed.
       openShell: providerDirectorySources.openShell,
-      providers: () => listAgentProviders({ openShell: providerDirectorySources.openShell, cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
-        models: providerDirectorySources.models, containerTargets: providerDirectorySources.containerTargets }),
+      providers: (account) => listAgentProviders({ openShell: providerDirectorySources.openShell, cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
+        models: providerDirectorySources.models, containerTargets: providerDirectorySources.containerTargets }, [], account),
       checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
       spawnSubagent: (request) => agentControlService.spawn({ parentSessionId: request.parentSessionId, provider: request.provider,
         ...(request.target !== undefined ? { target: request.target } : {}),
@@ -967,6 +994,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     await terminalManager.restorePersistedSessions();
   }
   limitsService = new LimitsService(providerClis, app.getVersion(), {
+    accountProfiles: () => settings.get().agentAccountProfiles,
     ...(process.platform === "win32"
       ? { resolveCodexProxy: (url: string) => session.defaultSession.resolveProxy(url) }
       : {})
@@ -984,7 +1012,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
           return Promise.resolve({ fetchedAt: Date.now(), providers: [] });
         }
         const enabled = new Set(currentSettings.homeLimitProviders);
-        return limitsService!.getProviders(providers.filter((provider) => enabled.has(provider)));
+        return limitsService!.getDefaultProviders(providers.filter((provider) => enabled.has(provider)));
       }
     },
     createCollector: (state) => new LocalUsageCollector(homedir(), state, process.env)
@@ -1036,6 +1064,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     getMainWindow: () => mainWindow
   });
   registerIpc(ipc, {
+    providerClis,
     pixelSkinPacks,
     wallpapers,
     duoDiagnostic:event=>diagnostics.record(event.code ? "warn":"info","duo",event.stage,event),
@@ -1081,6 +1110,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       // Awaited so the renderer's settings.update resolves with the endpoint live
       // (the launch dialog enables it right before launching an orchestrator).
       await applyAgentControlSetting(next.agentControlEnabled);
+      await localOpenAni?.setEnabled(next.openAniOsEnabled);
       agentBrowserBridge?.setEnabled(next.browserAgentAccess);
       browserService?.setRestoreTabs(next.browserRestoreTabs).catch((error: unknown) => {
         console.warn("CanvasTTY browser tab restore setting could not be applied.", error);
@@ -1128,7 +1158,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     mobileRoot: app.isPackaged ? join(process.resourcesPath, "mobile-web") : join(app.getAppPath(), "integrations/mobile/dist"),
     providerAvailability: () => providerCliAvailability(providerClis!),
     speechWorker: app.isPackaged ? join(process.resourcesPath,"companion/asr_worker.py") : join(app.getAppPath(),"src/main/services/companion/asr_worker.py"),
-    limits: async () => withoutAccountScope(await limitsService!.get()), openBrowser: showCompanionBrowser
+    limits: async () => withoutAccountScope(await limitsService!.getDefault()), openBrowser: showCompanionBrowser
   });
   await evenG2.load();
   const assertCompanionSender = (event: Electron.IpcMainInvokeEvent):void => {
@@ -1156,7 +1186,15 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     ...(status.type === "downloading" ? { percent: status.percent } : {})
   }));
   registerUpdateIpc(ipc, update, settings, terminalManager, () => mainWindow);
-  if (process.platform === "darwin") {
+  openAniSettingEnabled = () => settings.get().openAniOsEnabled;
+  if (canShareLocalOpenAni) {
+    localOpenAni = createLocalOpenAniController(
+      () => mainWindow,
+      () => editMenuLocale(),
+      error => diagnostics.record("warn", "openani", "unavailable", { error })
+    );
+  }
+  if (!openAniOs && process.platform === "darwin") {
     checkUpdatesFromMenu = () => {
       const window = mainWindow;
       if (!appSurfaceReady || !window || window.isDestroyed() || window.webContents.isDestroyed()) {
@@ -1184,7 +1222,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       installedLocale = locale;
     };
   }
-  if (app.isPackaged && !isLocalLab) {
+  if (!openAniOs && app.isPackaged && !isLocalLab) {
     updateTimer = setTimeout(() => {
       if (update.status().type !== "idle") return;
       void update.check().catch(error => console.warn("Automatic update check failed:", error));
@@ -1347,13 +1385,17 @@ async function startApplication(): Promise<void> {
     ipcGate?.settle();
     if (surface.status === "rejected") throw surface.reason;
     appSurfaceReady = true;
+    if (canShareLocalOpenAni) {
+      void localOpenAni?.setEnabled(openAniSettingEnabled());
+    }
     diagnostics.record("info", "startup", "ready", { marks: mainBootMarks() });
     installMacMenu?.();
     if (pendingMenuUpdateCheck) {
       pendingMenuUpdateCheck = false;
       checkUpdatesFromMenu?.();
     }
-    await runStartupSmokes(window);
+    if (openAniOs) openAniOs.ready();
+    else await runStartupSmokes(window);
   } catch (error) {
     // A load aborted by that same close surfaces here as ERR_FAILED or
     // "Object has been destroyed" — a normal exit, not a startup failure.
@@ -1363,7 +1405,8 @@ async function startApplication(): Promise<void> {
       return;
     }
     diagnostics.record("error", "startup", "failed", { error, marks: mainBootMarks() });
-    if (startupWindow) await showStartupFailure(startupWindow, error);
+    if (openAniOs) openAniOs.fail("startup");
+    else if (startupWindow) await showStartupFailure(startupWindow, error);
     else {
       const detail = error instanceof Error ? error.stack ?? error.message : String(error);
       console.error("CanvasTTY could not create its startup window.", error);
@@ -1456,6 +1499,7 @@ if (hasSingleInstanceLock) {
   void app.whenReady()
     .then(() => {
       markMainBoot("appReady");
+      if (openAniOs && process.platform === "darwin") app.dock?.hide();
       const menu = Menu.getApplicationMenu();
       if (menu) Menu.setApplicationMenu(Menu.buildFromTemplate(startupMenuTemplate(menu, process.platform === "darwin" ? () => requestMacQuit("en") : undefined)));
       // Register before creating/loading any renderer: its URLLoaderFactory snapshots
@@ -1467,6 +1511,7 @@ if (hasSingleInstanceLock) {
       return startApplication();
     })
     .catch((error) => {
+      if (openAniOs) { openAniOs.fail("startup"); return; }
       const detail = error instanceof Error ? error.stack ?? error.message : String(error);
       console.error("CanvasTTY could not create its startup window.", error);
       dialog.showErrorBox("CanvasTTY startup failed", detail);
@@ -1474,7 +1519,7 @@ if (hasSingleInstanceLock) {
     });
 
   app.on("activate", () => {
-    if (!app.isReady() || shutdownRunning || shutdownComplete) return;
+    if (openAniOs || !app.isReady() || shutdownRunning || shutdownComplete) return;
     if (process.platform === "darwin" && mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
@@ -1486,6 +1531,7 @@ if (hasSingleInstanceLock) {
   // raising the running window has to happen here — otherwise the user clicks
   // the app again and nothing at all appears to happen.
   app.on("second-instance", (_event, argv) => {
+    if (openAniOs) return;
     for(const arg of argv)if(arg.startsWith("canvasduo://"))receiveDuoLink(arg);
     const window = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
     if (!window) {
@@ -1514,7 +1560,7 @@ app.on("before-quit", (event) => {
   });
 });
 app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
+  if (openAniOs || process.platform !== "darwin") app.quit();
 });
 // Crash diagnostics: a lost GPU or utility child is logged with its reason; the
 // window itself recovers through render-process-gone in createWindow.
@@ -1540,6 +1586,7 @@ async function shutdownServices(): Promise<void> {
     }
   };
   diagnostics.record("info", "application", "shutdown.started");
+  await finish("openani", () => localOpenAni?.close());
   await finish("attention notifications", () => attentionNotifications?.dispose());
   await finish("mascot", () => mascotManager?.dispose());
   await finish("chat history", () => agentChatHistory?.dispose());
@@ -1572,6 +1619,7 @@ async function shutdownServices(): Promise<void> {
 }
 
 async function openPluginWindow(pluginId: string, contributionId: string, reuse = false): Promise<void> {
+  if (openAniOs) throw new Error("Separate plugin windows are unavailable inside OpenANI OS.");
   if (!pluginManager) throw new Error("Plugin manager is not ready.");
   const contribution = pluginManager.contribution(pluginId, contributionId);
   if (contribution.kind !== "window") throw new Error("Plugin contribution is not a separate window.");
@@ -1605,7 +1653,7 @@ async function openPluginWindow(pluginId: string, contributionId: string, reuse 
   });
   pluginWindows.set(window, pluginId);
   pluginWindowContributions.set(window, contributionId);
-  attachEditContextMenu(window.webContents, () => editMenuLocale(),
+  if (!openAniOs) attachEditContextMenu(window.webContents, () => editMenuLocale(),
     (template, contents) => Menu.buildFromTemplate(template).popup({ window: BrowserWindow.fromWebContents(contents) ?? undefined }));
   window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   window.webContents.on("will-navigate", (event, url) => {

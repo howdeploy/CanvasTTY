@@ -1,0 +1,16 @@
+{
+  "apiVersion": 1,
+  "id": "com.example.canvas-appearance",
+  "name": "Canvas background demo",
+  "version": "1.0.0",
+  "description": "Background-only transparency for a plugin's own canvas app.",
+  "permissions": [],
+  "contributions": [{
+    "id": "panel",
+    "kind": "canvas-app",
+    "title": "Canvas background demo",
+    "entry": "index.html",
+    "defaultSize": { "width": 440, "height": 280 },
+    "minSize": { "width": 280, "height": 200 }
+  }]
+}

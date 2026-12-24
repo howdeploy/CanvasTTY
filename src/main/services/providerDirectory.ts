@@ -1,5 +1,5 @@
 import { availableProfiles, type LaunchProfile } from "../../shared/autoMode.ts";
-import type { AgentProviderId, LimitsSnapshot, PluginLaunchField, ProviderLimitsSnapshot } from "../../shared/contracts.ts";
+import type { AgentAccountProfile, AgentProviderId, LimitsSnapshot, PluginLaunchField, ProviderLimitsSnapshot } from "../../shared/contracts.ts";
 import { AGENT_PROVIDERS, PROVIDER_CAPABILITIES } from "../../shared/contracts.ts";
 import { PROVIDER_LABELS } from "../../shared/providerCatalog.ts";
 import type { ContainerTarget } from "../../shared/containerTargets.ts";
@@ -57,10 +57,10 @@ export interface ProviderDirectorySources {
     resolve(args: Record<string, unknown>, cwd?: string): Promise<Pick<ContainerTarget, "id" | "provider" | "cwd"> | undefined>;
   };
   /** "available" / "unavailable" from the provider CLI registry; null when there is none. */
-  cli(provider: AgentProviderId): "available" | "unavailable" | null;
+  cli(provider: AgentProviderId, account?: AgentAccountProfile): "available" | "unavailable" | null;
   containerTargets?(): readonly ContainerTarget[];
   /** The cached usage-limits snapshot, or null; must not start a read. */
-  limits(): LimitsSnapshot | null;
+  limits(account?: AgentAccountProfile): LimitsSnapshot | null;
   /** Why this model would not start (its CLI lists models and not this one), or null; may wait for a first listing. */
   checkModel?(provider: AgentProviderId, model: string): Promise<string | null>;
   /** The models this provider's CLI listed (cached; must not wait for the CLI). */
@@ -79,8 +79,8 @@ const NOTE = "Pass one of these ids as spawn_agent.provider; profiles lists the 
 /** A plugin tool whose name says it picks routes or accounts for a launch. */
 const LAUNCH_OPTION_TOOL = /__(?:list_routes|pick_route|list_accounts|pick_account)$/;
 
-export async function listAgentProviders(sources: ProviderDirectorySources, pluginTools: readonly string[] = []): Promise<ProviderDirectory> {
-  const directory = listProviderDirectory(sources, pluginTools);
+export async function listAgentProviders(sources: ProviderDirectorySources, pluginTools: readonly string[] = [], account?: AgentAccountProfile): Promise<ProviderDirectory> {
+  const directory = listProviderDirectory(sources, pluginTools, account);
   const workspace = await sources.openShell?.list();
   if (workspace) {
     directory.openShell = workspace;
@@ -93,9 +93,9 @@ export async function listAgentProviders(sources: ProviderDirectorySources, plug
   return directory;
 }
 
-export function listProviderDirectory(sources: ProviderDirectorySources, pluginTools: readonly string[] = []): ProviderDirectory {
+export function listProviderDirectory(sources: ProviderDirectorySources, pluginTools: readonly string[] = [], account?: AgentAccountProfile): ProviderDirectory {
   let limits: LimitsSnapshot | null = null;
-  try { limits = sources.limits(); } catch { limits = null; }
+  try { limits = sources.limits(account); } catch { limits = null; }
   const byProvider = new Map<string, ProviderLimitsSnapshot>((limits?.providers ?? []).map((entry) => [entry.provider, entry]));
   const targets = sources.containerTargets?.().filter(target => target.allowAgents) ?? [];
   let contributors: ReturnType<NonNullable<ProviderDirectorySources["launchContributors"]>> = [];
@@ -105,7 +105,7 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
   const providers = AGENT_PROVIDERS.map((id): ProviderDirectoryEntry => {
     const capabilities = PROVIDER_CAPABILITIES[id];
     let cli: "available" | "unavailable" | null;
-    try { cli = sources.cli(id); } catch { cli = null; }
+    try { cli = sources.cli(id, account); } catch { cli = account?.provider === id ? "unavailable" : null; }
     const installed = cli === null ? null : cli === "available";
     const containerTargets = targets.filter(target => target.provider === id).map(target => target.id);
     const subagent = capabilities.send && capabilities.observe;

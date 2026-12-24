@@ -4,7 +4,8 @@ import type { AppSettings, BrowserSnapshot, InstalledPlugin, MaterialsSnapshot }
 export const DUO_SETTINGS_KEYS = [
   'canvasRegions','stickyNotes','fileCards','pluginCanvas','browserCanvas',
   'homeLayout','homeGridSize','homeTime','homeAvatarWallpaper','homeClockWallpaper','homeClockFont','homeClockDesign',
-  'palette','appSkin','appearanceFont','canvasBackground','canvasBackgroundPaused','canvasBackgroundFit','canvasColor','pattern',
+  'homeClockBackgroundBrightness','homeClockBackgroundContrast',
+  'palette','appSkin','appearanceFont','canvasBackground','canvasBackgroundPaused','canvasBackgroundFit','canvasColor','pattern','windowTransparency',
   'mediaPath','mediaFit','homeAccentPreset','homeAccentColors',
   'terminalBorderSkin','terminalBackground','terminalBackgroundBrightness','terminalBackgroundContrast',
   'terminalBackgroundSaturation','terminalBackgroundPaused','terminalBackgroundSpeed','terminalBackgroundScale',

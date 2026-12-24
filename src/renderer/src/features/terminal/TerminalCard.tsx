@@ -103,6 +103,7 @@ interface TerminalCardProps {
   borderSkin: TerminalBorderSkinId;
   skinAnimationEnabled?: boolean;
   background: TerminalBackgroundId;
+  transparentSurface?: boolean;
   backgroundsSuspended?: boolean;
   backgroundBrightness: number;
   backgroundContrast: number;
@@ -209,6 +210,7 @@ function TerminalCardView({
   shortcuts,
   borderSkin: selectedBorderSkin,
   background,
+  transparentSurface = false,
   backgroundsSuspended = false,
   skinAnimationEnabled = true,
   backgroundBrightness,
@@ -442,7 +444,7 @@ function TerminalCardView({
     Object.assign(snapshot.style, {
       position: "absolute", left: `${screen.offsetLeft}px`, top: `${screen.offsetTop}px`,
       pointerEvents: "none", zIndex: "4", overflow: "hidden",
-      backgroundColor: "var(--terminal-background, #202430)"
+      backgroundColor: "var(--terminal-transition-fill, var(--terminal-background, #202430))"
     });
     // cloneNode copies DOM rows, but canvas pixels must be copied before disposing WebGL.
     const canvases = snapshot.querySelectorAll("canvas");
@@ -871,7 +873,7 @@ function TerminalCardView({
         fontSize: 14,
         lineHeight: 1.2,
         scrollbackLines: 5_000,
-        theme: terminalTheme(palette, pixelSkinTheme, hasAsciiBackground),
+        theme: terminalTheme(palette, pixelSkinTheme, hasAsciiBackground || transparentSurface),
         asciiReadable: hasAsciiBackground && backgroundReadability,
         readabilityStrength: backgroundReadabilityStrength / 100,
         isMacOS: window.canvasTTY.window.isMacOS,
@@ -988,7 +990,7 @@ function TerminalCardView({
       // count) are proposed API in xterm; without this flag findNext throws and
       // the counter never leaves 0/0. The flag only unlocks that surface.
       allowProposedApi: true,
-      theme: terminalTheme(palette, pixelSkinTheme, hasAsciiBackground),
+      theme: terminalTheme(palette, pixelSkinTheme, hasAsciiBackground || transparentSurface),
       // OSC 8 hyperlinks are handled by xterm itself rather than WebLinksAddon.
       // Without an explicit handler, xterm shows its own confirm() prompt and
       // attempts window.open(), bypassing CanvasTTY's link destination chooser.
@@ -1343,7 +1345,8 @@ function TerminalCardView({
   }, [session.id, terminalEngine, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength, lifecycle]);
 
   useEffect(() => {
-    const nextTheme = terminalTheme(palette, pixelSkinTheme, hasAsciiBackground);
+    // Let CSS paint a single translucent fill beneath both terminal engines.
+    const nextTheme = terminalTheme(palette, pixelSkinTheme, hasAsciiBackground || transparentSurface);
     ghosttySurfaceRef.current?.setTheme(
       nextTheme,
       hasAsciiBackground && backgroundReadability,
@@ -1354,7 +1357,7 @@ function TerminalCardView({
       terminal.options.theme = nextTheme;
       terminal.refresh(0, terminal.rows - 1);
     }
-  }, [palette, pixelSkinTheme, hasAsciiBackground, backgroundReadability, backgroundReadabilityStrength]);
+  }, [palette, pixelSkinTheme, hasAsciiBackground, transparentSurface, backgroundReadability, backgroundReadabilityStrength]);
 
   useEffect(() => {
     const terminal = terminalRef.current;
@@ -2040,6 +2043,7 @@ function TerminalCardView({
               {visibleTitle}
             </strong>
           )}
+          {(session.accountProfile ?? session.accountProfileBadge) && <span className="terminal-card__account-profile" title={`${t(locale, "accountProfileSession")}: ${(session.accountProfile ?? session.accountProfileBadge)!.name}`}>{(session.accountProfile ?? session.accountProfileBadge)!.name}</span>}
           {!summaryMode && <DuoTerminalParticipants sessionId={session.id} locale={locale} />}
           {session.role === "orchestrator" && (
             <span className="terminal-card__role" title={t(locale, "orchestratorRoleNote")}>{t(locale, "roleOrchestrator")}</span>
@@ -2089,13 +2093,15 @@ function TerminalCardView({
       </header>
       <div className={`terminal-card__surface${hasAsciiBackground ? " terminal-card__surface--ascii" : ""}${hasAsciiBackground && backgroundReadability ? " terminal-card__surface--ascii-readable" : ""}`} data-suspended={!surfaceIsLive(lifecycle)} ref={terminalHost}>
         {hasAsciiBackground && (
-          <Suspense fallback={null}>
-            <AsciiTerminalBackground scene={background} brightness={backgroundBrightness} contrast={backgroundContrast} saturation={backgroundSaturation}
-              paused={backgroundPaused || backgroundsSuspended} hidden={backgroundsSuspended} speed={backgroundSpeed} scale={backgroundScale}
-              pauseOnOutput={backgroundPauseOnOutput} outputActivity={backgroundOutputActivity} synchronized={backgroundSynchronized}
-              focusDimming={backgroundFocusDimming} focused={focused}
-              offsetX={backgroundOffsetX} offsetY={backgroundOffsetY} live={surfaceIsLive(lifecycle)} />
-          </Suspense>
+          <div className="terminal-card__backdrop" aria-hidden="true">
+            <Suspense fallback={null}>
+              <AsciiTerminalBackground scene={background} brightness={backgroundBrightness} contrast={backgroundContrast} saturation={backgroundSaturation}
+                paused={backgroundPaused || backgroundsSuspended} hidden={backgroundsSuspended} speed={backgroundSpeed} scale={backgroundScale}
+                pauseOnOutput={backgroundPauseOnOutput} outputActivity={backgroundOutputActivity} synchronized={backgroundSynchronized}
+                focusDimming={backgroundFocusDimming} focused={focused}
+                offsetX={backgroundOffsetX} offsetY={backgroundOffsetY} live={surfaceIsLive(lifecycle)} />
+            </Suspense>
+          </div>
         )}
       </div>
       {/* The frame stays visible in summary mode; only the terminal surface is suspended. */}
@@ -2305,8 +2311,8 @@ function TerminalCardView({
   );
 }
 
-function terminalTheme(palette: PaletteId, pixelSkin: string | null = null, ascii = false): { background: string; foreground: string; cursor: string; selectionBackground: string } {
-  const background = pixelSkin || ascii ? "#00000000" : palette === "night" ? "#171a24" : "#202430";
+function terminalTheme(palette: PaletteId, pixelSkin: string | null = null, transparent = false): { background: string; foreground: string; cursor: string; selectionBackground: string } {
+  const background = pixelSkin || transparent ? "#00000000" : palette === "night" ? "#171a24" : "#202430";
   return {
     background,
     foreground: "#f7f4ec",

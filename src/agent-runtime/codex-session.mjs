@@ -108,6 +108,7 @@ export function sessionArguments(args) {
 class CodexResumeError extends Error {
   constructor(stage, reason) {
     super(`CanvasTTY could not prepare the private Codex session (${stage}: ${reason}).`);
+    this.timedOut = reason === "timed out" || reason === "workspace routing discovery timed out";
   }
 }
 
@@ -184,7 +185,8 @@ async function withPrivateServer(socket, signal, operation) {
   const wait = (send) => new Promise((resolveResult, reject) => {
     if (signal.aborted) return reject(new CodexResumeError(stage, "cancelled"));
     if (connectionError) return reject(connectionError);
-    const timer = setTimeout(() => finish(new CodexResumeError(stage, "timed out")), 15_000);
+    // Let Codex return its own 15-second workspace routing error before our deadline.
+    const timer = setTimeout(() => finish(new CodexResumeError(stage, "timed out")), stage === "account/read" ? 20_000 : 15_000);
     const finish = (error, result) => {
       clearTimeout(timer);
       pending = undefined;
@@ -199,6 +201,10 @@ async function withPrivateServer(socket, signal, operation) {
     try { message = JSON.parse(data); } catch { fail("invalid response"); return; }
     if (!message || typeof message !== "object" || Array.isArray(message)) { fail("invalid response"); return; }
     if (message.id !== nextId || "method" in message) return;
+    if (stage === "account/read" && message.error?.message === "workspace routing discovery timed out") {
+      pending?.(new CodexResumeError(stage, "workspace routing discovery timed out"));
+      return;
+    }
     if ("error" in message) fail(stage === "thread/resume"
       && message.error?.message === `thread ${requestedThread} already has an active writer`
       ? "conversation is already open in another Codex process" : "request rejected");
@@ -240,12 +246,21 @@ async function withPrivateServer(socket, signal, operation) {
 }
 
 async function prepareResume(socket, configuration, signal, reconnect = false) {
-  if (!configuration.resumeThread || (!reconnect && !configuration.permissionKeys.size)) return;
+  if (reconnect && !configuration.resumeThread) return false;
   return withPrivateServer(socket, signal, async request => {
     if (reconnect) {
       const loaded = await request("thread/loaded/list", {});
       return Array.isArray(loaded?.data) && loaded.data.includes(configuration.resumeThread);
     }
+    // Warm the private server's routing cache before the TUI makes its fatal startup request.
+    try {
+      await request("account/read", { refreshToken: false });
+    } catch (error) {
+      if (signal.aborted || !error?.timedOut) throw error;
+      console.error("CanvasTTY: Codex account lookup timed out. Retrying once...");
+      await request("account/read", { refreshToken: false });
+    }
+    if (!configuration.resumeThread || !configuration.permissionKeys.size) return;
     const result = await request("config/read", { cwd: configuration.cwd, includeLayers: false });
     const config = result?.config;
     const params = { threadId: configuration.resumeThread, excludeTurns: true };
@@ -530,6 +545,10 @@ export async function selfCheck() {
           connection.write(frame({ method: "configWarning", params: {} }));
           connection.write(frame({ id: 999, result: {} }));
           if (scenario === "rejected") { connection.write(frame({ id: message.id, error: { message: "PRIVATE SERVER DETAIL" } })); continue; }
+          if (scenario === "retry" && message.method === "account/read" && received.length === 3) {
+            connection.write(frame({ id: message.id, error: { message: "workspace routing discovery timed out" } }));
+            continue;
+          }
           if (scenario === "writer-conflict" && message.method === "thread/resume") {
             connection.write(frame({ id: message.id, error: { message: `thread ${message.params.threadId} already has an active writer` } }));
             continue;
@@ -555,7 +574,7 @@ export async function selfCheck() {
       prepareResume(socket, configuration, new AbortController().signal)]);
     assert.equal(requests.length, 2, "each resume has its own WebSocket");
     for (const received of requests) {
-      assert.deepEqual(received.map(value => value.method), ["initialize", "initialized", "config/read", "thread/resume"]);
+      assert.deepEqual(received.map(value => value.method), ["initialize", "initialized", "account/read", "config/read", "thread/resume"]);
       assert.deepEqual(received.at(-1).params, { threadId: thread, excludeTurns: true, approvalPolicy: "on-request",
         approvalsReviewer: "auto_review", sandbox: "workspace-write", config: { sandbox_workspace_write: { writable_roots: ["/other"] } } });
     }
@@ -585,11 +604,15 @@ export async function selfCheck() {
         return true;
       });
     }
-    const beforeSkipped = requests.length;
+    mode = "retry";
     await prepareResume(socket, sessionArguments([]), new AbortController().signal);
+    assert.deepEqual(requests.at(-1).map(value => value.method), ["initialize", "initialized", "account/read", "account/read"]);
+    mode = "success";
     await prepareResume(socket, sessionArguments(["resume", thread]), new AbortController().signal);
+    assert.deepEqual(requests.at(-1).map(value => value.method), ["initialize", "initialized", "account/read"]);
+    const beforeCancelled = requests.length;
     await assert.rejects(prepareResume(socket, configuration, AbortSignal.abort()), /cancelled/);
-    assert.equal(requests.length, beforeSkipped, "new, unchanged and cancelled sessions do not connect");
+    assert.equal(requests.length, beforeCancelled);
     assert.deepEqual(fixtureErrors, []);
     assert.ok(!codexSessionFailure(new Error("PRIVATE SERVER DETAIL")).includes("PRIVATE SERVER DETAIL"));
   } finally {

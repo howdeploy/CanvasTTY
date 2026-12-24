@@ -32,7 +32,7 @@
 }
 .terminal-card[data-border-skin="cybercore"] .terminal-card__header {
   color: #e9f9ff;
-  background: linear-gradient(180deg, #24516a 0, #162c40 8%, #0d1725 46%, #18364a 94%, #2ed0ef 100%);
+  --terminal-header-fill: linear-gradient(180deg, #24516a 0, #162c40 8%, #0d1725 46%, #18364a 94%, #2ed0ef 100%);
   box-shadow: inset 0 2px #8ef5ff8c, inset 0 -3px #07131e;
 }
 .terminal-card[data-border-skin="cybercore"] .terminal-card__actions button {
@@ -69,7 +69,7 @@
 }
 .terminal-card[data-border-skin="titanium"] .terminal-card__header {
   color: #f4f8fb;
-  background: linear-gradient(180deg, #d1dfeb 0, #879bb2 4%, #526982 13%, #26364c 48%, #384f69 88%, #101a28 100%);
+  --terminal-header-fill: linear-gradient(180deg, #d1dfeb 0, #879bb2 4%, #526982 13%, #26364c 48%, #384f69 88%, #101a28 100%);
   box-shadow: inset 0 2px #eff8ffd1, inset 0 -3px #101c2b;
 }
 .terminal-card[data-border-skin="titanium"] .terminal-card__actions button {
@@ -112,7 +112,7 @@
 }
 .terminal-card[data-border-skin="retro"] .terminal-card__header {
   color: #25231f;
-  background: linear-gradient(180deg, #fff5de 0, #e9d9b9 12%, #c3ad88 88%, #8b785d 100%);
+  --terminal-header-fill: linear-gradient(180deg, #fff5de 0, #e9d9b9 12%, #c3ad88 88%, #8b785d 100%);
   box-shadow: inset 0 2px #fffdf0, inset 0 -3px #7a6b57;
 }
 .terminal-card[data-border-skin="retro"] .terminal-card__actions button {

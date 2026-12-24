@@ -126,6 +126,12 @@ The MCP/ACP block in Agents → Hooks has independent, off-by-default switches f
 
 Kimi has its own opt-in ACP transport (`kimiAcpEnabled`), independent of Claude MCP and Grok ACP and off by default. `kimi-acp.mjs` and `grok-acp.mjs` share `acp-client.mjs`: tasks use `session/prompt`, answers stream through `session/update`, and permission requests wait for the person's numbered choice in the card. Kimi runs `kimi acp`, checks the existing login, restores the requested session through ACP, and applies the launch's model and permission mode through protocol methods. Unsupported TUI launch options fail explicitly rather than being ignored. Disabling Kimi ACP revokes task delivery immediately without falling back to TUI injection; enabling it applies to new or restarted cards. The Kimi card uses CanvasTTY's text interface while ACP is enabled.
 
+## OpenANI OS
+
+The built-in [local bridge](../src/main/plugins/openani-os/local.ts) shares the regular main window with local game clients when `openAniOsEnabled` is on (enabled by default in General settings). It publishes a private `openani-os-session.json` in the profile. A Unix socket or local Windows pipe carries the stream. `OA-CONNECT 2 <token>` only requests a prompt. CanvasTTY sends `OA-WAIT` and asks the user in a native dialog. Only explicit approval enables `OA-OS 2` and the session. A disconnect ends the grant and leaves the application and its terminals running. CanvasLink and OpenANI use the same presentation source, so enabling CanvasLink disconnects OpenANI.
+
+The game sends one [validated JSON command](../src/shared/openAniOs.ts) per line. Each batch contains up to 32 events. The active display requests up to 60 fps, a visible secondary display 8 fps and an inactive stream 0. Only the interactive view delivers input. `paste` goes through the focused terminal. Each `OA-FRAME width height x y w h` line precedes exactly `w × h × 4` raw BGRA bytes. A new size or resumed subscription starts with a full frame. Subsequent frames can carry damage rectangles. Only one write and one pending image are retained. The [older stdio protocol](../src/main/plugins/openani-os/index.ts) remains available for legacy isolated clients.
+
 ## Renderer boundaries
 
 `App.tsx` is the orchestration boundary. It loads settings/sessions, subscribes to main-process events, and coordinates dialogs and persistence. Feature components do not call unrelated feature APIs.

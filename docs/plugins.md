@@ -546,6 +546,39 @@ The current installer intentionally rejects private repositories, GitHub `/tree/
 
 Browsing and searching the showcase work without an account through GitHub's public search API. Signing in is optional and only raises GitHub's search limits; when the anonymous limit is reached, CanvasTTY shows when to try again. The optional showcase sign-in uses GitHub's OAuth device flow. Build maintainers can [register an OAuth App and enable Device Flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app), then store its public client ID in the `CANVASTTY_GITHUB_CLIENT_ID` GitHub Actions repository variable. Official builds bake in that value when configured; local builds can use `GITHUB_OAUTH_CLIENT_ID` or `CANVASTTY_GITHUB_CLIENT_ID`, and either variable can also override the bundled value at runtime. No client secret is shipped or required. Sign-in opens GitHub in CanvasTTY's built-in Browser by default and offers the system browser as an explicit fallback. Without a client ID the UI reports that OAuth is unavailable, while direct repository inspection and installation continue to work. Signing out removes the encrypted local session; revoke the OAuth grant separately under [GitHub application settings](https://github.com/settings/applications) when needed.
 
+## Canvas background transparency
+
+**Settings → Appearance → Theme & canvas → Window background transparency**
+has a shared slider and separate tiles for terminals, HOME widgets, the browser,
+files, materials, notes and plugin cards. A value of 0% keeps the normal surface,
+and 100% removes its fill. **Reset to 0%** restores the normal background for
+just that group, even when the shared value is higher. Set a group's slider to
+the shared percentage to follow it again. **Reset all** clears all overrides
+and restores 0% for every window.
+The host leaves page contents, terminal glyphs and media intact.
+
+In a supported `canvas-app`, `context.capabilities?.canvasAppearance` is `true` and
+`host.canvas.setAppearance({ backgroundAlpha: 0.35 })` changes the background of that
+card only. Alpha must be a finite number from 0 (transparent) to 1 (user setting).
+The host multiplies the user-selected background alpha by the plugin's value.
+With 50% transparency and a plugin alpha of 0.4, the final background is 20% opaque.
+The host paints the header and body once, including summary mode. Text, buttons,
+window borders, shadows and hit testing are unchanged.
+Make the plugin document's own `html` and `body` backgrounds transparent to see the canvas.
+Use the host's dark `color-scheme` on the plugin document too. Chromium can otherwise
+give a differently themed iframe an opaque backing even with transparent CSS backgrounds.
+
+The setting belongs to the mounted canvas card, survives iframe reloads, and resets
+when the card is closed and recreated. Plugins can use their existing storage permission
+to save a preference and reapply it on startup. A value of 1 restores the user's setting.
+No additional permission is needed. There is no target ID or access to another card.
+HOME widgets, separate windows and mascot frames do not support this method. Native
+embedded application content is not made transparent by this API.
+
+Check both the capability and `host.canvas?.setAppearance` before showing a control;
+older hosts lack this API. See `examples/plugins/canvas-appearance` for a static example
+with an opaque fallback and no native code or network permission.
+
 ## Author checklist
 
 - Use only structured host data and explicit loading/unavailable/error states.

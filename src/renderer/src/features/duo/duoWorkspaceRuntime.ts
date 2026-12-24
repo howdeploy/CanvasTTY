@@ -51,9 +51,9 @@ export const duoWorkspace = {
 export function useDuoWorkspace(): View { return useSyncExternalStore(duoWorkspace.subscribe, duoWorkspace.get); }
 export function useDuoConnection(): View { return useSyncExternalStore(duoWorkspace.subscribe, () => connection); }
 export function duoSession(card: DuoCard): SessionSnapshot {
-  const key = JSON.stringify([card.title, card.provider, card.position, card.size, card.running, card.revision, card.control, card.nativeEditor, card.role, card.status, card.turnCompleted]);
+  const key = JSON.stringify([card.title, card.provider, card.position, card.size, card.running, card.revision, card.control, card.nativeEditor, card.role, card.status, card.turnCompleted, card.accountProfile]);
   const old = sessions.get(card.id); if (old?.key === key) return old.session;
-  const session: SessionSnapshot = { id: card.id, revision: card.revision ?? 1, provider: card.provider as ProviderId, profile: "normal", title: card.title, titleCustomized: true, cwd: "", position: card.position, size: card.size, role: card.role ?? "agent", status: card.status ?? (card.running ? "idle" : "done"), turnCompleted: card.turnCompleted, startedAt: 0, exitCode: card.running ? null : 0, failureDetails: null, buffer: "", nativeEditor: card.nativeEditor };
+  const session: SessionSnapshot = { id: card.id, revision: card.revision ?? 1, provider: card.provider as ProviderId, profile: "normal", title: card.title, titleCustomized: true, cwd: "", position: card.position, size: card.size, role: card.role ?? "agent", status: card.status ?? (card.running ? "idle" : "done"), turnCompleted: card.turnCompleted, startedAt: 0, exitCode: card.running ? null : 0, failureDetails: null, buffer: "", ...(card.accountProfile ? { accountProfileBadge: card.accountProfile } : {}), nativeEditor: card.nativeEditor };
   sessions.set(card.id, { key, session }); return session;
 }
 const guest = (): boolean => view.reply?.state.role === "guest";
@@ -95,8 +95,12 @@ export function duoTerminalTransport(local: CanvasTTYApi["terminal"]): CanvasTTY
   };
   const create: CanvasTTYApi["terminal"]["create"] = async request => {
     requireConnection();
+    if (request.accountProfileId && !view.reply?.state.accounts) throw new Error("This Duo host does not support named profiles.");
+    if (guest() && request.launchOptions) throw new Error("Plugin launch options must be selected by the host.");
     const reply = await duoWorkspace.command({
       action: "create",
+      ...(request.launchOptions ? { launchOptions: request.launchOptions } : {}),
+      ...(request.accountProfileId ? { accountProfileId: request.accountProfileId, accountProfileRevision: request.accountProfileRevision } : {}),
       provider: request.provider,
       profile: request.profile,
       cwd: request.cwd,
@@ -104,6 +108,7 @@ export function duoTerminalTransport(local: CanvasTTYApi["terminal"]): CanvasTTY
       x: request.position.x,
       y: request.position.y
     });
+    requireConnection();
     const created = reply.snapshot?.cards.find(c => c.id === reply.snapshot?.createdId);
     if (!created) throw new Error("Shared terminal was not confirmed by the host.");
     return duoSession(created);

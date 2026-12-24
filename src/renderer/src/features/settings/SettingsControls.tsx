@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from "react";
+import type { LocaleId } from "../../../../shared/contracts";
 import { UiIcon } from "../../components/UiIcon";
+import { useListboxPopover } from "../../lib/useListboxPopover";
 
 export interface SlidingIndicatorState {
   ready: boolean;
@@ -279,6 +281,40 @@ export function SettingSelect({
     >
       {children}
     </select>
+  );
+}
+
+/** Options describe values and labels only. The popup renders CanvasTTY buttons. */
+export function SettingDropdown<T extends string>({ locale, value, ariaLabel, disabled = false, onChange, children }: {
+  locale: LocaleId;
+  value: T;
+  ariaLabel: string;
+  disabled?: boolean;
+  onChange(value: T): void;
+  children: ReactElement<{ value: T; children: ReactNode }, "option">[];
+}): React.JSX.Element {
+  const { id, open, close, rootProps, triggerProps, menuProps } = useListboxPopover(locale, disabled);
+  const selected = children.find(item => item.props.value === value);
+  return (
+    <div {...rootProps} className={open ? "setting-dropdown setting-dropdown--open" : "setting-dropdown"}>
+      <button {...triggerProps} className="setting-dropdown__trigger" aria-label={ariaLabel} aria-describedby={`${id}-value`}>
+        <span id={`${id}-value`} className="setting-dropdown__value">{selected?.props.children}</span>
+        <span className="setting-dropdown__chevron" aria-hidden="true"><UiIcon name="chevron" size="1em" /></span>
+      </button>
+      <div {...menuProps} className="setting-dropdown__popover setting-dropdown__list" aria-label={ariaLabel}>
+        {children.map(({ props }) => {
+          const active = props.value === value;
+          return (
+            <button key={props.value} type="button" role="option" aria-selected={active} tabIndex={-1}
+              className={active ? "setting-dropdown__option setting-dropdown__option--active" : "setting-dropdown__option"}
+              onClick={() => { onChange(props.value); close(true); }}>
+              <span>{props.children}</span>
+              {active && <UiIcon name="done" size="0.95em" />}
+            </button>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 

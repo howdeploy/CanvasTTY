@@ -1,3 +1,4 @@
+import type { AvailableProviderCli } from "../providerCliRegistry.ts";
 import type { AgentGateway } from "./AgentGateway.ts";
 import { ProviderLaunchAdapters } from "./ProviderLaunch.ts";
 import type { PreparedProviderLaunch, ProviderLaunchOptions, StdioHelperLaunch } from "./ProviderLaunch.ts";
@@ -7,6 +8,7 @@ import { AGENT_BROWSER_ENV, type AgentProvider } from "./protocol.ts";
 export { AGENT_BROWSER_ENV } from "./protocol.ts";
 
 export interface PrepareAgentBrowserLaunchInput {
+  providerCli?: AvailableProviderCli;
   claudeChannel?: StdioHelperLaunch;
   terminalSessionId: string;
   provider: AgentProvider;
@@ -74,7 +76,7 @@ export class AgentBrowserBridge implements AgentBrowserLaunchCoordinator {
     // Browser access off: no canvastty_browser and no browser capability, but a session that gets canvastty_agents
     // (orchestrators, plugin tools) still gets it; that server has its own capability and gateway.
     if (!this.gateway.isEnabled) return input.includeOrchestration || input.claudeChannel ? this.prepareOrchestrationOnly(input) : null;
-    const { environment, claudeChannel, hermesHomeDirectory, ...agent } = input;
+    const { environment, claudeChannel, hermesHomeDirectory, providerCli, ...agent } = input;
     const capability = this.gateway.registerAgent(agent);
     let providerLaunch;
     try {
@@ -83,6 +85,7 @@ export class AgentBrowserBridge implements AgentBrowserLaunchCoordinator {
         ...(claudeChannel ? { claudeChannel } : {}),
         ...(input.includeOrchestration ? { orchestration: true } : {}),
         ...(input.orchestrationTools ? { orchestrationTools: input.orchestrationTools } : {}),
+        ...(input.providerCli ? { providerCli: input.providerCli } : {}),
         ...(input.accountHome ? { accountHome: input.accountHome } : {}),
         ...(environment ? { environment } : {})
       });
@@ -109,7 +112,8 @@ export class AgentBrowserBridge implements AgentBrowserLaunchCoordinator {
       ...(input.hermesHomeDirectory !== undefined ? { hermesHomeDirectory: input.hermesHomeDirectory } : {}),
       ...(input.claudeChannel ? { claudeChannel: input.claudeChannel } : {}),
       ...(input.orchestrationTools ? { orchestrationTools: input.orchestrationTools } : {}),
-      ...(input.accountHome ? { accountHome: input.accountHome } : {}),
+      ...(input.providerCli ? { providerCli: input.providerCli } : {}),
+        ...(input.accountHome ? { accountHome: input.accountHome } : {}),
       ...(input.environment ? { environment: input.environment } : {})
     });
     return this.launchWith(providerLaunch, "", connectionId, () => undefined, {});

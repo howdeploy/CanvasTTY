@@ -9,7 +9,7 @@
 .mascot-settings__item button { flex: none; padding: 8px 12px; border-radius: 4px; color: var(--text); background: color-mix(in srgb, var(--primary) 22%, var(--surface-soft)); cursor: pointer; }
 .mascot-settings__item button:disabled { opacity: .48; cursor: not-allowed; }
 .mascot-settings .pixel-pack-create { width: 100%; }
-.mascot-dialog { max-height: min(650px, calc(100vh - 32px)); }
+.mascot-dialog { max-height: min(780px, calc(100dvh - 32px)); }
 .mascot-dialog__guide { grid-template-columns: minmax(0, 1fr) 220px; }
 .mascot-dialog__preview { min-width: 0; }
 .mascot-dialog__preview img, .mascot-dialog__preview > span { width: 100%; height: 190px; display: grid; place-content: center; gap: 10px; object-fit: contain; background: #141419; border-radius: 4px; }

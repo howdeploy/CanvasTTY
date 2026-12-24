@@ -43,6 +43,7 @@ export function resolveDisplaySettings(
       terminalBorderSkin: "classic",
       terminalSkinAnimationEnabled: false,
       homeClockFont: "mono",
+      windowTransparency: {},
       canvasColor: "sage"
     } as const : {}),
     canvasBackground: "none",

@@ -1,3 +1,5 @@
+import { accountProfileCli } from "../services/agentAccountProfiles";
+import { hasConfiguredAccountCli } from "../../shared/agentAccountProfiles";
 import { readDuoResource } from '../../shared/readDuoResource';
 import { historyPathIdentity, projectEnvironmentKey } from '../../shared/projectHistory';
 import { projectHistoryEnvironment, recordProjectLaunch } from '../services/projectHistory';
@@ -12,6 +14,7 @@ import { DuoFileTransferService, sendDuoFiles } from '../services/DuoFileTransfe
 import { duoSettingsOps, pickDuoSettings } from '../../shared/duoDocument';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { uptime as osUptime } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type { MaterialService } from '../services/materials/MaterialService';
 import { CanvasDuoService } from "../services/CanvasDuoService";
@@ -48,7 +51,7 @@ import type {
 } from "../../shared/contracts";
 import { IPC, PROVIDER_SECRET_IDS, isProviderId } from "../../shared/contracts";
 import { isCanvasNavigationMouseButton } from "../../shared/canvasNavigation";
-import { createWindowStateObserver, readWindowState } from "../windowState";
+import { createWindowStateObserver, disconnectOpenAni, readWindowState } from "../windowState";
 import type { SettingsStore } from "../services/SettingsStore";
 import { isCustomTerminalBorderSkinId, type SkinRegistry } from "../services/SkinRegistry";
 import { isPixelSkinSlot, isPixelTerminalBorderSkinId, type PixelSkinPackRegistry } from "../services/PixelSkinPackRegistry";
@@ -91,6 +94,7 @@ interface CriticalDependencies {
 }
 
 interface Dependencies {
+  providerClis: ProviderCliRegistry;
   pixelSkinPacks: PixelSkinPackRegistry;
   wallpapers: WallpaperRegistry;
   duoDiagnostic?:(event:import("../../shared/duoDiagnostics").DuoDiagnosticEvent)=>void;
@@ -172,6 +176,14 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     return listSystemFonts();
   });
+  ipcMain.handle(IPC.systemUptime, (event) => {
+    assertMainRenderer(event, getMainWindow);
+    return {
+      pcUptimeMs: Math.round(osUptime() * 1000),
+      appUptimeMs: Math.round(process.uptime() * 1000),
+      sampledAt: Date.now()
+    };
+  });
   ipcMain.handle(IPC.settingsGet, (event) => {
     assertMainRenderer(event, getMainWindow);
     const snapshot = settings.get();
@@ -238,12 +250,15 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
 
   // Window controls come only from the app's own renderer; a foreign sender is dropped or refused.
   ipcMain.on(IPC.windowMinimize, (event) => {
-    if (isMainRenderer(event, getMainWindow)) BrowserWindow.fromWebContents(event.sender)?.minimize();
+    if (isMainRenderer(event, getMainWindow) && !event.sender.isOffscreen()) BrowserWindow.fromWebContents(event.sender)?.minimize();
+  });
+  ipcMain.on(IPC.windowDisconnectOpenAni, (event) => {
+    if (isMainRenderer(event, getMainWindow)) disconnectOpenAni(getMainWindow());
   });
   ipcMain.handle(IPC.windowToggleMaximize, (event) => {
     assertMainRenderer(event, getMainWindow);
     const window = BrowserWindow.fromWebContents(event.sender);
-    if (!window) return readWindowState(null);
+    if (!window || event.sender.isOffscreen()) return readWindowState(window);
     window.isMaximized() ? window.unmaximize() : window.maximize();
     return readWindowState(window);
   });
@@ -259,6 +274,7 @@ export function registerCriticalIpc(ipcMain: IpcRegistrar, {
 }
 
 export function registerIpc(ipcMain: IpcRegistrar, {
+  providerClis,
   pixelSkinPacks,
   wallpapers,
   duoDiagnostic,
@@ -346,10 +362,37 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     throw Error('Unsupported Canvas resource.');
   },next=>getMainWindow()?.webContents.send(IPC.settingsChanged,next),async(channel,args,allowed)=>browser.duoDocumentResource(channel,args,allowed),transfers);
   setDuoStorageReceiver((id,key,value)=>document.storageChanged(id,key,value));
+  // Explicit CLI resolution is cached with the default registry entry and connection settings.
+  const accountCliCache = new Map<string, { base: ReturnType<ProviderCliRegistry["get"]>; key: string; identity: string | null }>();
   const duo = new CanvasDuoService(terminals,{onDiagnostic:duoDiagnostic,cwd:settings.get().lastDirectory || app.getPath('home'),surface:new DuoCanvasSurface(getMainWindow,browser),document,
     availableProviders: () => {
       const { availability, settings: local } = settings.getWithAvailability();
-      return local.homeLauncherProviders.filter(provider => availability[provider]);
+      return local.homeLauncherProviders.filter(provider => availability[provider] || hasConfiguredAccountCli(local.agentAccountProfiles, provider, "launcher"));
+    },
+    accountProfiles: () => settings.get().agentAccountProfiles ?? [],
+    defaultCliAvailable: provider => providerClis.get(provider).state === "available",
+    accountCliIdentity: profile => {
+      const base = providerClis.get(profile.provider);
+      const key = JSON.stringify([profile.provider, profile.homePath, profile.binaryPath]);
+      const cached = accountCliCache.get(profile.id);
+      if (cached && cached.base === base && cached.key === key) return cached.identity;
+      let identity: string | null = null;
+      try {
+        const cli = accountProfileCli(providerClis, profile);
+        if (cli.state === "available") identity = JSON.stringify([cli.executable, cli.launcher, cli.commandPrompt]);
+      } catch { /* The picker reports unavailable; launch keeps the strict resolver. */ }
+      accountCliCache.set(profile.id, { base, key, identity });
+      return identity;
+    },
+    accountLimits: () => {
+      const current = settings.get();
+      const providers = current.homeLayout.some(placement => placement.widgetId === "core.limits") ? current.homeLimitProviders : [];
+      const rows = providers.flatMap(provider => {
+        const profiles = current.agentAccountProfiles.filter(profile => profile.provider === provider && !profile.executableOnly);
+        if (!profiles.length) return limits.peekForAccount()?.providers.filter(row => row.provider === provider) ?? [];
+        return profiles.filter(profile => profile.limitsEnabled).flatMap(profile => limits.peekForAccount(profile)?.providers.filter(row => row.provider === provider) ?? []);
+      });
+      return { providers, snapshot: { fetchedAt: Date.now(), providers: rows } };
     },
     files:{
       canOpen:async(id,reference)=>{const session=terminals.getMetadata(id);if(!session||!await canOpenTerminalFile(reference,session.cwd))return false;const resolved=await resolveTerminalFilePath(reference,session.cwd).catch(()=>null);return Boolean(resolved&&document.isPathAllowed(resolved));},
@@ -546,7 +589,8 @@ export function registerIpc(ipcMain: IpcRegistrar, {
     assertMainRenderer(event, getMainWindow);
     const { projectHistory: _projectHistory, ...safePatch } = patch;
     let next = await settings.update(safePatch);
-    if (safePatch && "providerCliOverrides" in safePatch) {
+    if ("agentAccountProfiles" in safePatch || "providerCliOverrides" in safePatch) accountCliCache.clear();
+    if ("providerCliOverrides" in safePatch) {
       const refreshed = await recheckProviderClis();
       next = refreshed.settings;
     }
@@ -1315,6 +1359,11 @@ export function registerIpc(ipcMain: IpcRegistrar, {
   });
   ipcMain.handle(IPC.terminalCreate, (event, request: CreateSessionRequest) => {
     assertMainRenderer(event, getMainWindow);
+    if (request.accountProfileRevision !== undefined) {
+      const state = duo.state();
+      if (state.role !== "host" || state.personalCanvas || !state.fullCanvas) throw new Error("Duo workspace changed.");
+      duo.validateAccountSelection(request, request.provider);
+    }
     return terminals.create(request);
   });
   ipcMain.handle(IPC.terminalRestart, (event, id: string, options?: import("../../shared/contracts").RestartSessionOptions) => {

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { AppSettings, ClockFont, WallpaperId, WallpaperRecipe, WallpaperSummary } from "../../../../shared/contracts";
 import { SKIN_MEDIA_MIME, type SkinMediaInfo } from "../../../../shared/skinMedia";
 import { DEFAULT_WALLPAPER_RECIPE, MAX_WALLPAPER_BYTES, MAX_WALLPAPER_PACKAGE_BYTES, validateWallpaperRecipe } from "../../../../shared/wallpaper";
+import { clockBackgroundFilter } from "../home/ClockTile";
 import { PixelDigits } from "../home/PixelDigits";
 import { SkinMediaView } from "../skins/SkinMediaView";
 import { useWallpaper } from "../skins/useWallpaper";
@@ -20,7 +21,8 @@ export default function WallpaperWorkshop({ settings, onChange }: { settings: Ap
   const [selected, setSelected] = useState<WallpaperId | null>(null);
   const asset = useWallpaper(selected);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [recipe, setRecipe] = useState<WallpaperRecipe>({ ...DEFAULT_WALLPAPER_RECIPE });
+  const defaultRecipe = { ...DEFAULT_WALLPAPER_RECIPE, clockFont: settings.homeClockFont ?? DEFAULT_WALLPAPER_RECIPE.clockFont };
+  const [recipe, setRecipe] = useState<WallpaperRecipe>(defaultRecipe);
   const [name, setName] = useState(ru ? "Мои обои" : "My wallpaper");
   const [target, setTarget] = useState<Target>("canvas");
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [notice, setNotice] = useState("");
@@ -41,7 +43,7 @@ export default function WallpaperWorkshop({ settings, onChange }: { settings: Ap
     const pack = file.name.toLowerCase().endsWith(".ctwallpaper");
     if (file.size > (pack ? MAX_WALLPAPER_PACKAGE_BYTES : MAX_WALLPAPER_BYTES)) throw new Error(ru ? "Файл слишком большой: медиа до 80 МБ, пакет до 113 МБ." : "Media: max 80 MB; package: max 113 MB.");
     const bytes = new Uint8Array(await file.arrayBuffer());
-    let next = { ...DEFAULT_WALLPAPER_RECIPE }, nextName = file.name.replace(/\.[^.]+$/, "");
+    let next = defaultRecipe, nextName = file.name.replace(/\.[^.]+$/, "");
     let mediaBytes = bytes;
     if (pack) {
       const data = JSON.parse(new TextDecoder().decode(bytes));
@@ -123,7 +125,11 @@ export default function WallpaperWorkshop({ settings, onChange }: { settings: Ap
         </div>
 
         <div className={`wallpaper-workshop__preview wallpaper-workshop__preview--${target}`} style={{ aspectRatio: target === "avatar" ? "1" : target === "clock" ? "3" : `${recipe.width}/${recipe.height}` }}>
-          {src && media && <SkinMediaView key={src} src={src} media={media} className="wallpaper-view" errorLabel={ru ? "Не удалось воспроизвести файл." : "Cannot play this file."} style={{ "--wallpaper-fit": recipe.fit, "--wallpaper-position": `${recipe.x}% ${recipe.y}%`, imageRendering: recipe.pixelated ? "pixelated" : "auto" } as React.CSSProperties} />}
+          {src && media && <SkinMediaView key={src} src={src} media={media} className="wallpaper-view" errorLabel={ru ? "Не удалось воспроизвести файл." : "Cannot play this file."} style={{
+            "--wallpaper-fit": recipe.fit, "--wallpaper-position": `${recipe.x}% ${recipe.y}%`,
+            imageRendering: recipe.pixelated ? "pixelated" : "auto",
+            filter: target === "clock" ? clockBackgroundFilter(settings) : undefined
+          } as React.CSSProperties} />}
           {target === "clock" && <div className={`wallpaper-clock-preview clock-font--${recipe.clockFont}`} style={{ background: `rgb(0 0 0 / ${recipe.dim})` }}>{recipe.clockFont === "pixel" ? <PixelDigits value="12:34" /> : "12:34"}</div>}
         </div>
         <small className="setting-group__description">{media ? `${ru ? "Исходник" : "Source"}: ${media.width} × ${media.height} · ${media.format.toUpperCase()}` : (ru ? "Выберите свой файл или генератор ниже." : "Choose a file or use the generator below.")}</small>

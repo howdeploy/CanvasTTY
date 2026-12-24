@@ -89,6 +89,7 @@ import {
   AGENT_PROVIDERS,
   LIMIT_PROVIDERS,
   PROVIDERS,
+  hasConfiguredAccountCli,
   resolveHomeLimitProviders,
   resolveHomeLauncherProviders,
   setHomeLimitProviderEnabled,
@@ -96,6 +97,7 @@ import {
 } from "../../lib/providers";
 import { displayShortcutBinding, shortcutFromKeyboardEvent, shortcutFromPointerEvent } from "../../lib/shortcuts";
 import { t, type TranslationKey } from "../../lib/i18n";
+import { CANVAS_WINDOW_TYPES, transparencyFor, type WindowTransparency } from "../../../../shared/windowTransparency";
 import { formatBytes } from "../materials/materialCardModel";
 import {
   createTerminalBorderSkinPreviewStyleController,
@@ -117,6 +119,7 @@ import { PluginServicesSettings } from "./PluginServicesSettings";
 import { ProviderSecretsSettings } from "./ProviderSecretsSettings";
 import { ApiProfilesSettings } from "./ApiProfilesSettings";
 import { ContainerTargetSettings } from "./ContainerTargetSettings";
+import { AgentAccountProfilesSettings } from "./AgentAccountProfilesSettings";
 import { AboutSettings } from "./AboutSettings";
 import { setCanvasLauncherItemEnabled } from "../launcher/canvasLauncher";
 import { itemLabel } from "../launcher/QuickRadialMenu";
@@ -204,6 +207,7 @@ interface SettingsPanelProps {
   foreground?: boolean;
   openUpdatesRequest: number;
   openTarget?: SettingsDestination | null;
+  windowState?: import("../../../../shared/contracts").WindowState;
   settings: AppSettings;
   rawSettings: AppSettings;
   backgroundsSuspended?: boolean;
@@ -220,7 +224,8 @@ interface SettingsPanelProps {
   onPresenceChange?(present: boolean): void;
   onChange(patch: Partial<AppSettings>): Promise<void>;
   onSaveCliOverrides?(providerCliOverrides: AppSettings["providerCliOverrides"]): Promise<boolean>;
-  onSaveContainerTargets?(patch: Partial<AppSettings>): Promise<void>;
+  /** Explicit profile saves keep their form open when persistence fails. */
+  onPersist?(patch: Partial<AppSettings>): Promise<void>;
   onPreviewPlugin(sourceUrl: string): Promise<PluginInstallPreview>;
   onInstallPlugin(token: string, selectedModules: string[]): Promise<void>;
   onSearchPlugins(query: string): Promise<GithubPluginSearchResult[]>;
@@ -250,6 +255,7 @@ interface SettingsPanelProps {
 export function SettingsPanel({
   sessions,
   open,
+  windowState,
   foreground = true,
   openUpdatesRequest,
   openTarget,
@@ -269,7 +275,7 @@ export function SettingsPanel({
   onPresenceChange,
   onChange,
   onSaveCliOverrides,
-  onSaveContainerTargets,
+  onPersist,
   onPreviewPlugin,
   onInstallPlugin,
   onSearchPlugins,
@@ -332,16 +338,35 @@ export function SettingsPanel({
     if (!expertMode && browserTab === "permissions") {
       setBrowserTab("general");
     }
-  }, [expertMode, section, browserTab]);
+    if (!expertMode && agentsTab !== "launch") {
+      setAgentsTab("launch");
+    }
+  }, [expertMode, section, browserTab, agentsTab]);
 
-  const applySubtab = (targetSection: SettingsSection, subtab?: string, label?: TranslationKey): void => {
+  const applySubtab = (targetSection: SettingsSection, subtab?: string, label?: TranslationKey, rawLabel?: string): void => {
     if (targetSection === "appearance" && subtab && ["theme", "terminals", "interface", "home"].includes(subtab)) {
       setAppearanceTab(subtab as AppearanceSubtab);
     } else if (targetSection === "agents") {
       if (subtab && ["launch", "launchers", "integrations"].includes(subtab)) {
         setAgentsTab(subtab as AgentsSubtab);
-      } else if (label === "homeLimitProviders" || label === "homeLauncherAgents" || label === "canvasLauncherItems" || label === "quickLauncher") {
+      } else if (
+        label === "agentDefaultLaunchProfiles"
+        || label === "orchestrationMaxDepth"
+        || label === "orchestrationMaxSubagents"
+        || label === "agentControlEnabled"
+        || rawLabel === "OpenShell · Podman"
+      ) {
         setAgentsTab("launchers");
+      } else if (
+        label === "claudeCodeMcp"
+        || label === "grokAcp"
+        || label === "kimiAcp"
+        || label === "providerApiKeys"
+        || label === "apiProfiles"
+      ) {
+        setAgentsTab("integrations");
+      } else {
+        setAgentsTab("launch");
       }
     } else if (targetSection === "browser") {
       setBrowserTab(subtab === "permissions" ? "permissions" : "general");
@@ -359,15 +384,28 @@ export function SettingsPanel({
 
   useEffect(() => {
     if (!open || !openTarget) return;
-    const needsExpert = EXPERT_SECTIONS.has(openTarget.section)
+    const needsExpert = (EXPERT_SECTIONS.has(openTarget.section) && openTarget.label !== "keyboardPreset")
       || (openTarget.section === "browser" && openTarget.subtab === "permissions")
-      || (openTarget.section === "agents" && (openTarget.subtab === "integrations" || openTarget.label === "homeLimitProviders" || openTarget.label === "canvasLauncherItems" || openTarget.label === "quickLauncher"))
-      || (openTarget.section === "appearance" && (openTarget.subtab === "terminals" || openTarget.label === "homeClockDesign"));
+      || (openTarget.section === "agents" && (
+        openTarget.subtab === "launchers"
+        || openTarget.subtab === "integrations"
+        || openTarget.label === "agentIsolation"
+        || openTarget.label === "agentDefaultLaunchProfiles"
+        || openTarget.label === "orchestrationMaxDepth"
+        || openTarget.label === "orchestrationMaxSubagents"
+        || openTarget.label === "agentControlEnabled"
+        || openTarget.rawLabel === "OpenShell · Podman"
+      ))
+      || (openTarget.section === "appearance" && ((openTarget.subtab === "terminals" && openTarget.label !== "terminalBordersAndThemes") || openTarget.label === "homeClockDesign"));
+    const effectiveExpert = expertMode || needsExpert;
     if (needsExpert && !expertMode) {
       void onChange({ expertSettingsEnabled: true });
     }
-    setSection(openTarget.section);
-    applySubtab(openTarget.section, openTarget.subtab, openTarget.label);
+    const targetSection: SettingsSection = openTarget.label === "keyboardPreset"
+      ? (effectiveExpert ? "keyboardShortcuts" : "controls")
+      : openTarget.section;
+    setSection(targetSection);
+    applySubtab(targetSection, openTarget.subtab, openTarget.label, openTarget.rawLabel);
     setSearchTarget(openTarget.rawLabel ?? (openTarget.label ? t(locale, openTarget.label) : null));
   }, [open, openTarget, locale, expertMode, onChange]);
 
@@ -383,7 +421,8 @@ export function SettingsPanel({
         || searchTarget === t(locale, "canvasLauncherItems")
         ? t(locale, "homeZoneAgentsAndLimits")
         : searchTarget;
-    const group = [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-setting-label]") ?? [])]
+    const group = [...(contentRef.current?.querySelectorAll<HTMLElement>("[data-setting-label]") ?? []),
+      ...(panelRef.current?.querySelectorAll<HTMLElement>(".settings-expert-toggle[data-setting-label]") ?? [])]
       .find((element) => element.dataset.settingLabel === resolvedTarget);
     if (group) {
       // Reveal collapsed ancestors before measuring the destination.
@@ -686,7 +725,7 @@ export function SettingsPanel({
 
   return (
     <div ref={backdropRef} className={`settings-backdrop ${open ? "settings-backdrop--open" : ""}`} onMouseDown={(event) => {
-      if (open && event.target === event.currentTarget) onClose();
+      if (open && event.target === event.currentTarget && !event.currentTarget.querySelector(".setting-dropdown__popover:popover-open")) onClose();
     }}>
       <aside
         ref={panelRef}
@@ -740,11 +779,15 @@ export function SettingsPanel({
                     type="button"
                     key={`${result.section}:${result.subtab ?? ""}:${result.label ?? result.rawLabel?.en}`}
                     onClick={() => {
+                      const effectiveExpert = expertMode || Boolean(result.expert);
                       if (result.expert && !expertMode) {
                         void onChange({ expertSettingsEnabled: true });
                       }
-                      setSection(result.section);
-                      applySubtab(result.section, result.subtab, result.label);
+                      const targetSection: SettingsSection = result.label === "keyboardPreset"
+                        ? (effectiveExpert ? "keyboardShortcuts" : "controls")
+                        : result.section;
+                      setSection(targetSection);
+                      applySubtab(targetSection, result.subtab, result.label);
                       setSearchTarget(labelText);
                       setSearchQuery("");
                     }}
@@ -803,7 +846,11 @@ export function SettingsPanel({
               </button>
             ))}
           </nav>
-          <div className={`settings-expert-toggle${expertMode ? " settings-expert-toggle--active" : ""}`}>
+          <div
+            className={`settings-expert-toggle${expertMode ? " settings-expert-toggle--active" : ""}`}
+            data-setting-label={t(locale, "expertSettings")}
+            tabIndex={-1}
+          >
             <strong>{t(locale, "expertSettings")}</strong>
             <SlToggleSwitch
               checked={expertMode}
@@ -940,6 +987,27 @@ export function SettingsPanel({
                   onChange={(value) => void onChange({ confirmCloseWindow: value === "on" })}
                 />
               </SettingGroup>
+              {!sharedCanvasGuest && (
+                <SettingGroup
+                  label={t(locale, "openAniOs")}
+                  description={t(locale, "openAniOsDescription")}
+                >
+                  <Segmented
+                    value={settings.openAniOsEnabled !== false ? "on" : "off"}
+                    options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                    onChange={(value) => void onChange({ openAniOsEnabled: value === "on" })}
+                  />
+                  {windowState?.openAniConnected && (
+                    <button
+                      className="setting-inline-action"
+                      type="button"
+                      onClick={() => window.canvasTTY.window.disconnectOpenAni()}
+                    >
+                      {t(locale, "openAniDisconnect")}
+                    </button>
+                  )}
+                </SettingGroup>
+              )}
               <SettingGroup
                 label={t(locale, "attentionNotifications")}
                 description={t(locale, "attentionNotificationsDescription")}
@@ -1194,6 +1262,8 @@ export function SettingsPanel({
                       : (locale === "ru" ? "Не удалось загрузить пользовательские фоны." : "Custom backgrounds could not be loaded.")}</small>}
                   </SettingGroup>
                   )}
+                  <WindowTransparencySettings locale={locale} values={settings.windowTransparency}
+                    onChange={windowTransparency => onChange({ windowTransparency })} />
                   <SettingGroup label={t(locale, "appSkin")} layout="stacked">
                     <AppSkinChoices
                       locale={locale}
@@ -1204,43 +1274,47 @@ export function SettingsPanel({
                 </>
               )}
 
-              {expertMode && appearanceTab === "terminals" && (
+              {(!expertMode || appearanceTab === "terminals") && (
                 <>
-                  <SettingGroup label={t(locale, "terminalEngine")} description={t(locale, "terminalEngineDescription")}>
-                    <Segmented
-                      value={settings.terminalEngine}
-                      options={[
-                        ["ghostty", t(locale, "terminalEngineGhostty")],
-                        ["xterm", t(locale, "terminalEngineXterm")]
-                      ]}
-                      onChange={(value) => void onChange({ terminalEngine: value as TerminalEngineId })}
-                    />
-                  </SettingGroup>
-                  <SettingGroup label={t(locale, "terminalPadding")} description={t(locale, "terminalPaddingDescription")}>
-                    <Segmented
-                      value={settings.terminalPadding ?? "comfortable"}
-                      options={[
-                        ["none", t(locale, "terminalPaddingNone")],
-                        ["comfortable", t(locale, "terminalPaddingComfortable")],
-                        ["spacious", t(locale, "terminalPaddingSpacious")],
-                        ["custom", t(locale, "terminalPaddingCustom")]
-                      ]}
-                      onChange={(value) => void onChange({ terminalPadding: value as TerminalPadding })}
-                    />
-                    {(settings.terminalPadding ?? "comfortable") === "custom" && (
-                      <div className="terminal-padding-slider">
-                        <SettingSlider
-                          ariaLabel={t(locale, "terminalPaddingCustomValue")}
-                          min={0}
-                          max={48}
-                          step={1}
-                          value={settings.terminalPaddingPx ?? 16}
-                          output={`${settings.terminalPaddingPx ?? 16} px`}
-                          onChange={(value) => void onChange({ terminalPadding: "custom", terminalPaddingPx: value })}
+                  {expertMode && (
+                    <>
+                      <SettingGroup label={t(locale, "terminalEngine")} description={t(locale, "terminalEngineDescription")}>
+                        <Segmented
+                          value={settings.terminalEngine}
+                          options={[
+                            ["ghostty", t(locale, "terminalEngineGhostty")],
+                            ["xterm", t(locale, "terminalEngineXterm")]
+                          ]}
+                          onChange={(value) => void onChange({ terminalEngine: value as TerminalEngineId })}
                         />
-                      </div>
-                    )}
-                  </SettingGroup>
+                      </SettingGroup>
+                      <SettingGroup label={t(locale, "terminalPadding")} description={t(locale, "terminalPaddingDescription")}>
+                        <Segmented
+                          value={settings.terminalPadding ?? "comfortable"}
+                          options={[
+                            ["none", t(locale, "terminalPaddingNone")],
+                            ["comfortable", t(locale, "terminalPaddingComfortable")],
+                            ["spacious", t(locale, "terminalPaddingSpacious")],
+                            ["custom", t(locale, "terminalPaddingCustom")]
+                          ]}
+                          onChange={(value) => void onChange({ terminalPadding: value as TerminalPadding })}
+                        />
+                        {(settings.terminalPadding ?? "comfortable") === "custom" && (
+                          <div className="terminal-padding-slider">
+                            <SettingSlider
+                              ariaLabel={t(locale, "terminalPaddingCustomValue")}
+                              min={0}
+                              max={48}
+                              step={1}
+                              value={settings.terminalPaddingPx ?? 16}
+                              output={`${settings.terminalPaddingPx ?? 16} px`}
+                              onChange={(value) => void onChange({ terminalPadding: "custom", terminalPaddingPx: value })}
+                            />
+                          </div>
+                        )}
+                      </SettingGroup>
+                    </>
+                  )}
                   <SettingGroup label={t(locale, "terminalBordersAndThemes")} layout="stacked"
                     description={locale === "ru" ? "Выберите рамку терминала. Для авторских тем здесь же можно посмотреть фон, аватар и часы и применить весь комплект." : "Select a terminal border. For bundled themes you can also preview the wallpaper, avatar and clock and apply the full theme."}>
                     <BorderSkinChoices
@@ -1254,6 +1328,8 @@ export function SettingsPanel({
                       onChange={(terminalBorderSkin) => void onChange({ terminalBorderSkin })}
                     />
                   </SettingGroup>
+                  {expertMode && (
+                    <>
                   <SettingGroup label={t(locale, "terminalSkinDetail")}>
                     <Segmented
                       value={settings.terminalSkinDetail}
@@ -1376,6 +1452,8 @@ export function SettingsPanel({
                   </> : <p className="setting-group__description">{locale === "ru" ? "Выберите фон во вкладке «Каталог», чтобы настроить его оформление." : "Choose a background in the Catalog tab to adjust its appearance."}</p>}
                     </>}
                   </BackgroundAppearanceManager>
+                    </>
+                  )}
                 </>
               )}
 
@@ -1638,8 +1716,146 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ defaultLaunchProfile: value as AppSettings["defaultLaunchProfile"] })}
                     />
                   </SettingGroup>
-                  {expertMode && (
-                    <>
+                  {!sharedCanvasGuest && (
+                    <SettingGroup layout="stacked" label={t(locale, "agentCliOverrides")}
+                      description={t(locale, "agentCliOverridesDescription")} disclosure={agentListDisclosure}>
+                      <AgentAccountProfilesSettings settings={settings} availability={agentAvailability} expertMode={expertMode}
+                        onChange={onPersist ?? onChange} cliDrafts={cliOverrideDrafts}
+                        onEditCli={(provider, value) => {
+                          dirtyCliOverrideProvidersRef.current.add(provider);
+                          setCliOverrideDrafts(prev => ({ ...prev, [provider]: value }));
+                        }}
+                        onCommitCli={commitProviderCliOverride} />
+                    </SettingGroup>
+                  )}
+                  <SettingGroup
+                    layout="stacked"
+                    label={t(locale, "homeZoneAgentsAndLimits")}
+                    description={t(locale, "homeZoneAgentsAndLimitsDescription")}
+                    disclosure={agentListDisclosure}
+                  >
+                    <div className="agent-launcher-settings agent-launcher-settings--home-matrix">
+                      <div className="agent-launcher-settings__header" aria-hidden="true">
+                        <span />
+                        <span>{t(locale, "homeLauncherColumn")}</span>
+                        <span>{t(locale, "homeLimitsColumn")}</span>
+                      </div>
+                      {AGENT_PROVIDERS.map((provider) => {
+                        const defaultCliAvailable = Boolean(agentAvailability?.[provider]);
+                        const launcherAvailable = defaultCliAvailable || settings.containerTargets?.some(target => target.provider === provider) || hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "launcher");
+                        const limitsAvailable = defaultCliAvailable || hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "limits");
+                        if (!launcherAvailable && !limitsAvailable) return missingAgentRow(provider);
+                        const launcherEnabled = homeLauncherProviders.includes(provider);
+                        const supportsLimits = limitsAvailable && (LIMIT_PROVIDERS as readonly string[]).includes(provider);
+                        const limitProvider = provider as LimitProviderId;
+                        const limitsEnabled = supportsLimits && homeLimitProviders.includes(limitProvider);
+                        return (
+                          <div className="agent-launcher-settings__row agent-launcher-settings__row--home" key={provider}>
+                            <span className="agent-launcher-settings__identity">
+                              <ProviderIcon provider={provider} size="small" />
+                              <strong>{PROVIDERS[provider].label}</strong>
+                              {!defaultCliAvailable && (limitsAvailable || hasConfiguredAccountCli(settings.agentAccountProfiles, provider, "launcher")) && <small>{t(locale, "accountProfileConfiguredCli")}</small>}
+                            </span>
+                            <SlToggleSwitch
+                              checked={launcherEnabled}
+                              disabled={!launcherAvailable}
+                              ariaLabel={`${PROVIDERS[provider].label} — ${t(locale, "homeLauncherColumn")}`}
+                              title={launcherEnabled ? t(locale, "on") : t(locale, "off")}
+                              onChange={(next) => void onChange({
+                                homeLauncherProviders: setHomeLauncherProviderEnabled(
+                                  rawSettings.homeLauncherProviders,
+                                  provider,
+                                  next
+                                ),
+                                canvasLauncherItems: setCanvasLauncherItemEnabled(
+                                  rawSettings.canvasLauncherItems,
+                                  provider,
+                                  next
+                                )
+                              })}
+                            />
+                            {supportsLimits ? (
+                              <SlToggleSwitch
+                                checked={limitsEnabled}
+                                disabled={!limitsAvailable}
+                                ariaLabel={`${PROVIDERS[provider].limitsLabel ?? PROVIDERS[provider].label} — ${t(locale, "homeLimitsColumn")}`}
+                                title={limitsEnabled ? t(locale, "on") : t(locale, "off")}
+                                onChange={(next) => void onChange({
+                                  homeLimitProviders: setHomeLimitProviderEnabled(
+                                    rawSettings.homeLimitProviders,
+                                    limitProvider,
+                                    next
+                                  )
+                                })}
+                              />
+                            ) : (
+                              <span className="agent-launcher-settings__na" aria-hidden="true">—</span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </SettingGroup>
+                  <SettingGroup
+                    layout="stacked"
+                    label={t(locale, "quickLauncher")}
+                    description={t(locale, "quickLauncherDescription")}
+                    disclosure={agentListDisclosure}
+                  >
+                    <div className="quick-launcher-settings">
+                    <Segmented
+                      value={settings.radialLauncherEnabled ? "on" : "off"}
+                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
+                      onChange={(value) => void onChange({ radialLauncherEnabled: value === "on" })}
+                    />
+                    <div className="canvas-menu canvas-launcher-settings-menu">
+                      <CanvasMenuLabel>
+                        {t(locale, "quickLauncherCount").replace("{count}", String(savedRadialCount))}
+                        {visibleRadialCount < savedRadialCount && (locale === "ru"
+                          ? ` · Видно: ${visibleRadialCount}`
+                          : ` · Visible: ${visibleRadialCount}`)}
+                      </CanvasMenuLabel>
+                      {RADIAL_LAUNCHER_ITEMS.map((item: RadialLauncherItemId) => {
+                        if (item !== "terminal" && item !== "note" && item !== "browser" && item !== "settings"
+                          && !agentAvailability?.[item] && !hasConfiguredAccountCli(settings.agentAccountProfiles, item, "launcher") && !settings.containerTargets?.some(target => target.provider === item)) {
+                          return missingAgentRow(item);
+                        }
+                        const enabled = settings.radialLauncherItems.includes(item);
+                        return (
+                          <CanvasMenuRow
+                            icon={enabled ? "minus" : "plus"}
+                            muted={!enabled}
+                            disabled={enabled ? visibleRadialCount <= 1 : savedRadialCount >= 8}
+                            aria-pressed={enabled}
+                            aria-label={`${t(locale, enabled ? "disable" : "enable")}: ${itemLabel(locale, item)}`}
+                            title={`${t(locale, enabled ? "disable" : "enable")}: ${itemLabel(locale, item)}`}
+                            key={item}
+                            onClick={() => void onChange({
+                              radialLauncherItems: setRadialLauncherItemEnabled(
+                                rawSettings.radialLauncherItems,
+                                item,
+                                !enabled
+                              )
+                            })}
+                          >{item === "note" || item === "browser" || item === "settings"
+                            ? itemLabel(locale, item)
+                            : <span className="canvas-menu__provider"><ProviderIcon provider={item} size="small" />{itemLabel(locale, item)}</span>}</CanvasMenuRow>
+                        );
+                      })}
+                      <CanvasMenuDivider />
+                      <CanvasMenuRow
+                        icon="home"
+                        muted
+                        onClick={() => void onChange({ radialLauncherItems: [...DEFAULT_RADIAL_LAUNCHER_ITEMS] })}
+                      >{t(locale, "useDefaults")}</CanvasMenuRow>
+                    </div>
+                    </div>
+                  </SettingGroup>
+                </>
+              )}
+
+              {expertMode && agentsTab === "launchers" && (
+                <>
                   <SettingGroup
                     layout="stacked"
                     label={t(locale, "agentDefaultLaunchProfiles")}
@@ -1689,58 +1905,8 @@ export function SettingsPanel({
                       ? "Запускайте агентов в существующей песочнице или контейнере. Для восстановления диалогов выберите «Продолжить» в настройках сессий."
                       : "Run agents in an existing sandbox or container. Choose Continue in session settings to restore conversations."}
                     disclosure={agentListDisclosure}>
-                    <ContainerTargetSettings settings={settings} onChange={onSaveContainerTargets ?? onChange} />
+                    <ContainerTargetSettings settings={settings} onChange={onPersist ?? onChange} />
                   </SettingGroup>}
-                  <SettingGroup
-                    layout="stacked"
-                    label={t(locale, "agentCliOverrides")}
-                    description={t(locale, "agentCliOverridesDescription")}
-                    disclosure={agentListDisclosure}
-                  >
-                    <div className="agent-launcher-settings">
-                      {AGENT_PROVIDERS.map((provider) => {
-                        const value = cliOverrideDrafts[provider] ?? "";
-                        const hasSaved = Boolean(settings.providerCliOverrides?.[provider]);
-                        return (
-                          <div className="agent-launcher-settings__row" key={provider}>
-                            <span className="agent-launcher-settings__identity">
-                              <ProviderIcon provider={provider} size="small" />
-                              <strong>{PROVIDERS[provider].label}</strong>
-                            </span>
-                            <div style={{ display: "flex", gap: "6px", alignItems: "center", flex: 1, minWidth: 0 }}>
-                              <input
-                                type="text"
-                                className="settings-input"
-                                style={{ flex: 1, minWidth: 0 }}
-                                value={value}
-                                placeholder={t(locale, "agentCliOverridePlaceholder")}
-                                onChange={(event) => {
-                                  const next = event.target.value;
-                                  dirtyCliOverrideProvidersRef.current.add(provider);
-                                  setCliOverrideDrafts((prev) => ({ ...prev, [provider]: next }));
-                                }}
-                                onBlur={(event) => commitProviderCliOverride(provider, event.target.value)}
-                                onKeyDown={(event) => {
-                                  if (event.key === "Enter") {
-                                    event.currentTarget.blur();
-                                  }
-                                }}
-                              />
-                              {(hasSaved || value.trim().length > 0) && (
-                                <button
-                                  type="button"
-                                  className="settings-secondary-btn"
-                                  onClick={() => commitProviderCliOverride(provider, "")}
-                                >
-                                  {t(locale, "agentCliOverrideClear")}
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </SettingGroup>
                   <SettingGroup label={t(locale, "orchestrationMaxDepth")} description={t(locale, "orchestrationMaxDepthDescription")}>
                     <Segmented
                       value={String(settings.orchestrationMaxDepth ?? 2)}
@@ -1765,132 +1931,6 @@ export function SettingsPanel({
                       onChange={(value) => void onChange({ agentControlEnabled: value === "on" })}
                     />
                   </SettingGroup>
-                    </>
-                  )}
-                </>
-              )}
-
-              {(!expertMode || agentsTab === "launchers") && (
-                <>
-                  <SettingGroup
-                    layout="stacked"
-                    label={t(locale, "homeZoneAgentsAndLimits")}
-                    description={t(locale, "homeZoneAgentsAndLimitsDescription")}
-                    disclosure={agentListDisclosure}
-                  >
-                    <div className="agent-launcher-settings agent-launcher-settings--home-matrix">
-                      <div className="agent-launcher-settings__header" aria-hidden="true">
-                        <span />
-                        <span>{t(locale, "homeLauncherColumn")}</span>
-                        <span>{t(locale, "homeLimitsColumn")}</span>
-                      </div>
-                      {AGENT_PROVIDERS.map((provider) => {
-                        if (!agentAvailability?.[provider] && !settings.containerTargets.some(target => target.provider === provider)) return missingAgentRow(provider);
-                        const launcherEnabled = homeLauncherProviders.includes(provider);
-                        const supportsLimits = agentAvailability?.[provider] === true && (LIMIT_PROVIDERS as readonly string[]).includes(provider);
-                        const limitProvider = provider as LimitProviderId;
-                        const limitsEnabled = supportsLimits && homeLimitProviders.includes(limitProvider);
-                        return (
-                          <div className="agent-launcher-settings__row agent-launcher-settings__row--home" key={provider}>
-                            <span className="agent-launcher-settings__identity">
-                              <ProviderIcon provider={provider} size="small" />
-                              <strong>{PROVIDERS[provider].label}</strong>
-                            </span>
-                            <SlToggleSwitch
-                              checked={launcherEnabled}
-                              ariaLabel={`${PROVIDERS[provider].label} — ${t(locale, "homeLauncherColumn")}`}
-                              title={launcherEnabled ? t(locale, "on") : t(locale, "off")}
-                              onChange={(next) => void onChange({
-                                homeLauncherProviders: setHomeLauncherProviderEnabled(
-                                  rawSettings.homeLauncherProviders,
-                                  provider,
-                                  next
-                                ),
-                                canvasLauncherItems: setCanvasLauncherItemEnabled(
-                                  rawSettings.canvasLauncherItems,
-                                  provider,
-                                  next
-                                )
-                              })}
-                            />
-                            {supportsLimits ? (
-                              <SlToggleSwitch
-                                checked={limitsEnabled}
-                                ariaLabel={`${PROVIDERS[provider].limitsLabel ?? PROVIDERS[provider].label} — ${t(locale, "homeLimitsColumn")}`}
-                                title={limitsEnabled ? t(locale, "on") : t(locale, "off")}
-                                onChange={(next) => void onChange({
-                                  homeLimitProviders: setHomeLimitProviderEnabled(
-                                    rawSettings.homeLimitProviders,
-                                    limitProvider,
-                                    next
-                                  )
-                                })}
-                              />
-                            ) : (
-                              <span className="agent-launcher-settings__na" aria-hidden="true">—</span>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </SettingGroup>
-                  {expertMode && (
-                  <SettingGroup
-                    layout="stacked"
-                    label={t(locale, "quickLauncher")}
-                    description={t(locale, "quickLauncherDescription")}
-                    disclosure={agentListDisclosure}
-                  >
-                    <div className="quick-launcher-settings">
-                    <Segmented
-                      value={settings.radialLauncherEnabled ? "on" : "off"}
-                      options={[["on", t(locale, "on")], ["off", t(locale, "off")]]}
-                      onChange={(value) => void onChange({ radialLauncherEnabled: value === "on" })}
-                    />
-                    <div className="canvas-menu canvas-launcher-settings-menu">
-                      <CanvasMenuLabel>
-                        {t(locale, "quickLauncherCount").replace("{count}", String(savedRadialCount))}
-                        {visibleRadialCount < savedRadialCount && (locale === "ru"
-                          ? ` · Видно: ${visibleRadialCount}`
-                          : ` · Visible: ${visibleRadialCount}`)}
-                      </CanvasMenuLabel>
-                      {RADIAL_LAUNCHER_ITEMS.map((item: RadialLauncherItemId) => {
-                        if (item !== "terminal" && item !== "note" && item !== "browser" && item !== "settings"
-                          && !agentAvailability?.[item] && !settings.containerTargets.some(target => target.provider === item)) {
-                          return missingAgentRow(item);
-                        }
-                        const enabled = settings.radialLauncherItems.includes(item);
-                        return (
-                          <CanvasMenuRow
-                            icon={enabled ? "minus" : "plus"}
-                            muted={!enabled}
-                            disabled={enabled ? visibleRadialCount <= 1 : savedRadialCount >= 8}
-                            aria-pressed={enabled}
-                            aria-label={`${t(locale, enabled ? "disable" : "enable")}: ${itemLabel(locale, item)}`}
-                            title={`${t(locale, enabled ? "disable" : "enable")}: ${itemLabel(locale, item)}`}
-                            key={item}
-                            onClick={() => void onChange({
-                              radialLauncherItems: setRadialLauncherItemEnabled(
-                                rawSettings.radialLauncherItems,
-                                item,
-                                !enabled
-                              )
-                            })}
-                          >{item === "note" || item === "browser" || item === "settings"
-                            ? itemLabel(locale, item)
-                            : <span className="canvas-menu__provider"><ProviderIcon provider={item} size="small" />{itemLabel(locale, item)}</span>}</CanvasMenuRow>
-                        );
-                      })}
-                      <CanvasMenuDivider />
-                      <CanvasMenuRow
-                        icon="home"
-                        muted
-                        onClick={() => void onChange({ radialLauncherItems: [...DEFAULT_RADIAL_LAUNCHER_ITEMS] })}
-                      >{t(locale, "useDefaults")}</CanvasMenuRow>
-                    </div>
-                    </div>
-                  </SettingGroup>
-                  )}
                 </>
               )}
 
@@ -2543,6 +2583,81 @@ function PlacementChoices({
 }
 
 
+
+const WINDOW_TILES: Record<keyof WindowTransparency, [TranslationKey, UiIconName]> = {
+  all: ["windowAll", "sliders-horizontal"],
+  terminal: ["appearanceTabTerminals", "terminal"],
+  widget: ["windowWidgets", "home"],
+  browser: ["browser", "browser"],
+  files: ["files", "folder"],
+  material: ["windowMaterials", "file-text"],
+  note: ["windowNotes", "sticky-note"],
+  plugin: ["plugins", "blocks"]
+};
+
+function WindowTransparencySettings({ locale, values = {}, onChange }: {
+  locale: LocaleId;
+  values: WindowTransparency;
+  onChange(next: WindowTransparency): Promise<void>;
+}): React.JSX.Element {
+  const [preview, setPreview] = useState<WindowTransparency | null>(null);
+  const pending = useRef<WindowTransparency | null>(null);
+  const current = preview ?? values;
+
+  const save = async (next: WindowTransparency): Promise<void> => {
+    const saving = pending.current !== null;
+    pending.current = next;
+    setPreview(next);
+    if (saving) return;
+    try {
+      // The settings store replaces the whole map. Keep changes from every slider during a write.
+      while (pending.current) {
+        const snapshot: WindowTransparency = pending.current;
+        await onChange(snapshot);
+        if (pending.current === snapshot) break;
+      }
+    } finally {
+      pending.current = null;
+      setPreview(null);
+    }
+  };
+
+  const change = (type: keyof WindowTransparency, percent: number): void => {
+    const next = { ...(pending.current ?? values) };
+    const inherited = type === "all" ? 0 : transparencyFor(next, "all");
+    if (percent === inherited) delete next[type];
+    else next[type] = percent;
+    void save(next);
+  };
+
+  return (
+    <SettingGroup layout="stacked" label={t(locale, "windowTransparency")} description={t(locale, "windowTransparencyDescription")}>
+      <div className="window-transparency">
+        {(["all", ...CANVAS_WINDOW_TYPES] as const).map(type => {
+          const [labelKey, icon] = WINDOW_TILES[type];
+          const label = t(locale, labelKey);
+          const percent = transparencyFor(current, type);
+          const resetLabel = t(locale, type === "all" ? "windowReset" : "windowResetDefault");
+          return (
+            <div key={type} className="window-transparency__tile" data-window-type={type} role="group" aria-label={label}>
+              <div className="window-transparency__header">
+                <strong><UiIcon name={icon} size="1.2em" />{label}</strong>
+                <button type="button" className="window-transparency__reset" aria-label={`${label} · ${resetLabel}`}
+                  disabled={type === "all" ? !Object.keys(current).length : percent === 0}
+                  onClick={() => type === "all" ? void save({}) : change(type, 0)}>
+                  <UiIcon name="reset" size="1.1em" />{resetLabel}
+                </button>
+              </div>
+              <SettingSlider min={0} max={100} value={percent} output={`${percent}%`}
+                ariaLabel={`${t(locale, "windowTransparency")} · ${label}`}
+                onChange={value => change(type, value)} />
+            </div>
+          );
+        })}
+      </div>
+    </SettingGroup>
+  );
+}
 
 const BACKGROUND_ASSETS = import.meta.glob<string>("../../assets/theme-backgrounds/*.avif", {
   eager: true, query: "?url", import: "default"

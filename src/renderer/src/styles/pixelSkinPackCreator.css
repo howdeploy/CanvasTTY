@@ -26,8 +26,8 @@
   background: #080a0fc9;
 }
 .pixel-pack-dialog {
-  width: min(940px, 100%);
-  max-height: min(860px, calc(100vh - 32px));
+  width: min(1020px, 100%);
+  max-height: min(960px, calc(100dvh - 32px));
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;

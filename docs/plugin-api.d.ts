@@ -13,6 +13,7 @@ export interface CanvasTTYPluginHost {
   request(method: "limits.get"): Promise<CanvasTTYPluginLimitsResult>;
   request(method: "launcher.open", params: { provider: "terminal" | "codex" | "claude" | "qwen" | "kimi" | "opencode" | "hermes" | "grok" | "omp" | "pi" }): Promise<null>;
   request(method: "canvas.open", params: { contributionId: string }): Promise<null>;
+  request(method: "canvas.setAppearance", params: { backgroundAlpha: number }): Promise<null>;
   request(method: "external.open", params: { url: string }): Promise<null>;
   request(method: "browser.open", params: { url: string }): Promise<null>;
   request(method: "window.open", params: { contributionId: string; reuse?: boolean }): Promise<null>;
@@ -48,6 +49,8 @@ export interface CanvasTTYPluginHost {
   };
   canvas: {
     open(contributionId: string): Promise<void>;
+    /** Multiplies the user's background alpha by 0–1 for the caller's own canvas app. */
+    setAppearance(options: { backgroundAlpha: number }): Promise<null>;
   };
   /** Read-only access to explicitly picked folders. Requires files:read and the accompanying host update. */
   files: {
@@ -122,6 +125,8 @@ export interface CanvasTTYPluginContext {
     locale: "ru" | "en";
     palette: "sage" | "lilac" | "night";
   };
+  /** Absent on older hosts; false outside a supported canvas app. */
+  capabilities?: { canvasAppearance: boolean };
 }
 
 export interface CanvasTTYPluginSession {

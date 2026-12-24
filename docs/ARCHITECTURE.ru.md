@@ -61,6 +61,12 @@ Electron main process
 
 Встроенный браузер разделён между поверхностями: `BrowserCard` рисует доверенный внешний chrome окна, вкладки, навигацию, agent badges, downloads, dialogs и canvas geometry, а `BrowserService` размещает активный native view поверх измеренного viewport карточки. Во время движения карточки или камеры native view остаётся live и получает coalesced geometry updates по кадрам; он скрывается только в semantic summary, при редактировании HOME и за trusted modal surfaces. Дробные renderer bounds расширяются до охватывающих device-independent pixels, а активный tab view переподключается только при фактической смене вкладки. Typed pointer bridge возвращает click/hover activity native page в canvas selection и явно восстанавливает фокус страницы, не блокируя её ввод. Само подключение или heartbeat не создаёт presence: badge появляется только после browser-команды, а cursor — только после появления реальной pointer position.
 
+## OpenANI OS
+
+Встроенный [локальный мост](../src/main/plugins/openani-os/local.ts) передаёт обычное главное окно локальным игровым клиентам, когда в основных настройках включён `openAniOsEnabled` (включено по умолчанию). Он публикует приватный `openani-os-session.json` в профиле и передаёт поток через Unix-сокет или локальный именованный канал Windows. `OA-CONNECT 2 <token>` лишь запрашивает подтверждение: CanvasTTY отвечает `OA-WAIT` и показывает нативный диалог. Только явное согласие включает `OA-OS 2` и сессию. Отключение завершает доступ, оставляя приложение и терминалы открытыми. Включение CanvasLink автоматически отключает OpenANI.
+
+Игра отправляет по одной [проверенной JSON-команде](../src/shared/openAniOs.ts) на строку (до 32 событий в пакете): до 60 FPS для активного экрана, 8 FPS для вторичного и 0 в простое. Ввод принимает только интерактивный экран; `paste` проходит через активный терминал. Каждая строка `OA-FRAME width height x y w h` предваряет `w × h × 4` байт BGRA с поддержкой damage-прямоугольников. [Прежний stdio-протокол](../src/main/plugins/openani-os/index.ts) сохранён для изолированных legacy-клиентов.
+
 ## Границы renderer
 
 `App.tsx` — граница оркестрации. Он загружает settings/sessions, подписывается на события main process, координирует dialogs и persistence. Feature components не вызывают API несвязанных фич.

@@ -538,7 +538,7 @@
   box-shadow: 0 6px 20px rgba(18, 16, 14, 0.38);
 }
 [data-app-skin="atelier"] .terminal-card[data-border-skin="classic"] .terminal-card__header {
-  background: #252320;
+  --terminal-header-fill: #252320;
   border-bottom: 1px solid rgba(198, 180, 156, 0.16);
 }
 [data-app-skin="atelier"] .terminal-card[data-border-skin="classic"]:is(:focus-within, .terminal-card--selected) {
@@ -550,7 +550,7 @@
   box-shadow: 0 6px 22px rgba(8, 10, 14, 0.45);
 }
 [data-app-skin="signal"] .terminal-card[data-border-skin="classic"] .terminal-card__header {
-  background: #181d26;
+  --terminal-header-fill: #181d26;
   border-bottom: 1px solid rgba(100, 130, 165, 0.2);
 }
 [data-app-skin="signal"] .terminal-card[data-border-skin="classic"]:is(:focus-within, .terminal-card--selected) {
@@ -562,7 +562,7 @@
   box-shadow: 0 6px 20px rgba(7, 12, 9, 0.45);
 }
 [data-app-skin="greenhouse"] .terminal-card[data-border-skin="classic"] .terminal-card__header {
-  background: #16241c;
+  --terminal-header-fill: #16241c;
   border-bottom: 1px solid rgba(110, 175, 135, 0.18);
 }
 [data-app-skin="greenhouse"] .terminal-card[data-border-skin="classic"]:is(:focus-within, .terminal-card--selected) {
@@ -574,7 +574,7 @@
   box-shadow: 0 6px 22px rgba(4, 7, 12, 0.5);
 }
 [data-app-skin="midnight"] .terminal-card[data-border-skin="classic"] .terminal-card__header {
-  background: #121a2c;
+  --terminal-header-fill: #121a2c;
   border-bottom: 1px solid rgba(105, 145, 220, 0.2);
 }
 [data-app-skin="midnight"] .terminal-card[data-border-skin="classic"]:is(:focus-within, .terminal-card--selected) {

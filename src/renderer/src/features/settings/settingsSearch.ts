@@ -50,6 +50,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "general", label: "language" },
   { section: "general", label: "systemWindowPosition", description: "systemWindowPositionDescription", keywords: ["монитор", "monitor", "dual", "left", "right", "center", "слева", "справа", "центр"], expert: true },
   { section: "general", label: "confirmCloseWindow", description: "confirmCloseWindowDescription", keywords: ["close", "exit", "quit", "крестик", "закрыть", "выход", "подтверждение"] },
+  { section: "general", label: "openAniOs", description: "openAniOsDescription", keywords: ["openani", "openanimates", "game", "stream", "игра", "игровым", "трансляция", "экран"] },
   { section: "general", label: "attentionNotifications", description: "attentionNotificationsDescription" },
   { section: "general", label: "terminalSessionRestore", description: "terminalSessionRestoreDescription" },
   { section: "general", label: "persistCanvasRegions", expert: true },
@@ -62,6 +63,8 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "appearance", subtab: "theme", label: "palette", description: "paletteDescription" },
   { section: "appearance", subtab: "theme", label: "canvasPattern" },
   { section: "appearance", subtab: "theme", label: "canvasColor" },
+  { section: "appearance", subtab: "theme", label: "windowTransparency", description: "windowTransparencyDescription",
+    keywords: ["alpha", "opacity", "translucent", "прозрачность", "подложка", "терминал", "виджеты", "браузер", "файлы", "материалы", "заметки", "плагины", "terminal", "widget", "browser", "files", "material", "note", "plugin"] },
   { section: "appearance", subtab: "theme", rawLabel: { ru: "Фоны и живые обои", en: "Backgrounds and live wallpapers" }, expert: true },
   { section: "appearance", subtab: "theme", label: "appSkin" },
 
@@ -90,7 +93,7 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "appearance", subtab: "home", label: "homeColors", description: "homeColorsDescription" },
   { section: "appearance", subtab: "home", label: "homeCustomColors", expert: true },
   { section: "appearance", subtab: "home", label: "sessionRowColors", description: "sessionRowColorsDescription", expert: true },
-  { section: "appearance", subtab: "home", label: "homeClockDesign", expert: true },
+  { section: "appearance", subtab: "home", label: "homeClockDesign", keywords: ["шрифт", "пиксельный", "фон часов", "яркость", "контраст", "font", "pixel", "clock background", "brightness", "contrast"], expert: true },
 
   { section: "controls", label: "controls" },
   { section: "controls", label: "focusActivation", expert: true },
@@ -118,23 +121,41 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
   { section: "agents", subtab: "launch", label: "baseProtection", description: "baseProtectionDescription" },
   { section: "agents", subtab: "launch", label: "agentIsolation", description: "agentIsolationDescription", expert: true },
   { section: "agents", subtab: "launch", label: "defaultLaunchProfile", description: "defaultLaunchProfileDescription" },
-  { section: "agents", subtab: "launch", label: "agentDefaultLaunchProfiles", description: "agentDefaultLaunchProfilesDescription", expert: true },
+  {
+    section: "agents",
+    subtab: "launch",
+    label: "homeZoneAgentsAndLimits",
+    description: "homeZoneAgentsAndLimitsDescription",
+    keywords: [
+      "home",
+      "launcher",
+      "limits",
+      "limit display",
+      "canvas launcher items",
+      "agents in the launcher",
+      "лаунчер",
+      "лимиты",
+      "отображение лимитов",
+      "агенты в панели запуска",
+      "пункты запуска на канвасе",
+      "квоты",
+      "quota"
+    ]
+  },
+  { section: "agents", subtab: "launch", label: "quickLauncher", description: "quickLauncherDescription", keywords: ["radial", "круговое меню", "пкм"] },
+
+  { section: "agents", subtab: "launchers", label: "agentDefaultLaunchProfiles", description: "agentDefaultLaunchProfilesDescription", expert: true },
   {
     section: "agents",
     subtab: "launch",
     label: "agentCliOverrides",
     description: "agentCliOverridesDescription",
-    keywords: ["PATH", "proxy", "прокси", "туннель", "tunnel", "ярлык", "скрипт", "алиас", "alias", "agy", "codex", "claude"],
-    expert: true
+    keywords: ["PATH", "proxy", "прокси", "туннель", "tunnel", "ярлык", "скрипт", "алиас", "alias", "патч", "патчи", "patch", "обёртка", "agy", "codex", "claude", "account", "аккаунты", "профили", "wrapper", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
   },
-  { section: "agents", subtab: "launch", label: "orchestrationMaxDepth", description: "orchestrationMaxDepthDescription", expert: true },
-  { section: "agents", subtab: "launch", label: "orchestrationMaxSubagents", description: "orchestrationMaxSubagentsDescription", expert: true },
-  { section: "agents", subtab: "launch", label: "agentControlEnabled", description: "agentControlEnabledDescription", expert: true },
-
-  { section: "agents", subtab: "launchers", label: "canvasLauncherItems", description: "canvasLauncherItemsDescription", expert: true },
-  { section: "agents", subtab: "launchers", label: "quickLauncher", description: "quickLauncherDescription", expert: true },
-  { section: "agents", subtab: "launchers", label: "homeLauncherAgents", description: "homeLauncherAgentsDescription" },
-  { section: "agents", subtab: "launchers", label: "homeLimitProviders", description: "homeLimitProvidersDescription", expert: true },
+  { section: "agents", subtab: "launchers", rawLabel: { ru: "OpenShell · Podman", en: "OpenShell · Podman" }, keywords: ["openshell", "podman", "container", "sandbox", "контейнер", "песочница"], expert: true },
+  { section: "agents", subtab: "launchers", label: "orchestrationMaxDepth", description: "orchestrationMaxDepthDescription", expert: true },
+  { section: "agents", subtab: "launchers", label: "orchestrationMaxSubagents", description: "orchestrationMaxSubagentsDescription", expert: true },
+  { section: "agents", subtab: "launchers", label: "agentControlEnabled", description: "agentControlEnabledDescription", expert: true },
 
   { section: "agents", subtab: "integrations", label: "claudeCodeMcp", description: "claudeCodeMcpDescription", expert: true },
   { section: "agents", subtab: "integrations", label: "grokAcp", description: "grokAcpDescription", expert: true },

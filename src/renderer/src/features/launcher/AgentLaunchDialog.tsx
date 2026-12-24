@@ -1,3 +1,4 @@
+import type { DuoAccountCapabilities } from "../../../../shared/canvasDuo";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentProviderId,
@@ -13,6 +14,7 @@ import type {
 } from "../../../../shared/contracts";
 import { containerChoice, isContainerEnvironment } from "../../../../shared/containerTargets";
 import type { DuoSharedFolder } from "../../../../shared/canvasDuo";
+import { AGENT_ACCOUNT_HOME_VARIABLES } from "../../../../shared/agentAccountProfiles";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { UiIcon } from "../../components/UiIcon";
 import starIcon from "../../assets/icons/lucide/star.svg";
@@ -20,6 +22,7 @@ import { t } from "../../lib/i18n";
 import { PROVIDERS } from "../../lib/providers";
 import { directoryPathFromClipboard } from "../../lib/directoryPathFromClipboard";
 import { LaunchOptionsSection } from "./LaunchOptionsSection";
+import { AccountProfilePicker } from "./AccountProfilePicker";
 import {
   availableProfiles,
   BYPASS_CHANGES_NOTHING,
@@ -87,6 +90,7 @@ interface AgentLaunchDialogProps {
   sessions?: readonly SessionMetadata[];
   localAvailable?: boolean;
   projectsAvailable?: boolean;
+  duoAccounts?: { workspaceId: string; canManage: boolean; catalog?: DuoAccountCapabilities };
   /** When set (Duo mode), shows and restricts directory selection strictly to the host's session folders. */
   hostFolders?: readonly DuoSharedFolder[];
   /** When set (Host or Demo), lets the host add/remove shared session folders directly from the picker. */
@@ -105,7 +109,9 @@ interface AgentLaunchDialogProps {
     role: LaunchRole,
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
-    resume?: { threadId: string; cardId?: string; fork?: true }
+    resume?: { threadId: string; cardId?: string; fork?: true },
+    accountProfileId?: string,
+    accountProfileRevision?: string
   ): Promise<void>;
 }
 
@@ -116,6 +122,7 @@ export function AgentLaunchDialog({
   sessions = [],
   localAvailable = true,
   projectsAvailable = true,
+  duoAccounts,
   hostFolders,
   onUpdateHostFolders,
   hermesProfiles,
@@ -129,6 +136,8 @@ export function AgentLaunchDialog({
   const defaultCwd = isDuoScoped ? (hostFolders[0]?.path ?? "") : settings.lastDirectory;
   const [profile, setProfile] = useState<LaunchProfileId>(provider ? initialProfile(provider, settings, platform) : "normal");
   const [role, setRole] = useState<LaunchRole>("agent");
+  const [accountProfileId, setAccountProfileId] = useState("");
+  const [accountSelection, setAccountSelection] = useState<{ scope: string; revision: string; name: string } | null>(null);
   const [cwd, setCwd] = useState(defaultCwd);
   const [browsePath, setBrowsePath] = useState(defaultCwd);
   const [selectedRootPath, setSelectedRootPath] = useState(hostFolders?.[0]?.path ?? "");
@@ -152,14 +161,20 @@ export function AgentLaunchDialog({
   const [launchOptions, setLaunchOptions] = useState<Record<string, PluginLaunchValues>>({});
   const changeLaunchOptions = useCallback((options: Record<string, PluginLaunchValues>) => setLaunchOptions(options), []);
   const [environment, setEnvironment] = useState<SessionEnvironmentChoice | null>(null);
-  const targets = !isDuoScoped && projectsAvailable ? settings.containerTargets.filter(item => item.provider === provider) : [];
+  const targets = !isDuoScoped && projectsAvailable ? (settings.containerTargets ?? []).filter(item => item.provider === provider) : [];
   const [targetId, setTargetId] = useState(resumeTargetId ?? "");
   const [threadId, setThreadId] = useState("");
   const [cardId, setCardId] = useState("");
   const [fork, setFork] = useState(false);
   const target = targets.find(item => item.id === targetId);
   const [environmentKey, setEnvironmentKey] = useState<{ choice: SessionEnvironmentChoice; key: string } | null>(null);
-  const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => setEnvironment(choice), []);
+  const changeEnvironment = useCallback((choice: SessionEnvironmentChoice | null) => {
+    // The section reports its initial null on mount, including after leaving Duo.
+    if (choice === environment) return;
+    setEnvironment(choice);
+    setAccountProfileId("");
+    setAccountSelection(null);
+  }, [environment]);
   const locale = settings.locale;
   const starStyle = { "--ui-icon-source": `url("${starIcon}")` } as React.CSSProperties;
   const ru = locale === "ru";
@@ -187,10 +202,12 @@ export function AgentLaunchDialog({
     const initialRoot = isDuoScoped ? (hostFolders[0]?.path ?? "") : "";
     const initialPath = isDuoScoped ? initialRoot : settings.lastDirectory;
     setProfile(initialProfile(provider, settings, platform));
-    setTargetId(resumeTargetId ?? (!localAvailable && targets.length === 1 ? targets[0].id : ""));
+    setTargetId(resumeTargetId ?? (!hasLocalRoute && targets.length === 1 ? targets[0].id : ""));
     setFork(false);
     setThreadId("");
     setCardId("");
+    setAccountProfileId("");
+    setAccountSelection(null);
     setRole("agent");
     setSelectedRootPath(initialRoot);
     setBrowsePath(initialPath);
@@ -213,6 +230,34 @@ export function AgentLaunchDialog({
     }).catch(() => undefined);
     return () => { active = false; };
   }, [environment]);
+
+  const accountScope = duoAccounts ? duoAccounts.workspaceId : isDuoScoped ? "unsupported-duo" : "local";
+  const defaultCli = !duoAccounts && provider && provider !== "terminal" ? settings.providerCliOverrides?.[provider] : undefined;
+  const accountProfiles = duoAccounts
+    ? (duoAccounts.catalog?.profiles ?? []).filter(account => account.provider === provider && account.launcherEnabled)
+        .map(account => ({ ...account, description: ru ? "Аккаунт хоста" : "Host account" }))
+    : (settings.agentAccountProfiles ?? []).filter(account => account.provider === provider && account.launcherEnabled)
+        .map(account => ({ id: account.id, name: account.name, description: account.homePath || account.binaryPath || "",
+          available: localAvailable || Boolean(account.binaryPath),
+          revision: JSON.stringify([account.provider, account.homePath, account.binaryPath ?? defaultCli]) }));
+  const defaultAvailable = localAvailable && !duoAccounts?.catalog?.profiles.some(account =>
+    account.provider === provider && account.defaultAvailable === false);
+  const hasLocalRoute = defaultAvailable || accountProfiles.some(account => account.available);
+  const localAccountAllowed = environment === null && (!isDuoScoped || Boolean(duoAccounts)) && (!duoAccounts || Boolean(duoAccounts.canManage && duoAccounts.catalog));
+  const currentAccount = accountProfiles.find(account => account.id === accountProfileId);
+  const accountSelectionInvalid = Boolean(accountProfileId && (!localAccountAllowed || !currentAccount?.available
+    || accountSelection?.scope !== accountScope || accountSelection?.revision !== currentAccount.revision));
+  const selectionAtLaunch = useRef(accountSelection);
+  selectionAtLaunch.current = accountSelectionInvalid ? null : accountSelection;
+  const accountSelectionError = accountSelectionInvalid
+    ? (ru ? "Профиль изменился или недоступен. Выберите профиль заново."
+      : "This launch profile changed or is unavailable. Choose a profile again.") : undefined;
+  const chooseAccount = (id: string): void => {
+    const selected = accountProfiles.find(account => account.id === id);
+    setAccountProfileId(id);
+    setAccountSelection(selected ? { scope: accountScope, revision: selected.revision, name: selected.name } : null);
+    setError(null);
+  };
 
   useLayoutEffect(() => {
     const pending = pendingFocus.current;
@@ -348,12 +393,13 @@ export function AgentLaunchDialog({
   if (!provider) return null;
 
   const isTerminal = provider === "terminal";
-  const local = !target && localAvailable;
+  const local = !target && (hasLocalRoute || Boolean(accountProfileId));
   const profiles = isTerminal || !local ? [] : availableProfiles(provider, isolationAvailable(settings, platform));
-  const targetMissing = resumeTargetId ? target?.id !== resumeTargetId || !threadId.trim()
-    : !target && (Boolean(targetId) || !localAvailable);
+  const containerMissing = resumeTargetId ? target?.id !== resumeTargetId || !threadId.trim()
+    : !target && (Boolean(targetId) || !hasLocalRoute);
+  const targetMissing = containerMissing || (!target && (accountSelectionInvalid || (!accountProfileId && !defaultAvailable)));
   const stopped = target ? sessions.filter(session => session.provider === provider && session.exitCode !== null
-    && session.role === "agent" && session.profile === "normal" && !session.hermesProfile
+    && session.role === "agent" && session.profile === "normal" && !session.hermesProfile && !session.accountProfile
     && (!session.environment || (isContainerEnvironment(session.environment) && session.environment.kind === target.id))
     && historyPathIdentity(session.cwd, false, platform) === historyPathIdentity(target.cwd, false, platform)) : [];
   const acknowledged = isTerminal || settings.acknowledgedDangerousProfiles.includes(provider);
@@ -521,9 +567,11 @@ export function AgentLaunchDialog({
           threadId.trim() ? { threadId: threadId.trim(), ...(fork ? { fork: true } : cardId ? { cardId } : {}) } : undefined);
       } else {
         if (profile === "yolo" && !acknowledged && !isTerminal) await onAcknowledge(provider);
+        if (accountSelection !== selectionAtLaunch.current) throw new Error(t(locale, "accountProfilePrompt"));
         await onLaunch(provider, profile, cwd, provider === "hermes" ? hermesProfile || null : null, role,
           Object.keys(launchOptions).length > 0 ? launchOptions : undefined,
-          environment ?? undefined);
+          environment ?? undefined, undefined, accountProfileId || undefined,
+          duoAccounts && accountProfileId ? accountSelection?.revision : undefined);
       }
       onClose();
     } catch (reason) {
@@ -537,7 +585,7 @@ export function AgentLaunchDialog({
 
   return (
     <div className="dialog-backdrop" role="presentation" onMouseDown={(event) => {
-      if (event.target === event.currentTarget) onClose();
+      if (event.target === event.currentTarget && !event.currentTarget.querySelector(".launch-account-profile__menu:popover-open")) onClose();
     }}>
       <section ref={dialogRef} className="launch-dialog" role="dialog" aria-modal="true" aria-label={isTerminal ? t(locale, "launchTerminal") : `${t(locale, "launchAgent")}: ${PROVIDERS[provider].label}`}>
         <div className="launch-dialog__toolbar">
@@ -553,7 +601,7 @@ export function AgentLaunchDialog({
                 <strong title={target.workdir}>{target.workdir}</strong>
               </span>
             </div>
-          ) : targetMissing && targets.length > 0 ? (
+          ) : containerMissing && targets.length > 0 ? (
             <strong>{ru ? "Выбери профиль для запуска" : "Choose a launch target"}</strong>
           ) : isDuoScoped ? (
             <div className="folder-field folder-field--host">
@@ -610,13 +658,14 @@ export function AgentLaunchDialog({
             {t(locale, "launchWhere")}
             <select value={targetId} disabled={busy || !!resumeTargetId} onChange={event => {
               setTargetId(event.currentTarget.value);
+              chooseAccount("");
               setFork(false);
               setCardId("");
               setThreadId("");
               setError(null);
               setConfirmDanger(false);
             }}>
-              <option value="" disabled={!localAvailable}>{localAvailable ? t(locale, "launchWhereLocal") : ru ? "Выбери профиль" : "Choose a target"}</option>
+              <option value="" disabled={!hasLocalRoute}>{hasLocalRoute ? t(locale, "launchWhereLocal") : ru ? "Выбери профиль" : "Choose a target"}</option>
               {targets.map(item => <option key={item.id} value={item.id}>
                 {item.engine === "openshell" ? "OpenShell" : "Podman"} · {item.id} · {item.name}
               </option>)}
@@ -914,6 +963,13 @@ export function AgentLaunchDialog({
             {hermesProfiles === null && <small className="field-row__hint">{t(locale, "hermesProfileLoading")}</small>}
             {hermesProfiles?.length === 0 && <small className="field-row__hint">{t(locale, "hermesProfileUnavailable")}</small>}
           </div>
+        )}
+
+        {local && !isTerminal && AGENT_ACCOUNT_HOME_VARIABLES[provider] && (accountProfiles.length > 0 || accountProfileId || (duoAccounts && !duoAccounts.catalog)) && (
+          <AccountProfilePicker key={provider} profiles={accountProfiles} value={accountProfileId} defaultAvailable={defaultAvailable} defaultCli={defaultCli}
+            selectedName={accountSelectionInvalid ? accountSelection?.name : undefined} disabled={busy || (!localAccountAllowed && !accountProfileId)}
+            unavailableReason={accountSelectionError ?? (duoAccounts && !duoAccounts.catalog ? (ru ? "Хост не поддерживает профили аккаунтов. Обновите CanvasTTY на хосте." : "This host does not support account profiles. Update CanvasTTY on the host.") : !localAccountAllowed ? t(locale, "accountProfileLocalOnly") : undefined)}
+            locale={locale} onChange={chooseAccount} />
         )}
 
         {local && !isTerminal && <div className="role-row" role="group" aria-label={t(locale, "launchRole")}>

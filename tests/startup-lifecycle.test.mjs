@@ -28,15 +28,20 @@ const turn = () => new Promise((resolve) => setImmediate(resolve));
 test("Mac window close keeps the renderer; quit and other platforms still close normally", async () => {
   const source = await readFile(mainPath, "utf8");
   const create = source.slice(source.indexOf("function createWindow"), source.indexOf("function shellWindowGone"));
-  for (const [platform, quitting, hidden] of [["darwin", false, true], ["darwin", true, false], ["linux", false, false], ["win32", false, false]]) {
+  const embedded = { size: { width: 1200, height: 800 }, attach() {} };
+  for (const [platform, quitting, hidden, openAniOs = null] of [
+    ["darwin", false, true], ["darwin", true, false], ["linux", false, false], ["win32", false, false],
+    ["darwin", false, false, embedded]
+  ]) {
     class Window extends EventEmitter {
+      constructor(options) { super(); this.options = options; }
       hidden = false;
       webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {} });
       hide() { this.hidden = true; }
     }
     const context = {
       process: { platform,env:{} }, app: { isPackaged: true, setAsDefaultProtocolClient() {} }, BrowserWindow: Window,
-      shutdownRunning: quitting, shutdownComplete: false,
+      openAniOs, shutdownRunning: quitting, shutdownComplete: false,
       mainWindow: null, mainWindowClosing: false, appSurfaceReady: false,
       appIcon: null, __dirname: "/tmp", join: (...parts) => parts.join("/"),
       mainWindowChromeOptions: () => ({}), markMainBoot() {}, observeMainWindowState: null,
@@ -44,6 +49,8 @@ test("Mac window close keeps the renderer; quit and other platforms still close 
     };
     const createWindow = runInNewContext(`${stripTypeScriptTypes(create)}; createWindow`, context);
     const window = createWindow();
+    assert.equal(window.options.show, !openAniOs);
+    assert.equal(Boolean(window.options.webPreferences.offscreen), Boolean(openAniOs));
     const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
     window.emit("close", event);
     assert.equal(event.defaultPrevented, hidden, `${platform}, quitting=${quitting}`);
@@ -60,7 +67,7 @@ test("Dock activation raises the retained Mac window even with a plugin window o
   app.isReady = () => true;
   const calls = [];
   const context = {
-    app, process: { platform: "darwin" }, shutdownRunning: false, shutdownComplete: false,
+    app, openAniOs: null, process: { platform: "darwin" }, shutdownRunning: false, shutdownComplete: false,
     mainWindow: { isDestroyed: () => false, isMinimized: () => true,
       restore: () => calls.push("restore"), show: () => calls.push("show"), focus: () => calls.push("focus") },
     BrowserWindow: { getAllWindows: () => ["plugin window"] },
@@ -84,6 +91,8 @@ function startupContext(events, overrides = {}) {
   };
   const context = {
     Error,
+    openAniOs: null,
+    canShareLocalOpenAni: false,
     startupRunning: false,
     shutdownRunning: false,
     shutdownComplete: false,
@@ -260,10 +269,9 @@ test("background plugin requests never activate the desktop window", async () =>
   }
 });
 
-test("startup window is visible immediately and failures remain visible", async () => {
+test("startup uses a single navigation and failures remain visible", async () => {
   const source = await readFile(mainPath, "utf8");
 
-  assert.match(source, /show: true/);
   // One navigation at startup: the application surface itself, no intermediate startup page to race.
   const createWindow = source.slice(source.indexOf("function createWindow"), source.indexOf("function shellWindowGone"));
   assert.doesNotMatch(createWindow, /loadURL|loadFile/);

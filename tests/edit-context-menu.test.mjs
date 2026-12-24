@@ -62,6 +62,7 @@ test("a standalone plugin window gets its native edit menu before loading and us
     }
   }
   const openPluginWindow = runInNewContext(`${stripTypeScriptTypes(source.slice(start, end))}; openPluginWindow`, {
+    openAniOs: null,
     BrowserWindow,
     appIcon: undefined,
     join,
@@ -106,6 +107,7 @@ test("preview reuse restores only the matching live plugin window and keeps othe
   }
   const pluginWindows = new Map();
   const open = runInNewContext(`${stripTypeScriptTypes(source.slice(start, end))}; openPluginWindow`, {
+    openAniOs: null,
     BrowserWindow, appIcon: undefined, join, __dirname: '/test/main', pluginWindows,
     pluginWindowContributions: new WeakMap(),
     pluginManager: {

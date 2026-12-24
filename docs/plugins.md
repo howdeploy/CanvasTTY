@@ -8,8 +8,8 @@ CanvasTTY runtime plugins are installed from an HTTPS GitHub repository. A plugi
 
 Installing a plugin is equivalent to allowing third-party browser code to run locally. CanvasTTY reduces that trust surface, but cannot make unknown code trustworthy:
 
-- CanvasTTY downloads only the default-branch tar archive for a GitHub repository root URL and never runs `npm install`, build hooks, native modules, or repository scripts during install/update.
-- The package must contain no symlinks and is limited to 500 files or directories / 25 MB. Individual served assets are limited to 8 MB.
+- CanvasTTY inspects the manifest on the default branch. For modular packages it fetches the selected files. For other packages it can download the repository archive to resolve assets. Installation and updates never run dependency installation, build hooks or repository scripts.
+- Packages must contain no symlinks. The archive download limit is 25 MiB. The unpacked package limit is 500 entries and 64 MiB total, with an 8 MiB limit per served asset.
 - A plugin frame has an opaque sandbox origin, no access to the parent DOM, no `window.canvasTTY`, and no Node.js API.
 - The separate-window preload exposes no Node primitives. It forwards the same SDK messages through an identity-checked IPC handler.
 - Every privileged SDK method is gated by a manifest permission. Permissions are shown before the user confirms installation.
@@ -22,10 +22,10 @@ A `window` contribution is a sandboxed CanvasTTY-owned `BrowserWindow`. Experime
 
 ## Package layout
 
-The repository root must contain `canvastty.plugin.json`. Entries are relative static HTML files; inline scripts are blocked by the plugin Content Security Policy.
+CanvasTTY checks `metadata/canvastty.plugin.json` first and falls back to `canvastty.plugin.json` in the repository root when the first file is absent. Keep one manifest to avoid publishing conflicting versions. Web entry paths are relative to the repository root in either layout. The plugin Content Security Policy blocks inline scripts.
 
 ```text
-canvastty.plugin.json
+metadata/canvastty.plugin.json
 shared/plugin.css
 widgets/status.html
 widgets/status.js
@@ -35,6 +35,8 @@ windows/focus.html
 windows/focus.js
 hooks/audit.mjs
 ```
+
+For GitHub showcase discovery, name the public repository `canvastty-plugin-<name>`. Direct installation by repository URL also works with other names. For community examples of API v2, see [Accounts](https://github.com/BIackFIame/canvastty-plugin-accounts) for launch options and [Lightpanda](https://github.com/BIackFIame/canvastty-plugin-lightpanda) for background browser tabs. Both include native services. Review their code and permissions before granting trust.
 
 An end-to-end sandboxed web-surface example (without a privileged hook) lives in [`examples/plugins/studio-kit`](../examples/plugins/studio-kit). A minimal service with a canvas app that calls it lives in [`examples/plugins/service-echo`](../examples/plugins/service-echo). A launch contributor lives in [`examples/plugins/launch-env`](../examples/plugins/launch-env), and a launch policy in [`examples/plugins/yolo-guard`](../examples/plugins/yolo-guard). A session environment (git worktree) lives in [`examples/plugins/env-worktree`](../examples/plugins/env-worktree). A decision service lives in [`examples/plugins/deny-rm`](../examples/plugins/deny-rm). An agent tool, a card action and session events live in [`examples/plugins/collect-demo`](../examples/plugins/collect-demo).
 Editor tooling can use the [manifest JSON Schema](canvastty-plugin.schema.json) and [SDK TypeScript declarations](plugin-api.d.ts).

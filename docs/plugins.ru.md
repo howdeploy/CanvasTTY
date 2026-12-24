@@ -8,8 +8,8 @@ Runtime-плагин CanvasTTY устанавливается из HTTPS GitHub-
 
 Установка плагина разрешает стороннему browser-коду выполняться локально. CanvasTTY уменьшает поверхность риска, но не может сделать неизвестный код доверенным:
 
-- CanvasTTY скачивает только tar-архив default branch по корневой ссылке GitHub-репозитория и не запускает `npm install`, build hooks, нативные модули или scripts репозитория во время установки/обновления.
-- В пакете запрещены symlink; лимит — 500 файлов или каталогов / 25 МБ, один отдаваемый ресурс — не больше 8 МБ.
+- CanvasTTY проверяет манифест в основной ветке. Для модульных пакетов загружаются выбранные файлы. Для остальных может потребоваться архив репозитория. При установке и обновлении CanvasTTY не запускает установку зависимостей, сборку или скрипты репозитория.
+- Символические ссылки запрещены. Лимит загрузки архива — 25 МиБ. Распакованный пакет может содержать до 500 файлов и каталогов общим размером до 64 МиБ. На каждый отдаваемый ресурс отводится до 8 МиБ.
 - Iframe получает opaque sandbox origin, не видит parent DOM, `window.canvasTTY` и Node.js API.
 - Узкий preload отдельного окна не открывает Node primitives и передаёт те же SDK-запросы через IPC с проверкой plugin/contribution по фактическому URL.
 - Каждый привилегированный SDK-метод требует permission из manifest. Полный список разрешений показывается до подтверждения установки.
@@ -22,10 +22,10 @@ CanvasTTY не встраивает произвольные нативные о
 
 ## Структура пакета
 
-В корне репозитория обязателен `canvastty.plugin.json`. Entry — относительный путь к готовому статическому HTML; inline scripts блокируются plugin CSP.
+CanvasTTY сначала ищет `metadata/canvastty.plugin.json`. Если этого файла нет, используется `canvastty.plugin.json` в корне репозитория. Храните один манифест, чтобы версии не расходились. В обоих случаях пути к HTML-файлам отсчитываются от корня репозитория. Политика безопасности плагина запрещает встроенные скрипты.
 
 ```text
-canvastty.plugin.json
+metadata/canvastty.plugin.json
 shared/plugin.css
 widgets/status.html
 widgets/status.js
@@ -35,6 +35,8 @@ windows/focus.html
 windows/focus.js
 hooks/audit.mjs
 ```
+
+Чтобы плагин находился через витрину GitHub, назовите публичный репозиторий `canvastty-plugin-<имя>`. Для прямой установки по ссылке подходит и другое имя. Два примера API v2 от сообщества — [Accounts](https://github.com/BIackFIame/canvastty-plugin-accounts) для параметров запуска и [Lightpanda](https://github.com/BIackFIame/canvastty-plugin-lightpanda) для фоновых вкладок браузера. Оба используют нативные сервисы. Перед подтверждением доверия проверьте код и разрешения.
 
 Рабочий пример sandboxed web-поверхностей без привилегированного хука: [`examples/plugins/studio-kit`](../examples/plugins/studio-kit). Минимальный сервис с canvas-приложением, которое его вызывает: [`examples/plugins/service-echo`](../examples/plugins/service-echo). Launch contributor: [`examples/plugins/launch-env`](../examples/plugins/launch-env), политика запуска: [`examples/plugins/yolo-guard`](../examples/plugins/yolo-guard). Среда сессии (git worktree): [`examples/plugins/env-worktree`](../examples/plugins/env-worktree). Сервис решений: [`examples/plugins/deny-rm`](../examples/plugins/deny-rm). Инструмент для агентов, действие на окне и события сессий: [`examples/plugins/collect-demo`](../examples/plugins/collect-demo).
 Для IDE доступны [JSON Schema manifest](canvastty-plugin.schema.json) и [TypeScript declarations SDK](plugin-api.d.ts).

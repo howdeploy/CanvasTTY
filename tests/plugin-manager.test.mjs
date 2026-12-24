@@ -1809,7 +1809,7 @@ test("minHostVersion: validation accepts semver and rejects malformed", () => {
   assert.equal(legacy.minHostVersion, undefined);
 });
 
-test("reads a metadata/ manifest when present in the package", async () => {
+test("prefers the metadata/ manifest over a stale root manifest during preview and installation", async () => {
   const userData = await mkdtemp(join(tmpdir(), "canvastty-plugin-metadata-read-"));
   const fixture = await mkdtemp(join(tmpdir(), "canvastty-plugin-metadata-fixture-"));
   const metadataManifest = {
@@ -1824,6 +1824,8 @@ test("reads a metadata/ manifest when present in the package", async () => {
   await mkdir(join(fixture, "widgets"), { recursive: true });
   await mkdir(join(fixture, "windows"), { recursive: true });
   await writeFile(join(fixture, "metadata", "canvastty.plugin.json"), JSON.stringify(metadataManifest));
+  // A stale root manifest must not override metadata/ during preview or installation.
+  await writeFile(join(fixture, "canvastty.plugin.json"), JSON.stringify({ ...metadataManifest, version: "1.0.0" }));
   await writeFile(join(fixture, "apps", "notes.html"), "<h1>Metadata</h1>");
   await writeFile(join(fixture, "widgets", "clock.html"), "<h1>Clock</h1>");
   await writeFile(join(fixture, "windows", "focus.html"), "<h1>Focus</h1>");

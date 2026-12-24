@@ -55,7 +55,8 @@ test('the local alpha cannot pass the public release gate', () => {
 test("beta releases stay prereleases while stable and hotfix releases become latest", async () => {
   const workflow = YAML.parse(await readFile(new URL("../.github/workflows/release.yml", import.meta.url), "utf8"));
   const publish = workflow.jobs.release.steps.find(step => step.name === "Create GitHub release").run;
-  for (const [tag, prerelease] of [["v1.8.6-beta2", true], ["v1.8.6", false], ["v1.8.6-hotfix.1", false]]) {
+  const currentTag = `v${manifest.version}`;
+  for (const [tag, prerelease] of [["v1.8.6-beta2", true], ["v1.8.6", false], ["v1.8.6-hotfix.1", false], [currentTag, currentTag.includes("-beta")]]) {
     const result = spawnSync("bash", ["-c", `gh() { printf '%s\\n' "$@"; };\n${publish}`], {
       encoding: "utf8", env: { ...process.env, GITHUB_REF_NAME: tag, GITHUB_REPOSITORY: "howdeploy/CanvasTTY" }
     });
@@ -64,6 +65,11 @@ test("beta releases stay prereleases while stable and hotfix releases become lat
     assert.equal(args.includes("--prerelease"), prerelease, tag);
     assert.equal(args.includes("--latest=false"), prerelease, tag);
     assert.equal(args.includes("--latest"), !prerelease, tag);
+    const notes = `docs/releases/${tag}.md`;
+    const hasNotes = await readFile(new URL(`../${notes}`, import.meta.url), "utf8").then(text => text.length > 0, () => false);
+    assert.equal(args.includes("--generate-notes"), !hasNotes, tag);
+    assert.equal(args.includes("--notes-file"), hasNotes, tag);
+    if (hasNotes) assert.equal(args[args.indexOf("--notes-file") + 1], notes);
   }
 });
 

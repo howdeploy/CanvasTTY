@@ -182,8 +182,13 @@ jobs:
             release-artifacts/*
             --repo "${GITHUB_REPOSITORY}"
             --title "CanvasTTY ${GITHUB_REF_NAME}"
-            --generate-notes
           )
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [[ -s "$notes" ]]; then
+            args+=(--notes-file "$notes")
+          else
+            args+=(--generate-notes)
+          fi
           if [[ "${GITHUB_REF_NAME}" == *-beta* ]]; then
             args+=(--prerelease --latest=false)
           else

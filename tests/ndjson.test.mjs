@@ -41,3 +41,15 @@ test("the decoder parses messages, skips empty lines and maps both failures to t
   assert.throws(() => decoder().push(`${"x".repeat(17)}\n`), /too large/);
   assert.throws(() => decoder().push("x".repeat(17)), /too large/);
 });
+
+test("an unfinished line is a copy, and a returned line is never overwritten by later chunks", () => {
+  const reader = new NdjsonLineReader({ maxLineBytes: 64 });
+  const chunk = Buffer.from("par");
+  reader.push(chunk);
+  chunk.fill(0x7a);
+  reader.push("ti");
+  const [line] = reader.push("al\nnext");
+  reader.push(" line");
+  assert.deepEqual(text(reader.push(" two\n")), ["next line two"]);
+  assert.equal(line.toString("utf8"), "partial");
+});

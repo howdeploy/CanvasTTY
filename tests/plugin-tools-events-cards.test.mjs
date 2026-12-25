@@ -331,6 +331,25 @@ test("session events carry card metadata, never screen text without sessions:rea
   assert.equal(plainText("a\u001b]0;title\u0007b\r\n"), "ab\n");
 });
 
+test("an event a busy service cannot take is dropped alone; the subscription ends when the service stops", async (t) => {
+  const { terminals, sessions, notices } = world();
+  t.after(() => terminals.disposeAll());
+  const deliver = sessions.deps.notify;
+  sessions.handle("p.plugin", "svc", "sessions.subscribe", {}, ["sessions:events"]);
+  const open = async () => {
+    terminals.create({ provider: "terminal", cwd, profile: "normal", position: at });
+    await flush();
+  };
+  sessions.deps.notify = () => false;
+  await open();
+  sessions.deps.notify = deliver;
+  await open();
+  assert.deepEqual(notices.map((notice) => notice.params.type), ["created"]);
+  sessions.serviceStopped("p.plugin", "svc");
+  await open();
+  assert.equal(notices.length, 1);
+});
+
 test("plugin Claude sends use the shared paste acknowledgement barrier and delivery receipt", async t => {
   const { calls, terminals, sessions } = world();
   t.after(() => terminals.disposeAll());

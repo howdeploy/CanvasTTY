@@ -69,7 +69,7 @@ interface TerminalPort {
 
 export interface PluginSessionsDependencies {
   terminals: TerminalPort;
-  /** Sends a notification to a running service; false when it is not running. */
+  /** Sends a notification to a running service; false when it is not running or cannot take it now. */
   notify(pluginId: string, serviceId: string, method: "canvastty.sessions.event", params: PluginSessionEvent): boolean;
 }
 
@@ -211,9 +211,8 @@ export class PluginSessions {
           screen ??= this.screen(summary.id);
           if (screen) event.screen = screen;
         }
-        if (!this.deps.notify(subscriber.pluginId, subscriber.serviceId, "canvastty.sessions.event", event)) {
-          this.subscribers.delete(`${subscriber.pluginId}:${subscriber.serviceId}`);
-        }
+        // A refused event (a full queue, too large) is dropped alone; serviceStopped() ends the subscription.
+        this.deps.notify(subscriber.pluginId, subscriber.serviceId, "canvastty.sessions.event", event);
       }
     });
   }

@@ -35,6 +35,8 @@ const DEFAULT_LIMITS: FileAccessLimits = {
 };
 
 const BINARY_SAMPLE_BYTES = 64 * 1024;
+/** Files of one listing whose size is read at the same time. */
+const STAT_BATCH = 32;
 const MAX_CONTROL_RATIO = 0.3;
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
@@ -194,7 +196,7 @@ export class FileAccessService {
     }
 
     const base = toPosix(relative(root.path, real));
-    const result: FileEntry[] = [];
+    const candidates: FileEntry[] = [];
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const kind: FileEntry["kind"] | null = entry.isDirectory()
@@ -204,18 +206,25 @@ export class FileAccessService {
           : null;
       if (kind === null) continue;
       const relativeEntry = base.length === 0 ? entry.name : `${base}/${entry.name}`;
-      let size: number | null = null;
-      if (kind === "file") {
-        try {
-          size = (await stat(join(real, entry.name))).size;
-        } catch {
-          continue;
-        }
-      }
-      result.push({ name: entry.name, relativePath: relativeEntry, kind, size });
+      candidates.push({ name: entry.name, relativePath: relativeEntry, kind, size: null });
     }
-    result.sort(compareEntries);
-    return result.slice(0, this.limits.maxDirectoryEntries);
+    candidates.sort(compareEntries);
+
+    // Only the entries that are returned need a size; a file that is gone by now gives its place to the next one.
+    const limit = this.limits.maxDirectoryEntries;
+    const result: FileEntry[] = [];
+    for (let index = 0; index < candidates.length && result.length < limit; index += STAT_BATCH) {
+      const batch = await Promise.all(candidates.slice(index, index + STAT_BATCH).map(async (entry) => {
+        if (entry.kind === "directory") return entry;
+        try {
+          return { ...entry, size: (await stat(join(real, entry.name))).size };
+        } catch {
+          return null;
+        }
+      }));
+      for (const entry of batch) if (entry) result.push(entry);
+    }
+    return result.slice(0, limit);
   }
 
   async read(rootId: string, relativePath: string): Promise<FileReadResult> {

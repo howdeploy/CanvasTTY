@@ -329,6 +329,8 @@ test("session events carry card metadata, never screen text without sessions:rea
   await flush();
   assert.equal(forPlugin("p1").length, plain.length);
   assert.equal(plainText("a\u001b]0;title\u0007b\r\n"), "ab\n");
+  // `tput sgr0` (`ESC ( B`), saved cursor and keypad escapes leave nothing behind.
+  assert.equal(plainText("\u001b7\u001b[1mok\u001b(B\u001b[m\u001b8\u001b=\u001b>"), "ok");
 });
 
 test("an event a busy service cannot take is dropped alone; the subscription ends when the service stops", async (t) => {

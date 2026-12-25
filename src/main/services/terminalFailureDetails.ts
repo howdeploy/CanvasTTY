@@ -22,7 +22,7 @@ function stripTerminalControls(value: string): string {
   return value
     .replace(/\r\n?/g, "\n")
     .replace(/\u001B\][\s\S]*?(?:\u0007|\u001B\\)/g, "")
-    .replace(/\u001B(?:\[[0-?]*[ -/]*[@-~]|[@-_][ -/]*[@-~])/g, "")
+    .replace(/\u001B(?:\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])/g, "")
     .replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "")
     .replace(/\t/g, " ");
 }

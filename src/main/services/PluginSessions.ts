@@ -317,7 +317,7 @@ export function plainText(buffer: string): string {
     // eslint-disable-next-line no-control-regex
     .replace(/\u001B\[[0-?]*[ -/]*[@-~]/gu, "")
     // eslint-disable-next-line no-control-regex
-    .replace(/\u001B[@-Z\\-_]/gu, "")
+    .replace(/\u001B[ -/]*[0-~]/gu, "")
     .replace(/\r+\n/gu, "\n")
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u0008\u000B-\u001F\u007F]/gu, "");

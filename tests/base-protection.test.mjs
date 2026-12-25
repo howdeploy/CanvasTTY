@@ -381,3 +381,10 @@ test("a command hidden behind thousands of wrappers is refused, not a crash that
   assert.equal(check("Bash", { command: "nohup nice env FOO=1 true" }), null);
   assert.equal(check("Bash", { command: "nohup nice env FOO=1 rm -rf /" })?.rule !== undefined, true);
 });
+
+test("a variable's value is taken literally, replacement patterns such as $` included", () => {
+  // Resolved as a pattern, `<project>$`/x` (a sibling folder) read as `<project>/x`, inside the project.
+  for (const pattern of ["$`", "$&", "$$"]) {
+    assert.equal(rule(shell(`OUT='${project}${pattern}/x'; rm -rf "$OUT"`)), "delete-outside", pattern);
+  }
+});

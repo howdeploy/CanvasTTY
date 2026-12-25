@@ -138,7 +138,7 @@ function expand(word: Word | string, cwd: string | null, ctx: PathContext): stri
     else if (name === 'PWD' || name === 'ENV:PWD') value = cwd;
     else if (TEMP_VARS.has(name)) value = ctx.temp;
     if (value === null) return null;
-    text = text.replace(new RegExp(`\\$\\{${name}\\}|\\$${name}(?![A-Za-z0-9_])|%${name}%|\\$env:${name.replace(/^ENV:/u, '')}`, 'iu'), value);
+    text = text.replace(new RegExp(`\\$\\{${name}\\}|\\$${name}(?![A-Za-z0-9_])|%${name}%|\\$env:${name.replace(/^ENV:/u, '')}`, 'iu'), () => value);
   }
   if (typeof word !== 'string' ? word.tilde : text.startsWith('~')) {
     if (text === '~' || text.startsWith('~/') || text.startsWith('~\\')) text = ctx.home + text.slice(1);

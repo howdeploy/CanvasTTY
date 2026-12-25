@@ -329,6 +329,112 @@ test("session events carry card metadata, never screen text without sessions:rea
   await flush();
   assert.equal(forPlugin("p1").length, plain.length);
   assert.equal(plainText("a\u001b]0;title\u0007b\r\n"), "ab\n");
+  // `tput sgr0` (`ESC ( B`), saved cursor and keypad escapes leave nothing behind.
+  assert.equal(plainText("\u001b7\u001b[1mok\u001b(B\u001b[m\u001b8\u001b=\u001b>"), "ok");
+});
+
+test("an event a busy service cannot take is dropped alone; the subscription ends when the service stops", async (t) => {
+  const { terminals, sessions, notices } = world();
+  t.after(() => terminals.disposeAll());
+  const deliver = sessions.deps.notify;
+  sessions.handle("p.plugin", "svc", "sessions.subscribe", {}, ["sessions:events"]);
+  const open = async () => {
+    terminals.create({ provider: "terminal", cwd, profile: "normal", position: at });
+    await flush();
+  };
+  sessions.deps.notify = () => false;
+  await open();
+  sessions.deps.notify = deliver;
+  await open();
+  assert.deepEqual(notices.map((notice) => notice.params.type), ["created"]);
+  sessions.serviceStopped("p.plugin", "svc");
+  await open();
+  assert.equal(notices.length, 1);
+});
+
+test("a late buffered sessions.subscribe from a stopped child does not re-register or leak into a replacement process", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "ctty-late-sub-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { terminals, sessions } = world();
+  t.after(() => terminals.disposeAll());
+  let stoppedCalls = 0;
+  const supervisor = new PluginServiceSupervisor({
+    command: process.execPath,
+    hostVersion: "9.9.9",
+    locale: () => "en",
+    stopGraceMs: 500,
+    host: {
+      storageGet: async () => null,
+      storageSet: async () => undefined,
+      emit: () => undefined,
+      sessions: (pluginId, serviceId, method, params, granted) => sessions.handle(pluginId, serviceId, method, params, granted),
+      stopped: (pluginId, serviceId) => {
+        stoppedCalls += 1;
+        sessions.serviceStopped(pluginId, serviceId);
+      }
+    }
+  });
+  t.after(() => supervisor.dispose());
+  sessions.deps.notify = (pluginId, serviceId, method, params) => supervisor.notify(pluginId, serviceId, method, params);
+
+  const serviceSource = `
+import { createInterface } from "node:readline";
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\\n");
+const received = [];
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const m = JSON.parse(line);
+  if (m.method === "ping") send({ id: m.id, result: "pong" });
+  if (m.method === "events") send({ id: m.id, result: received });
+  if (m.method === "subscribe") {
+    send({ id: 900 + m.id, method: "sessions.subscribe", params: {} });
+    send({ id: m.id, result: "ok" });
+  }
+  if (m.method === "canvastty.sessions.event") received.push(m.params.type);
+  if (m.method === "canvastty.shutdown") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 777, method: "sessions.subscribe", params: {} }) + "\\n", () => {
+      process.exit(0);
+    });
+  }
+});
+`;
+  const entryPath = join(root, "svc.mjs");
+  await writeFile(entryPath, serviceSource);
+  const spec = {
+    pluginId: "p.late",
+    serviceId: "svc",
+    root,
+    entryPath,
+    sha256: createHash("sha256").update(serviceSource).digest("hex"),
+    dataDir: join(root, "data"),
+    permissions: ["sessions:events"]
+  };
+
+  await supervisor.sync([spec]);
+  assert.equal(await supervisor.request("p.late", "svc", "ping", null), "pong");
+  const oldChild = supervisor.services.get("p.late:svc").child;
+  // Pause stdout before stopping so the child's shutdown-time subscribe frame arrives after host.stopped().
+  oldChild.stdout.pause();
+  const drained = new Promise((resolve) => oldChild.stdout.once("end", resolve));
+  await supervisor.sync([]);
+  assert.equal(stoppedCalls, 1);
+  assert.equal(sessions.subscribers.size, 0);
+
+  oldChild.stdout.resume();
+  await drained;
+  assert.equal(sessions.subscribers.size, 0, "a frame from an exited child must not re-add a subscription");
+
+  // Start a replacement process with the same pluginId/serviceId; it must stay silent until it subscribes.
+  await supervisor.sync([spec]);
+  assert.equal(await supervisor.request("p.late", "svc", "ping", null), "pong");
+  terminals.create({ provider: "terminal", cwd, profile: "normal", position: at });
+  await flush();
+  assert.deepEqual(await supervisor.request("p.late", "svc", "events", null), []);
+
+  await supervisor.request("p.late", "svc", "subscribe", null);
+  await waitFor(() => sessions.subscribers.size === 1);
+  terminals.create({ provider: "terminal", cwd, profile: "normal", position: at });
+  await flush();
+  assert.deepEqual(await supervisor.request("p.late", "svc", "events", null), ["created"]);
 });
 
 test("plugin Claude sends use the shared paste acknowledgement barrier and delivery receipt", async t => {

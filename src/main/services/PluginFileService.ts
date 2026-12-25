@@ -118,10 +118,12 @@ export class PluginFileService {
       if (!info.isFile()) throw new Error("Not a regular file.");
       const buffer = Buffer.alloc(MAX_TEXT);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      const content = buffer.subarray(0, bytesRead).toString("utf8");
+      const truncated = info.size > bytesRead;
+      // The cut may fall inside a character: `stream` leaves its first bytes out instead of showing U+FFFD.
+      const content = new TextDecoder("utf-8", { ignoreBOM: true }).decode(buffer.subarray(0, bytesRead), { stream: truncated });
       if (content.includes("\0")) throw new Error("Binary file has no text preview.");
       this.requireRoot(pluginId, rootId);
-      return { content, truncated: info.size > bytesRead };
+      return { content, truncated };
     } finally { await handle.close(); }
   }
 

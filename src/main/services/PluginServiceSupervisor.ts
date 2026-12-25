@@ -564,6 +564,9 @@ export class PluginServiceSupervisor {
       return;
     }
     if (!isRecord(message)) return;
+    // Ignore RPC frames drained from a child that has already exited or been replaced so
+    // they cannot trigger host side effects (such as re-subscribing after host.stopped()).
+    if (record.child !== child) return;
     const id = message.id;
     if (typeof message.method === "string") {
       if (typeof id === "number" || typeof id === "string") {

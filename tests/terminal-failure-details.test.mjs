@@ -59,3 +59,9 @@ test("starts at the final traceback instead of showing the echoed launch command
     "RuntimeError: launch failed"
   ].join("\n"));
 });
+
+test("removes two- and three-byte escapes whole without eating the text after them", () => {
+  // tput sgr0 (`ESC ( B`), DECSC/DECRC, keypad modes, and a reverse index right before text.
+  assert.equal(terminalFailureDetails("\u001b7\u001b[31mfatal\u001b(B\u001b[m: no such file\u001b8\u001b=\u001b>\n\u001bMError: exit"),
+    "fatal: no such file\nError: exit");
+});

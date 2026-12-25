@@ -25,7 +25,10 @@ export class NdjsonLineTooLongError extends Error {
 export class NdjsonLineReader {
   #maxLineBytes;
   #onOversize;
+  // The unfinished line: the first `#length` bytes of a buffer that doubles as it fills, so a line that
+  // arrives in many chunks is copied and searched once, not once per chunk.
   #remainder = Buffer.alloc(0);
+  #length = 0;
   #skipping = false;
 
   constructor({ maxLineBytes, onOversize } = {}) {
@@ -42,25 +45,46 @@ export class NdjsonLineReader {
       this.#skipping = false;
       buffer = buffer.subarray(newline + 1);
     }
-    if (this.#remainder.length > 0) buffer = Buffer.concat([this.#remainder, buffer]);
-    this.#remainder = Buffer.alloc(0);
     const lines = [];
     let start = 0;
     for (let newline = buffer.indexOf(NEWLINE); newline >= 0; newline = buffer.indexOf(NEWLINE, start)) {
-      const line = buffer.subarray(start, newline);
+      const tail = buffer.subarray(start, newline);
       start = newline + 1;
-      if (line.length > this.#maxLineBytes) this.#onOversize();
+      const oversize = this.#length + tail.length > this.#maxLineBytes;
+      const line = oversize ? null : this.#length > 0 ? this.#append(tail) : tail;
+      this.#clear();
+      if (line === null) this.#onOversize();
       else lines.push(line);
     }
     const rest = buffer.subarray(start);
-    if (rest.length > this.#maxLineBytes) {
+    if (this.#length + rest.length > this.#maxLineBytes) {
+      this.#clear();
       this.#skipping = true;
       this.#onOversize();
     } else if (rest.length > 0) {
-      // A copy: the caller's chunk must not stay pinned by a view into it.
-      this.#remainder = Buffer.from(rest);
+      this.#append(rest);
     }
     return lines;
+  }
+
+  /** Copies `bytes` behind the unfinished line (the caller's chunk must not stay pinned) and returns the line so far. */
+  #append(bytes) {
+    const length = this.#length + bytes.length;
+    if (length > this.#remainder.length) {
+      const grown = Buffer.allocUnsafe(this.#length === 0 ? length : Math.max(length, Math.min(2 * this.#remainder.length, this.#maxLineBytes)));
+      this.#remainder.copy(grown, 0, 0, this.#length);
+      this.#remainder = grown;
+    }
+    bytes.copy(this.#remainder, this.#length);
+    this.#length = length;
+    return this.#remainder.subarray(0, length);
+  }
+
+  /** Lets go of the buffer: a returned line may be a view of it. */
+  #clear() {
+    if (this.#length === 0) return;
+    this.#remainder = Buffer.alloc(0);
+    this.#length = 0;
   }
 }
 

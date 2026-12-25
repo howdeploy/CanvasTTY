@@ -954,6 +954,10 @@ function dedupeEvents(raw: unknown[], issues: UsageReport["issues"], conflicts: 
   const result: UsageEvent[] = [];
   for (const list of byId.values()) {
     const head = list[0];
+    if (list.length === 1) {
+      result.push(head);
+      continue;
+    }
     if (list.some((event) => sessionKey(event) !== sessionKey(head) || event.timing !== head.timing)) {
       issues.conflictingEvents += list.length;
       conflicts.push(...list);

@@ -22,7 +22,7 @@ A `window` contribution is a sandboxed CanvasTTY-owned `BrowserWindow`. Experime
 
 ## Package layout
 
-CanvasTTY checks `metadata/canvastty.plugin.json` first and falls back to `canvastty.plugin.json` in the repository root when the first file is absent. Keep one manifest to avoid publishing conflicting versions. Each web contribution’s `entry` must point to a static `.html` file, relative to the repository root in either layout. The plugin Content Security Policy blocks inline scripts.
+For a fresh GitHub installation, CanvasTTY checks `metadata/canvastty.plugin.json` first and falls back to `canvastty.plugin.json` in the repository root only if the preferred file is absent. A manifest larger than 128 KiB or an invalid preferred manifest fails installation. An update check may report the root manifest’s version if the preferred manifest is oversized or invalid. Applying an update skips oversized manifests in the archive but validates only the first size-eligible candidate, so an invalid preferred manifest can still prevent an advertised update from being installed. Publish only one valid manifest, no larger than 128 KiB, to avoid conflicting versions. Each web contribution’s `entry` must point to a static `.html` file, relative to the repository root in either layout. The plugin Content Security Policy blocks inline scripts.
 
 ```text
 metadata/canvastty.plugin.json

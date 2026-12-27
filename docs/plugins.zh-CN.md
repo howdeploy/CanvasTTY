@@ -22,7 +22,7 @@ CanvasTTY 不嵌入任意的原生操作系统窗口。`window` 贡献是一个�
 
 ## 包结构
 
-CanvasTTY 优先查找 `metadata/canvastty.plugin.json`。如果该文件不存在，则使用仓库根目录中的 `canvastty.plugin.json`。建议只保留一份清单，避免版本冲突。每个网页贡献项的 `entry` 都必须指向静态 `.html` 文件；无论清单放在哪里，该路径都相对于仓库根目录。插件的内容安全策略禁止内联脚本。
+首次从 GitHub 安装时，CanvasTTY 优先查找 `metadata/canvastty.plugin.json`，仅在该文件不存在时才使用仓库根目录中的 `canvastty.plugin.json`。清单超过 128 KiB 或优先清单无效会导致安装失败。检查更新时，如果优先清单过大或无效，可能会显示根目录清单的版本。应用更新时会跳过归档中过大的清单，但只验证第一个符合大小限制的候选文件，因此无效的优先清单仍可能导致已检测到的更新安装失败。请只发布一份有效且不超过 128 KiB 的清单，避免版本冲突。每个网页贡献项的 `entry` 都必须指向静态 `.html` 文件；无论清单放在哪里，该路径都相对于仓库根目录。插件的内容安全策略禁止内联脚本。
 
 ```text
 metadata/canvastty.plugin.json

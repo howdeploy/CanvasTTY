@@ -65,3 +65,7 @@ test("removes two- and three-byte escapes whole without eating the text after th
   assert.equal(terminalFailureDetails("\u001b7\u001b[31mfatal\u001b(B\u001b[m: no such file\u001b8\u001b=\u001b>\n\u001bMError: exit"),
     "fatal: no such file\nError: exit");
 });
+
+test("preserves a redaction marker immediately after a standalone escape", () => {
+  assert.equal(terminalFailureDetails("exit: \u001b<redacted:secret>"), "exit: <redacted:secret>");
+});

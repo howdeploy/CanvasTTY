@@ -354,9 +354,7 @@ test("an event a busy service cannot take is dropped alone; the subscription end
 
 test("a late buffered sessions.subscribe from a stopped child does not re-register or leak into a replacement process", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "ctty-late-sub-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
   const { terminals, sessions } = world();
-  t.after(() => terminals.disposeAll());
   let stoppedCalls = 0;
   const supervisor = new PluginServiceSupervisor({
     command: process.execPath,
@@ -375,6 +373,8 @@ test("a late buffered sessions.subscribe from a stopped child does not re-regist
     }
   });
   t.after(() => supervisor.dispose());
+  t.after(() => terminals.disposeAll());
+  t.after(() => rm(root, { recursive: true, force: true }));
   sessions.deps.notify = (pluginId, serviceId, method, params) => supervisor.notify(pluginId, serviceId, method, params);
 
   const serviceSource = `

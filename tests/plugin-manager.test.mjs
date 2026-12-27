@@ -1846,6 +1846,8 @@ test("prefers the metadata/ manifest over a stale root manifest during preview a
       "utf8"
     ));
     assert.equal(onDisk.id, "com.example.metadata-first");
+    assert.equal(installed.manifest.version, metadataManifest.version);
+    assert.equal(onDisk.version, metadataManifest.version);
     assert.deepEqual(installed.manifest.platforms, ["canvastty"]);
   } finally {
     await manager.dispose();

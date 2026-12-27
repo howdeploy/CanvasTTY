@@ -8,7 +8,7 @@ CanvasTTY 运行时插件从 HTTPS GitHub 仓库安装。插件可以提供 sand
 
 安装插件等同于允许第三方浏览器代码在本地运行。CanvasTTY 会压缩这一信任面，但无法让未知代码变得可信：
 
-- CanvasTTY 会检查默认分支上的清单。对于模块化包，它会下载选定的文件。对于其他包，它可能会下载仓库归档以获取资源。安装或更新时不会安装依赖，也不会执行构建钩子或仓库脚本。
+- CanvasTTY 会检查默认分支上的清单。安装模块化包时，它会下载核心文件和选定的模块。对于其他包，它可能会下载仓库归档以获取资源。每次更新都会先下载并检查完整的仓库归档，因此即使选定的文件符合大小限制，完整归档也可能超过 25 MiB 的下载上限。安装或更新时不会安装依赖，也不会执行构建钩子或仓库脚本。
 - 包内不得包含符号链接。归档下载上限为 25 MiB。解压后的包最多包含 500 个文件和目录，总大小不超过 64 MiB。单个对外提供的资源上限为 8 MiB。
 - 插件 frame 拥有不透明的 sandbox origin，无法访问父级 DOM，没有 `window.canvasTTY`，也没有 Node.js API。
 - 独立窗口的 preload 不暴露任何 Node 原语。它通过一个带身份校验的 IPC handler 转发同样的 SDK 消息。
@@ -22,7 +22,7 @@ CanvasTTY 不嵌入任意的原生操作系统窗口。`window` 贡献是一个�
 
 ## 包结构
 
-CanvasTTY 优先查找 `metadata/canvastty.plugin.json`。如果该文件不存在，则使用仓库根目录中的 `canvastty.plugin.json`。建议只保留一份清单，避免版本冲突。无论清单放在哪里，网页入口路径都相对于仓库根目录。插件的内容安全策略禁止内联脚本。
+CanvasTTY 优先查找 `metadata/canvastty.plugin.json`。如果该文件不存在，则使用仓库根目录中的 `canvastty.plugin.json`。建议只保留一份清单，避免版本冲突。每个网页贡献项的 `entry` 都必须指向静态 `.html` 文件；无论清单放在哪里，该路径都相对于仓库根目录。插件的内容安全策略禁止内联脚本。
 
 ```text
 metadata/canvastty.plugin.json

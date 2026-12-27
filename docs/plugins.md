@@ -8,7 +8,7 @@ CanvasTTY runtime plugins are installed from an HTTPS GitHub repository. A plugi
 
 Installing a plugin is equivalent to allowing third-party browser code to run locally. CanvasTTY reduces that trust surface, but cannot make unknown code trustworthy:
 
-- CanvasTTY inspects the manifest on the default branch. For modular packages it fetches the selected files. For other packages it can download the repository archive to resolve assets. Installation and updates never run dependency installation, build hooks or repository scripts.
+- CanvasTTY inspects the manifest on the default branch. When installing modular packages, it fetches the core files and selected modules. For other packages it can download the repository archive to resolve assets. Every update first downloads and inspects the full repository archive, so it can exceed the 25 MiB archive download limit even when the selected files fit. Installation and updates never run dependency installation, build hooks or repository scripts.
 - Packages must contain no symlinks. The archive download limit is 25 MiB. The unpacked package limit is 500 entries and 64 MiB total, with an 8 MiB limit per served asset.
 - A plugin frame has an opaque sandbox origin, no access to the parent DOM, no `window.canvasTTY`, and no Node.js API.
 - The separate-window preload exposes no Node primitives. It forwards the same SDK messages through an identity-checked IPC handler.
@@ -22,7 +22,7 @@ A `window` contribution is a sandboxed CanvasTTY-owned `BrowserWindow`. Experime
 
 ## Package layout
 
-CanvasTTY checks `metadata/canvastty.plugin.json` first and falls back to `canvastty.plugin.json` in the repository root when the first file is absent. Keep one manifest to avoid publishing conflicting versions. Web entry paths are relative to the repository root in either layout. The plugin Content Security Policy blocks inline scripts.
+CanvasTTY checks `metadata/canvastty.plugin.json` first and falls back to `canvastty.plugin.json` in the repository root when the first file is absent. Keep one manifest to avoid publishing conflicting versions. Each web contribution’s `entry` must point to a static `.html` file, relative to the repository root in either layout. The plugin Content Security Policy blocks inline scripts.
 
 ```text
 metadata/canvastty.plugin.json

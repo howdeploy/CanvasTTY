@@ -257,9 +257,9 @@ export function CanvasContextMenu({
         moveMenuFocus(event.currentTarget, event.key === "ArrowDown" ? 1 : -1);
       }}
     >
-      {kind === "empty" && (
+      {(kind === "empty" || kind === "region") && (
         <>
-          <CanvasMenuLabel>{t(locale, "canvasMenuGroupLaunch")}</CanvasMenuLabel>
+          {kind === "empty" && <CanvasMenuLabel>{t(locale, "canvasMenuGroupLaunch")}</CanvasMenuLabel>}
           <div className="canvas-menu__submenu-anchor">
             <CanvasMenuRow
               icon="terminal"
@@ -296,7 +296,7 @@ export function CanvasContextMenu({
                     </CanvasMenuRow>
                   )
                 ))}
-                {containers && (
+                {kind === "empty" && containers && (
                   <>
                     <CanvasMenuDivider />
                     {containers}
@@ -305,6 +305,11 @@ export function CanvasContextMenu({
               </div>
             )}
           </div>
+        </>
+      )}
+
+      {kind === "empty" && (
+        <>
           <CanvasMenuRow icon="browser" role="menuitem" onClick={onOpenBrowser}>
             {t(locale, "canvasMenuOpenBrowser")}
           </CanvasMenuRow>
@@ -353,6 +358,8 @@ export function CanvasContextMenu({
 
       {kind === "region" && (
         <>
+          {containers}
+          <CanvasMenuDivider />
           <CanvasMenuRow
             icon="pencil"
             right={<CanvasMenuKbd>R</CanvasMenuKbd>}
@@ -379,7 +386,6 @@ export function CanvasContextMenu({
           <CanvasMenuRow icon="sticky-note" role="menuitem" onClick={onCreateNote}>
             {t(locale, "canvasMenuNoteInRegion")}
           </CanvasMenuRow>
-          {containers}
           <CanvasMenuRow icon="image-plus" role="menuitem" onClick={onAddFiles}>
             {t(locale, "materialsAddFiles")}
           </CanvasMenuRow>

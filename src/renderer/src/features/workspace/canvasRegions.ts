@@ -3,7 +3,8 @@ import {
   CANVAS_REGION_MIN_SIZE,
   type CanvasRegion,
   type Point,
-  type SessionBounds
+  type SessionBounds,
+  type Size
 } from "../../../../shared/contracts.ts";
 import { snapResize, type ResizeDirection } from "./snap.ts";
 
@@ -40,6 +41,25 @@ export function boundsInsideRegion(bounds: SessionBounds, region: CanvasRegion):
     && bounds.position.y >= region.position.y
     && bounds.position.x + bounds.size.width <= region.position.x + region.size.width
     && bounds.position.y + bounds.size.height <= region.position.y + region.size.height;
+}
+
+export type SessionLaunchPoint = Point & { regionId?: string };
+
+/** Leave room for the region title when possible. An oversized card keeps its size. */
+export function fitSessionInRegion(position: Point, size: Size, region: CanvasRegion): Point {
+  const fit = (value: number, start: number, spare: number, inset: number): number => {
+    if (spare <= 0) return start + spare / 2;
+    const end = spare - Math.min(20, spare / 2);
+    return clamp(value, start + Math.min(inset, end), start + end);
+  };
+  const fitted = {
+    x: fit(position.x, region.position.x, region.size.width - size.width, 20),
+    y: fit(position.y, region.position.y, region.size.height - size.height, 60)
+  };
+  if (import.meta.env?.DEV && size.width <= region.size.width && size.height <= region.size.height) {
+    console.assert(boundsInsideRegion({ position: fitted, size }, region), "Launched session must fit in the selected region");
+  }
+  return fitted;
 }
 
 export function translateBounds(bounds: SessionBounds, delta: Point): SessionBounds {

@@ -85,6 +85,7 @@ import {
   CANVAS_REGION_COLORS,
   boundsInsideRegion,
   canvasRegionAtPoint,
+  type SessionLaunchPoint,
   translateBounds
 } from "./canvasRegions";
 import {
@@ -235,9 +236,9 @@ interface WorkspaceCanvasProps {
   onOpenSettings(target?: SettingsDestination): void;
   onHomeTimeEditorPresenceChange?(present: boolean): void;
   onOpenShortcutReference(): void;
-  onOpenAgent(provider: AgentProviderId, position?: Point): void;
-  onOpenContainers?(position?: Point): void;
-  onOpenTerminal(position?: Point): void;
+  onOpenAgent(provider: AgentProviderId, position?: SessionLaunchPoint): void;
+  onOpenContainers?(position?: SessionLaunchPoint): void;
+  onOpenTerminal(position?: SessionLaunchPoint): void;
   onOpenBrowser(position?: Point): void;
   onOpenExplorer(): void;
   onCancelHomeEdit(): void;
@@ -348,7 +349,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   const [radialLauncher, setRadialLauncher] = useState<{
     anchor: Point;
     pointerAnchor: Point;
-    canvasPosition: Point;
+    canvasPosition: SessionLaunchPoint;
     pointerId: number;
   } | null>(null);
   const suppressNextContextMenu = useRef(false);
@@ -859,6 +860,9 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   const contextRegion = contextMenu?.kind === "region"
     ? settings.canvasRegions.find((region) => region.id === contextMenu.targetId) ?? null
     : null;
+  const menuLaunchPoint = contextMenu && contextRegion
+    ? { ...contextMenu.worldPoint, regionId: contextRegion.id }
+    : contextMenu?.worldPoint;
 
   const viewportPoint = useCallback((clientX: number, clientY: number): Point => {
     const bounds = viewport.current?.getBoundingClientRect();
@@ -931,7 +935,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
       targetId: id
     });
   }, [menuPosition, worldPoint]);
-  const launchAt = useCallback((provider: ProviderId, point?: Point): void => {
+  const launchAt = useCallback((provider: ProviderId, point?: SessionLaunchPoint): void => {
     if (provider === "terminal") onOpenTerminal(point);
     else onOpenAgent(provider, point);
     setContextMenu(null);
@@ -966,19 +970,25 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
   const openRadialLauncher = useCallback((event: React.PointerEvent<HTMLDivElement>): boolean => {
     if (!settings.radialLauncherEnabled || event.button !== 2 || shouldKeepCanvasContextMenu(event.target)) return false;
     const anchor = viewportPoint(event.clientX, event.clientY);
-    pendingRadialContextMenu.current = null;
+    const point = worldPoint(event.clientX, event.clientY);
+    const regionId = event.target instanceof Element
+      ? event.target.closest<HTMLElement>("[data-canvas-region-id]")?.dataset.canvasRegionId : undefined;
+    // The radial overlay may receive the contextmenu event before a stationary release.
+    pendingRadialContextMenu.current = regionId
+      ? { kind: "region", targetId: regionId, position: menuPosition(event.clientX, event.clientY), worldPoint: point }
+      : null;
     setContextMenu(null);
     setRegionEditor(null);
     setCommandPaletteOpen(false);
     setRadialLauncher({
       anchor,
       pointerAnchor: { x: event.clientX, y: event.clientY },
-      canvasPosition: worldPoint(event.clientX, event.clientY),
+      canvasPosition: regionId ? { ...point, regionId } : point,
       pointerId: event.pointerId
     });
     event.stopPropagation();
     return true;
-  }, [settings.radialLauncherEnabled, viewportPoint, worldPoint]);
+  }, [menuPosition, settings.radialLauncherEnabled, viewportPoint, worldPoint]);
 
   useEffect(() => {
     if (!settings.radialLauncherEnabled) closeRadialLauncher();
@@ -1387,7 +1397,7 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
           targetId: kind === "region" ? regionId : kind === "note" ? noteId : kind === "material" ? materialId : undefined
         };
         if (radialLauncher) {
-          pendingRadialContextMenu.current = nextContextMenu;
+          pendingRadialContextMenu.current ??= nextContextMenu;
           return;
         }
         setContextMenu(nextContextMenu);
@@ -1694,9 +1704,9 @@ export function WorkspaceCanvas(props: WorkspaceCanvasProps): React.JSX.Element 
             setContextMenu(null);
           }}
           onCreateNote={() => createNote(contextMenu.worldPoint)}
-          onLaunch={(provider) => launchAt(provider, contextMenu.worldPoint)}
+          onLaunch={(provider) => launchAt(provider, menuLaunchPoint)}
           onOpenContainers={onOpenContainers ? () => {
-            onOpenContainers(contextMenu.worldPoint);
+            onOpenContainers(menuLaunchPoint);
             setContextMenu(null);
           } : undefined}
           onOpenBrowser={() => {
@@ -1901,7 +1911,7 @@ function containedBounds<T extends SessionBounds & { id: string }>(
 
 function shouldKeepCanvasContextMenu(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest(
-    "textarea, input, select, [contenteditable='true'], .terminal-card, .plugin-canvas-card, .browser-card, .home-zone, .canvas-overlays, .canvas-menu, .canvas-region-editor, [data-canvas-region-id], [data-sticky-note-id], [data-material-id], [data-interactive='true']"
+    "textarea, input, select, [contenteditable='true'], .terminal-card, .plugin-canvas-card, .browser-card, .home-zone, .canvas-overlays, .canvas-menu, .canvas-region-editor, [data-sticky-note-id], [data-material-id], [data-interactive='true']"
   ));
 }
 

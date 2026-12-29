@@ -111,7 +111,7 @@ import {
   trackTerminalEditFocus
 } from "./lib/shortcuts";
 import { homeGridPixelSize, homeLayoutFitsGrid, placeHomeWidget } from "./features/home/homeLayout";
-import { boundsInsideRegion, translateBounds } from "./features/workspace/canvasRegions";
+import { boundsInsideRegion, fitSessionInRegion, type SessionLaunchPoint, translateBounds } from "./features/workspace/canvasRegions";
 import { DEFAULT_SESSION_SIZE, findNearHomeSessionPosition } from "./features/workspace/sessionPlacement";
 import { useMaterials } from "./features/materials/useMaterials";
 const HandoffDialog = lazy(() =>
@@ -547,13 +547,13 @@ export function App(): React.JSX.Element {
   const [launcher, setLaunchProvider] = useState<ProviderId | "containers" | { provider: ProviderId; id: string } | null>(null);
   const launchProvider = typeof launcher === "string" ? launcher : launcher?.provider ?? null;
   const resumeTargetId = typeof launcher === "object" ? launcher?.id : undefined;
-  const [launchPosition, setLaunchPosition] = useState<Point | null>(null);
+  const [launchPosition, setLaunchPosition] = useState<SessionLaunchPoint | null>(null);
   const personalCanvas = !duoView.reply?.state.role || duoView.reply.state.role === "idle";
   const closeLauncher = useCallback(() => {
     setLaunchProvider(null);
     setLaunchPosition(null);
   }, []);
-  const openContainers = useCallback((position?: Point) => {
+  const openContainers = useCallback((position?: SessionLaunchPoint) => {
     setLaunchPosition(position ?? null);
     setLaunchProvider("containers");
   }, []);
@@ -1144,7 +1144,7 @@ export function App(): React.JSX.Element {
     provider: ProviderId,
     profile: LaunchProfileId,
     cwd: string,
-    requestedCenter?: Point,
+    requestedCenter?: SessionLaunchPoint,
     role: LaunchRole = "agent",
     launchOptions?: Record<string, PluginLaunchValues>,
     environment?: SessionEnvironmentChoice,
@@ -1162,11 +1162,13 @@ export function App(): React.JSX.Element {
     if (isContainerEnvironment(environment) && workspace && workspace.role !== "idle") {
       throw new Error(t(currentSettings.locale, "containerLocalOnly"));
     }
+    const regionId = requestedCenter?.regionId;
+    const region = regionId ? currentSettings.canvasRegions.find(item => item.id === regionId) : undefined;
     if (workspace && workspace.role !== "idle" && (workspace.role === "guest" || !workspace.fullCanvas || workspace.demo)) {
       const existing=duoWorkspace.get().reply?.snapshot?.cards ?? [];
       const cardSize = DEFAULT_SESSION_SIZE;
       const position = requestedCenter
-        ? centeredWindowPosition(requestedCenter, cardSize)
+        ? centeredWindowPosition(requestedCenter, cardSize, region)
         : workspace.documentSync
           ? findNearHomeSessionPosition(
               { position: { x: 0, y: 0 }, size: homeGridPixelSize(currentSettings.homeGridSize) },
@@ -1190,7 +1192,7 @@ export function App(): React.JSX.Element {
       || isPixelSkinPackId(currentSettings.terminalBorderSkin);
     const cardSize = pixelSkin ? PIXEL_SKIN_CARD_SIZE : DEFAULT_SESSION_SIZE;
     const position = requestedCenter
-      ? centeredWindowPosition(requestedCenter, cardSize)
+      ? centeredWindowPosition(requestedCenter, cardSize, region)
       : findNearHomeSessionPosition(
           { position: { x: 0, y: 0 }, size: homeGridPixelSize(currentSettings.homeGridSize) },
           [
@@ -1238,7 +1240,7 @@ export function App(): React.JSX.Element {
     }
   }, [duoView.reply?.state.role, duoView.reply?.state.workspaceId, saveSettings, terminalApi]);
 
-  const openTerminal = useCallback(async (position?: Point): Promise<void> => {
+  const openTerminal = useCallback(async (position?: SessionLaunchPoint): Promise<void> => {
     const state = duoWorkspace.get().reply?.state;
     if (state && state.role !== "idle" && (state.role === "guest" || state.demo)) {
       if (state.role === "guest" && !state.manage) {
@@ -1270,7 +1272,7 @@ export function App(): React.JSX.Element {
     }
   }, [createSession, plugins, settings.lastDirectory, settings.locale, showToast]);
 
-  const openAgent = useCallback((provider: AgentProviderId, position?: Point): void => {
+  const openAgent = useCallback((provider: AgentProviderId, position?: SessionLaunchPoint): void => {
     const state = duoWorkspace.get().reply?.state;
     if (state && state.role === "guest") {
       if (!state.manage) {
@@ -3227,11 +3229,12 @@ function fileErrorMessage(error: unknown): string {
   return error instanceof Error && error.message.length > 0 ? error.message : String(error);
 }
 
-function centeredWindowPosition(point: Point, size: { width: number; height: number }): Point {
-  return {
+function centeredWindowPosition(point: Point, size: { width: number; height: number }, region?: CanvasRegion): Point {
+  const position = {
     x: point.x - size.width / 2,
     y: point.y - size.height / 2
   };
+  return region ? fitSessionInRegion(position, size, region) : position;
 }
 
 function homeCamera(homeGridSize: HomeGridSize): CameraState {

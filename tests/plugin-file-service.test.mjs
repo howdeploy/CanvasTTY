@@ -90,6 +90,10 @@ test("text preview is bounded, inert and refuses binary data", async () => fixtu
   const preview = await service.readText(ID, root.id, "large.html");
   assert.equal(Buffer.byteLength(preview.content), 256 * 1024);
   assert.equal(preview.truncated, true);
+  await writeFile(join(folder, "wide.txt"), "x" + "é".repeat(200_000));
+  const wide = await service.readText(ID, root.id, "wide.txt");
+  assert.equal(wide.truncated, true);
+  assert.equal(wide.content, "x" + "é".repeat(128 * 1024 - 1), "the character the cut splits is left out");
   await writeFile(join(folder, "binary.txt"), Buffer.from([0, 1]));
   await assert.rejects(service.readText(ID, root.id, "binary.txt"), /Binary/);
   await assert.rejects(service.readText(ID, root.id, ""), /regular/);

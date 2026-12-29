@@ -4,12 +4,13 @@ import { AGENT_PROVIDERS, PROVIDER_CAPABILITIES } from "../../shared/contracts.t
 import { PROVIDER_LABELS } from "../../shared/providerCatalog.ts";
 import type { ContainerTarget } from "../../shared/containerTargets.ts";
 import type { ContainerRuntime } from "./ContainerRuntime.ts";
-import { launchModelHint, reasoningEffortsFor, supportsLaunchModel } from "../../shared/launchModel.ts";
+import type { ModelCheckContext, ProviderModelListing } from "./providerModels.ts";
+import { launchEffortProblem, launchModelHint, launchModelProblem, reasoningEffortsFor, supportsLaunchModel } from "../../shared/launchModel.ts";
 
 /**
  * What an orchestrator can launch as a subagent, from what CanvasTTY already knows: the provider CLI registry
- * (resolved at startup and on a recheck), the last usage-limits read (never started from here), the models a CLI
- * listed locally (ProviderModelCatalog, refreshed in the background, never awaited), and the launch options trusted
+ * (resolved at startup and on a recheck), the last usage-limits read (never started from here), local model
+ * catalogs (ProviderModelCatalog, no CLI waits), and the launch options trusted
  * plugins declared. The optional OpenShell workspace is queried separately by listAgentProviders.
  */
 
@@ -34,7 +35,7 @@ export interface ProviderDirectoryEntry {
   /** Started with the Orchestrator role, it gets the canvastty_agents tools itself. */
   orchestrator: boolean;
   /** spawn_agent.model: whether this CLI takes one, its format, and the models its CLI listed when known. */
-  model: { supported: boolean; format: string; known?: string[]; knownAt?: number };
+  model: { supported: boolean; format: string; known?: string[]; knownAt?: number; effortsByModel?: ProviderModelListing["effortsByModel"] };
   /** spawn_agent.effort levels this CLI takes; absent when it takes none. */
   efforts?: string[];
   /** The profiles a subagent of it can get here (spawn_agent.profile, never above the orchestrator's own). */
@@ -61,20 +62,36 @@ export interface ProviderDirectorySources {
   containerTargets?(): readonly ContainerTarget[];
   /** The cached usage-limits snapshot, or null; must not start a read. */
   limits(account?: AgentAccountProfile): LimitsSnapshot | null;
-  /** Why this model would not start (its CLI lists models and not this one), or null; may wait for a first listing. */
-  checkModel?(provider: AgentProviderId, model: string): Promise<string | null>;
-  /** The models this provider's CLI listed (cached; must not wait for the CLI). */
-  models?(provider: AgentProviderId): { models: string[]; checkedAt: number } | null;
+  /** Why the local model or effort is unavailable. May wait for a first OpenCode listing. */
+  checkModel?(provider: AgentProviderId, model: string | undefined, context: ModelCheckContext): Promise<string | null>;
+  models?(provider: AgentProviderId, account?: AgentAccountProfile): ProviderModelListing | null;
   /** Launch options trusted plugins declared (PluginManager.launchContributors). */
   launchContributors?(): Array<{ pluginId: string; pluginName: string; launch: { appliesTo?: AgentProviderId[]; fields: PluginLaunchField[]; delegable?: boolean } }>;
   /** CanvasTTY's agent isolation can contain an agent here (a CLI without an auto of its own gets auto only inside it). */
   containment?(): boolean;
 }
 
+/** Both orchestration transports must validate the same pair before creating a card. */
+export async function providerModelProblem(
+  provider: AgentProviderId, { model, effort, target, launchOptions }: Record<string, unknown>,
+  check: ProviderDirectorySources["checkModel"], account?: AgentAccountProfile
+): Promise<string | null> {
+  const problem = (model !== undefined ? launchModelProblem(provider, model) : null)
+    ?? (effort !== undefined ? launchEffortProblem(provider, effort) : null);
+  if (problem) return `${problem} Call list_providers for what ${provider} takes.`;
+  if (!check || target !== undefined || (model === undefined && effort === undefined)) return null;
+  // A plugin can route a Codex launch to a backend with a different model list.
+  if (provider === "codex" && launchOptions !== undefined) return null;
+  try {
+    return await check(provider, model as string | undefined, { effort: effort as ModelCheckContext["effort"], account });
+  } catch { return null; }
+}
+
 const NOTE = "Pass one of these ids as spawn_agent.provider; profiles lists the spawn_agent.profile values it takes here (never more than this session's own). Prefer available providers whose signIn is \"ok\"; "
   + "\"unknown\" only means CanvasTTY has not read it yet. If the person names a model, pass it as spawn_agent.model "
   + "in the provider's model.format (model.known lists what its CLI reported, when CanvasTTY has that list; otherwise pass the "
-  + "model id the CLI accepts). Do not search the filesystem for agent CLIs or their configuration.";
+  + "model id the CLI accepts). Use the exact id. Check model.effortsByModel[id] before choosing an effort. "
+  + "Omit model and effort to keep CLI defaults. Do not search the filesystem for agent CLIs or their configuration.";
 
 /** A plugin tool whose name says it picks routes or accounts for a launch. */
 const LAUNCH_OPTION_TOOL = /__(?:list_routes|pick_route|list_accounts|pick_account)$/;
@@ -111,11 +128,12 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
     const subagent = capabilities.send && capabilities.observe;
     const signIn = signInState(byProvider.get(id));
     const supported = supportsLaunchModel(id);
-    let known: { models: string[]; checkedAt: number } | null = null;
-    if (supported) {
-      try { known = sources.models?.(id) ?? null; } catch { known = null; }
+    let known: ProviderModelListing | null = null;
+    if (supported && installed !== false) {
+      try { known = sources.models?.(id, account) ?? null; } catch { known = null; }
     }
-    const efforts = reasoningEffortsFor(id);
+    const levels = known?.effortsByModel ? Object.values(known.effortsByModel) : [];
+    const efforts = reasoningEffortsFor(id).filter(effort => !levels.length || levels.some(values => values.includes(effort)));
     const options = contributors
       .filter((contributor) => !contributor.launch.appliesTo || contributor.launch.appliesTo.includes(id))
       .map((contributor) => ({
@@ -143,7 +161,8 @@ export function listProviderDirectory(sources: ProviderDirectorySources, pluginT
       model: {
         supported,
         format: launchModelHint(id),
-        ...(known && known.models.length > 0 ? { known: known.models, knownAt: known.checkedAt } : {})
+        ...(known && known.models.length > 0 ? { known: known.models, knownAt: known.checkedAt } : {}),
+        ...(levels.length ? { effortsByModel: known?.effortsByModel } : {})
       },
       ...(efforts.length > 0 ? { efforts: [...efforts] } : {}),
       profiles: availableProfiles(id, containment).filter((profile) => profile !== "yolo"),

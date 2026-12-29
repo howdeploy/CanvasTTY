@@ -72,6 +72,7 @@ import { onDiskPath } from "./onDiskPath.ts";
 import { processWorkingDirectory } from "./processWorkingDirectory.ts";
 import { RESULT_CAPTURE_PROVIDERS } from "./resultCapture.ts";
 import { launchEffortProblem, launchModelProblem, type ReasoningEffort } from "../../shared/launchModel.ts";
+import type { ModelCheckContext } from "./providerModels.ts";
 import { SecretRedactionRegistry } from "./safety/SecretRedaction.ts";
 import type { DecisionSession } from "./DecisionHooks.ts";
 import { tryPtyOperation } from "./ptySafety.ts";
@@ -327,7 +328,7 @@ export class TerminalManager {
   private redaction = new SecretRedactionRegistry();
   // Where each running card was actually started (an environment may move it) and its agent config folder.
   private readonly launchContexts = new Map<string, { cwd: string; configDir: string | null }>();
-  private modelCheck: (provider: ProviderId, model: string) => string | null = () => null;
+  private modelCheck: (provider: ProviderId, model: string | undefined, context: ModelCheckContext) => string | null = () => null;
   // Whether base protection is on (Settings → Agents); OpenCode's auto profile lets shell commands run without asking
   // only then. Unknown counts as off.
   private baseProtectionOn: () => boolean = () => false;
@@ -508,8 +509,8 @@ export class TerminalManager {
     this.schedulePersistence();
   }
 
-  /** Refuses a model its CLI does not list (the cached listing only; none cached allows it). */
-  configureModelCheck(check: (provider: ProviderId, model: string) => string | null): void {
+  /** Check the local catalog after the account for the new card is known. */
+  configureModelCheck(check: TerminalManager["modelCheck"]): void {
     this.modelCheck = check;
   }
 
@@ -889,11 +890,6 @@ export class TerminalManager {
     }
     const resume: ResumeRequest = threadId ? { threadId, ...(request.forkConversation ? { fork: true } : {}) } : null;
     const modelChoice = launchModelChoice(request.provider, request.model, request.effort);
-    if (modelChoice.model !== undefined && !container) {
-      let unknown: string | null = null;
-      try { unknown = this.modelCheck(request.provider, modelChoice.model); } catch { unknown = null; }
-      if (unknown) throw new Error(unknown);
-    }
     if (control.captureResult && !RESULT_CAPTURE_PROVIDERS.has(request.provider)) {
       throw new Error("Result capture requires a Codex or OpenCode session.");
     }
@@ -931,10 +927,17 @@ export class TerminalManager {
     if (accountProfile && request.environment) {
       throw new LaunchRefusal("A local account profile cannot be combined with a plugin environment.");
     }
-    const delegated = origin === "subagent" || control.ownerPluginId !== undefined;
     const launchOptions = this.launchPipeline
       ? this.launchPipeline.normalizeOptions(request.provider, request.launchOptions, origin === "subagent" ? { delegated: true } : undefined)
       : request.launchOptions === undefined ? undefined : failWith("Plugin launch options are not available.");
+    const localCatalog = !container && !(request.provider === "codex" && (request.environment || launchOptions));
+    if (localCatalog && (modelChoice.model !== undefined || modelChoice.effort !== undefined)) {
+      let problem: string | null = null;
+      try { problem = this.modelCheck(request.provider, modelChoice.model, { effort: modelChoice.effort, account: accountProfile }); }
+      catch { /* No listing available. The CLI can still resolve the request. */ }
+      if (problem) throw new LaunchRefusal(problem);
+    }
+    const delegated = origin === "subagent" || control.ownerPluginId !== undefined;
     // The isolation layer decides before anything starts: a subagent without it runs in normal, a launch that
     // needs it and cannot have it is refused.
     const decision = this.decideIsolation(request.provider, request.profile, delegated, null);

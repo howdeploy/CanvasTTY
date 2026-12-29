@@ -961,7 +961,7 @@
     "tools": [
       {
         "name": "list_providers",
-        "description": "List local providers and live OpenShell sandboxes. Call this first. openShell.sandboxes contains names and states, independent of saved containerTargets and local CLI installation. For OpenShell use spawn_agent with sandbox, not a local CLI. Providers report id, name, installed (local CLI), available, containerTargets (approved target ids), signIn, subagent and orchestrator support and plugin options. Never search the filesystem, PATH or config folders for agent CLIs or their settings.",
+        "description": "List local providers and live OpenShell sandboxes. Call this first. openShell.sandboxes contains names and states, independent of saved containerTargets and local CLI installation. For OpenShell use spawn_agent with sandbox, not a local CLI. Providers report id, name, installed (local CLI), available, containerTargets (approved target ids), signIn, subagent and orchestrator support and plugin options. When available, model.known lists exact local model ids and model.effortsByModel lists supported reasoning levels for each id. Never search the filesystem, PATH or config folders for agent CLIs or their settings.",
         "inputSchema": {
           "type": "object",
           "properties": {},
@@ -1039,7 +1039,8 @@
             "model": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 200
+              "maxLength": 200,
+              "description": "Use the exact id in model.known from list_providers. Omit for the CLI default."
             },
             "effort": {
               "type": "string",
@@ -1049,8 +1050,11 @@
                 "medium",
                 "high",
                 "xhigh",
-                "max"
-              ]
+                "max",
+                "ultra",
+                "persistent"
+              ],
+              "description": "Check model.effortsByModel for the chosen id when available. Omit for the CLI default."
             },
             "launchOptions": {
               "type": "object",

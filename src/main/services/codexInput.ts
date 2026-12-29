@@ -76,7 +76,7 @@ export function codexContinuationIsEmpty(terminal: import("@xterm/headless").Ter
       text += buffer.getLine(++end)?.translateToString(false) ?? "";
     }
     if (!text.trim()) continue;
-    const footer = /^\s*(?:\? for shortcuts\b|.+\s+(?:low|medium|high|xhigh|max|ultra|default|none)\s*·\s+\S)/i.test(text);
+    const footer = /^\s*(?:\? for shortcuts\b|.+\s+(?:low|medium|high|xhigh|max|ultra|persistent|default|none)\s*·\s+\S)/i.test(text);
     if (!footer || !line) return false;
     const styles = new Set<string>();
     let allDim = true;

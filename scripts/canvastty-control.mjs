@@ -216,9 +216,9 @@ create --target <id> [--title <name>] [--model <id>] [--effort <level>]
   the provider and project folder. Any explicit values must match. Mode is normal.
   provider: an id from providers; codex (default), claude, qwen, kimi, opencode,
   hermes, grok, omp, pi, cursor, minimax, devin, antigravity.
-  --model: the CLI's own --model for this worker (OpenCode: provider/model); if
-  the person names a model, pass it. --effort: codex, claude and grok only.
-  providers shows each provider's model format and effort levels.
+  Use the exact --model id from providers (model.known) when available.
+  OpenCode expects provider/model. Codex, Claude and Grok accept --effort.
+  For Codex check model.effortsByModel[id]. Omit both flags for CLI defaults.
   Only Codex workers report a captured result and expose startup menus to
   choose/dismiss; the create response lists each worker's capabilities. From an
   Orchestrator session, choose, dismiss and send are refused (NEEDS_PERSON) while

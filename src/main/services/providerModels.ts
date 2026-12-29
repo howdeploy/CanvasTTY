@@ -1,25 +1,59 @@
+import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import type { AgentProviderId } from "../../shared/contracts.ts";
+import { statSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import type { AgentAccountProfile, AgentProviderId } from "../../shared/contracts.ts";
+import { MAX_LAUNCH_MODEL_LENGTH, reasoningEffortsFor, type ReasoningEffort } from "../../shared/launchModel.ts";
+import { accountProfileHome } from "./agentAccountProfiles.ts";
+import { readInspectedFile } from "./inspectedConfig.ts";
 import { providerChildProcessLaunch, type ProviderChildProcessLaunch, type ProviderCliRegistry } from "./providerCliRegistry.ts";
 
-/**
- * The models a provider's CLI lists by itself, for list_providers. Only CLIs with a local listing command that
- * needs no sign-in and calls no paid API are asked: OpenCode (`opencode models`). A read never waits for the CLI:
- * it answers what the last listing found (or nothing) and starts a new listing in the background when that one is
- * missing or old. A listing that fails, times out or prints nothing usable leaves "unknown".
- */
-
+// Codex already writes a local catalog. Only OpenCode needs a CLI call, run in the background.
 const LISTING_COMMANDS: Partial<Record<AgentProviderId, string[]>> = { opencode: ["models"] };
 const LISTING_TIMEOUT_MS = 5_000;
 const LISTING_TTL_MS = 10 * 60_000;
 const MAX_LISTING_BYTES = 512 * 1024;
 const MAX_MODELS = 400;
+const MAX_CODEX_CACHE_BYTES = 4 * 1024 * 1024;
 /** `opencode models` prints one provider/model per line. */
 const OPENCODE_MODEL = /^[A-Za-z0-9][\w.@-]*\/[\w.:@/+-]{1,160}$/u;
 
 export interface ProviderModelListing {
   models: string[];
   checkedAt: number;
+  effortsByModel?: Record<string, ReasoningEffort[]>;
+  configuredModel?: string;
+}
+
+export interface ModelCheckContext {
+  effort?: ReasoningEffort;
+  account?: AgentAccountProfile;
+}
+
+/** Project only picker ids and known effort names. The cache also contains account data and full model prompts. */
+function codexModels(text: string, modified: number): ProviderModelListing | null {
+  let cache;
+  try {
+    cache = JSON.parse(text);
+    assert(Array.isArray(cache?.models) && cache.models.length <= MAX_MODELS, "Invalid Codex model catalog");
+  } catch { return null; }
+  const models = new Set<string>();
+  const effortsByModel: Record<string, ReasoningEffort[]> = Object.create(null);
+  for (const entry of cache.models) {
+    const id = entry?.slug;
+    if (entry?.visibility !== "list" || typeof id !== "string" || id.length > MAX_LAUNCH_MODEL_LENGTH
+      || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@+-]*$/u.test(id)) continue;
+    models.add(id);
+    const levels = entry.supported_reasoning_levels;
+    if (!Array.isArray(levels)) continue;
+    const advertised = new Set(levels.map(level => level?.effort));
+    const efforts = reasoningEffortsFor("codex").filter(level => advertised.has(level));
+    if (!levels.length || efforts.length) effortsByModel[id] = efforts;
+  }
+  if (!models.size) return null;
+  const fetched = typeof cache.fetched_at === "string" ? Date.parse(cache.fetched_at) : NaN;
+  return { models: [...models], checkedAt: Number.isFinite(fetched) ? fetched : modified, effortsByModel };
 }
 
 export type ModelListingRunner = (launch: ProviderChildProcessLaunch, timeoutMs: number) => Promise<string>;
@@ -30,52 +64,89 @@ export class ProviderModelCatalog {
   private readonly now: () => number;
   private readonly listings = new Map<AgentProviderId, ProviderModelListing>();
   private readonly running = new Map<AgentProviderId, Promise<void>>();
+  private readonly codexHome: string;
+  private codexCache?: { path: string; modified: number; size: number; listing: ProviderModelListing | null };
   private generation = 0;
 
-  constructor(registry: Pick<ProviderCliRegistry, "get">, options: { run?: ModelListingRunner; now?: () => number } = {}) {
+  constructor(registry: Pick<ProviderCliRegistry, "get">, options: { run?: ModelListingRunner; now?: () => number; codexHome?: string } = {}) {
     this.registry = registry;
     this.run = options.run ?? runListing;
     this.now = options.now ?? Date.now;
+    this.codexHome = options.codexHome ?? (process.env.CODEX_HOME || join(homedir(), ".codex"));
   }
 
   /** Clear cached and in-flight listings after the provider CLIs change. */
   providerClisRefreshed(): void {
     this.generation += 1;
+    this.codexCache = undefined;
     this.listings.clear();
     this.running.clear();
   }
 
   /** Whether this provider's models can be listed at all. */
   lists(provider: AgentProviderId): boolean {
-    return LISTING_COMMANDS[provider] !== undefined;
+    return provider === "codex" || LISTING_COMMANDS[provider] !== undefined;
   }
 
-  /** The last listing, however old; refreshes it in the background when it is missing or old. */
-  peek(provider: AgentProviderId): ProviderModelListing | null {
+  private codexListing(account?: AgentAccountProfile): ProviderModelListing | null {
+    const home = account?.provider === "codex" && !account.executableOnly ? accountProfileHome(account) : this.codexHome;
+    if (!isAbsolute(home)) return null;
+    const config = readInspectedFile(join(home, "config.toml"));
+    if (config.kind === "uninspectable") return null;
+    // shortcut: top-level defaults only, defer to Codex for custom providers and profiles.
+    const top = config.kind === "text" ? config.text.split(/^[ \t]*\[/mu, 1)[0] : "";
+    if (/^[ \t]*(?:profile|model_catalog_json)[ \t]*=/mu.test(top)
+      || /^[ \t]*model_provider[ \t]*=(?![ \t]*["']openai["'])/mu.test(top)) return null;
+    const path = join(home, "models_cache.json");
+    const info = statSync(path, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > MAX_CODEX_CACHE_BYTES) return null;
+    if (this.codexCache?.path !== path || this.codexCache.modified !== info.mtimeMs || this.codexCache.size !== info.size) {
+      const file = readInspectedFile(path, MAX_CODEX_CACHE_BYTES);
+      if (file.kind !== "text") return null;
+      this.codexCache = { path, modified: info.mtimeMs, size: info.size, listing: codexModels(file.text, info.mtimeMs) };
+    }
+    const listing = this.codexCache.listing;
+    if (!listing) return null;
+    const model = /^[ \t]*model[ \t]*=[ \t]*["']([^"'\r\n]+)["']/mu.exec(top)?.[1];
+    return { ...structuredClone(listing), ...(model && listing.models.includes(model) ? { configuredModel: model } : {}) };
+  }
+
+  /** Read the local Codex cache or start an OpenCode refresh without waiting for its CLI. */
+  peek(provider: AgentProviderId, account?: AgentAccountProfile): ProviderModelListing | null {
+    if (provider === "codex") {
+      try { return this.codexListing(account); } catch { return null; }
+    }
     const listing = this.listings.get(provider) ?? null;
     if (this.lists(provider) && (!listing || this.now() - listing.checkedAt >= LISTING_TTL_MS)) void this.refresh(provider);
     return listing ? { models: [...listing.models], checkedAt: listing.checkedAt } : null;
   }
 
-  /**
-   * Why this model would not start: its CLI lists models and this one is not among them (OpenCode then only prints
-   * "Unexpected server error"). Null when it is listed, or when there is no listing to judge by (unknown is allowed).
-   * `fresh` waits for a listing (at most the listing timeout) when none is cached yet.
-   */
-  async unknownModel(provider: AgentProviderId, model: string, options: { fresh?: boolean } = {}): Promise<string | null> {
+  /** Check a local model and effort. Only OpenCode needs to wait for a first listing when fresh is requested. */
+  async unknownModel(provider: AgentProviderId, model: string | undefined, options: ModelCheckContext & { fresh?: boolean } = {}): Promise<string | null> {
     if (!this.lists(provider)) return null;
-    if (options.fresh && !this.listings.has(provider)) await this.refresh(provider);
-    return this.unknownModelCached(provider, model);
+    if (options.fresh && LISTING_COMMANDS[provider] && !this.listings.has(provider)) await this.refresh(provider);
+    return this.unknownModelCached(provider, model, options);
   }
 
-  /** unknownModel from the cached listing only (never waits; a missing listing allows the model). */
-  unknownModelCached(provider: AgentProviderId, model: string): string | null {
-    const listing = this.peek(provider);
-    if (!listing || listing.models.includes(model)) return null;
-    const closest = closestModels(model, listing.models);
-    return `${provider} does not list the model ${JSON.stringify(model)} (its CLI's own model list, \`${provider} models\`), and would fail to start with it.`
-      + (closest.length > 0 ? ` Closest: ${closest.join(", ")}.` : "")
-      + " Call list_providers for the models it lists.";
+  /** Check only known capabilities. Missing defaults stay with the CLI. */
+  unknownModelCached(provider: AgentProviderId, model: string | undefined, context: ModelCheckContext = {}): string | null {
+    const listing = this.peek(provider, context.account);
+    const id = model ?? listing?.configuredModel;
+    if (!listing || !id) return null;
+    if (!listing.models.includes(id)) {
+      const closest = closestModels(id, listing.models);
+      return `${provider} does not list the model ${JSON.stringify(id)}`
+        + (provider === "opencode" ? " (its CLI's own model list, `opencode models`), and would fail to start with it." : " in its local catalog.")
+        + (closest.length > 0 ? ` Closest: ${closest.join(", ")}.` : "")
+        + " Call list_providers for the models it lists.";
+    }
+    const allowed = listing.effortsByModel?.[id];
+    if (context.effort && Array.isArray(allowed) && !allowed.includes(context.effort)) {
+      return `${provider} model ${id} does not support effort ${context.effort}. `
+        + (allowed.length ? `Supported efforts: ${allowed.join(", ")}.` : "Omit effort for this model.")
+        + " Call list_providers for compatible models.";
+    }
+    return null;
   }
 
   /** Lists once at a time per provider; resolves when the listing ended (tests and a warm-up may await it). */
@@ -121,7 +192,8 @@ export function closestModels(model: string, models: readonly string[], limit = 
   const slash = wanted.indexOf("/");
   const prefix = slash > 0 ? wanted.slice(0, slash + 1) : "";
   const name = slash > 0 ? wanted.slice(slash + 1) : wanted;
-  const words = name.split(/[^a-z0-9]+/u).filter((word) => word.length > 1);
+  // Keep dotted versions together so an inverted id like "astra-6.3" prefers the matching release.
+  const words = name.match(/\d+(?:\.\d+)+|[a-z0-9]{2,}/gu) ?? [];
   const scored = models.map((candidate) => {
     const lower = candidate.toLowerCase();
     const candidateName = lower.includes("/") ? lower.slice(lower.indexOf("/") + 1) : lower;

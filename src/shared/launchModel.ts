@@ -6,12 +6,12 @@ import type { ProviderId } from "./providerCatalog.ts";
  */
 
 /** How hard a reasoning model thinks; each CLI accepts only some of these (PROVIDER_REASONING_EFFORTS). */
-export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export const REASONING_EFFORTS = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 export type ReasoningEffort = typeof REASONING_EFFORTS[number];
 
 /** Levels each CLI documents: the Codex `model_reasoning_effort` config, `claude --effort`, `grok --reasoning-effort`. */
 export const PROVIDER_REASONING_EFFORTS: Readonly<Partial<Record<ProviderId, readonly ReasoningEffort[]>>> = Object.freeze({
-  codex: Object.freeze(["minimal", "low", "medium", "high", "xhigh"] as const),
+  codex: Object.freeze(REASONING_EFFORTS),
   claude: Object.freeze(["low", "medium", "high", "xhigh", "max"] as const),
   grok: Object.freeze(["low", "medium", "high", "xhigh"] as const)
 });

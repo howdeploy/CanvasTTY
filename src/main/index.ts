@@ -852,8 +852,8 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
   // list_providers: the CLI registry resolved at startup, the last usage read (never started from here) and the
   // launch options trusted plugins declared.
   const providerModels = new ProviderModelCatalog(providerClis);
-  // OpenCode with a model it does not list fails with only "Unexpected server error": refuse it up front.
-  terminalManager.configureModelCheck((provider, model) => provider === "terminal" ? null : providerModels.unknownModelCached(provider, model));
+  terminalManager.configureModelCheck((provider, model, context) =>
+    provider === "terminal" ? null : providerModels.unknownModelCached(provider, model, context));
   const containers = new ContainerRuntime(() => settings.get().containerTargets);
   try {
     containers.authorizeOpenShell(JSON.parse(readFileSync(join(userDataPath, "agent-openshell.json"), "utf8")));
@@ -869,8 +869,8 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
     containerTargets: () => settings.get().containerTargets,
     cli: (provider, account) => account?.provider === provider
       ? accountProfileCli(providerClis!, account).state : providerClis?.get(provider).state ?? null,
-    models: (provider) => providerModels.peek(provider),
-    checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
+    models: (provider, account) => providerModels.peek(provider, account),
+    checkModel: (provider, model, context) => providerModels.unknownModel(provider, model, { ...context, fresh: true }),
     limits: (account) => limitsService?.peekForAccount(account) ?? null,
     launchContributors: () => pluginManager?.launchContributors() ?? [],
     containment: () => terminalManager?.containment() === true
@@ -954,7 +954,7 @@ async function initializeServices(ipc: IpcRegistrar): Promise<void> {
       openShell: providerDirectorySources.openShell,
       providers: (account) => listAgentProviders({ openShell: providerDirectorySources.openShell, cli: providerDirectorySources.cli, limits: providerDirectorySources.limits,
         models: providerDirectorySources.models, containerTargets: providerDirectorySources.containerTargets }, [], account),
-      checkModel: (provider, model) => providerModels.unknownModel(provider, model, { fresh: true }),
+      checkModel: providerDirectorySources.checkModel,
       spawnSubagent: (request) => agentControlService.spawn({ parentSessionId: request.parentSessionId, provider: request.provider,
         ...(request.target !== undefined ? { target: request.target } : {}),
         cwd: request.cwd, ...(request.title !== undefined ? { title: request.title } : {}),

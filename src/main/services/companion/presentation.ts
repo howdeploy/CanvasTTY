@@ -6,7 +6,7 @@ export function cleanTerminalText(value: string): string {
     .filter((line) => !/^\s*[◦•●]?\s*Working\s*\(/i.test(line))
     .filter(
       (line) =>
-        !/^\s*gpt-[\w.-]+\s+(?:low|medium|high|xhigh|max|ultra|default|none)\s*·/.test(
+        !/^\s*gpt-[\w.-]+\s+(?:low|medium|high|xhigh|max|ultra|persistent|default|none)\s*·/.test(
           line,
         ),
     )

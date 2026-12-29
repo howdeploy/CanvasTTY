@@ -26,8 +26,8 @@ import type { WallpaperRegistry } from "../WallpaperRegistry";
 import { MAX_WALLPAPER_PACKAGE_BYTES, isWallpaperId } from "../../../shared/wallpaper.ts";
 import { MAX_PIXEL_SKIN_ARCHIVE_BYTES, type PixelSkinPackRegistry } from "../PixelSkinPackRegistry.ts";
 import type { SettingsStore } from "../SettingsStore.ts";
-import { listProviderDirectory, type ProviderDirectory, type ProviderDirectorySources } from "../providerDirectory.ts";
-import { launchEffortProblem, launchModelProblem, type ReasoningEffort } from "../../../shared/launchModel.ts";
+import { listProviderDirectory, providerModelProblem, type ProviderDirectory, type ProviderDirectorySources } from "../providerDirectory.ts";
+import type { ReasoningEffort } from "../../../shared/launchModel.ts";
 
 // Headless terminals are created on demand; the module loads with the first one.
 const xterm = lazyRequire<typeof import("@xterm/headless")>("@xterm/headless");
@@ -141,8 +141,7 @@ export interface AgentControlGatewayOptions {
   windowsPipeHostFactory?: (options: { hostPath: string; platform: NodeJS.Platform; parentPid: number }) => WindowsPipeHostTransport;
   /** Receipts kept for request-id replay (default 4096); the oldest settled ones are dropped first. */
   maxReceipts?: number;
-  /** Why a worker's model would not start (its CLI lists models and not this one), or null. */
-  checkModel?(provider: AgentProviderId, model: string): Promise<string | null>;
+  checkModel?: ProviderDirectorySources["checkModel"];
   openShell?: ProviderDirectorySources["openShell"];
   providers?(account?: SessionMetadata["accountProfile"]): ProviderDirectory | Promise<ProviderDirectory>;
   /** Called after the Windows pipe host was restarted and connection.json names the new endpoint. */
@@ -544,8 +543,9 @@ export class AgentControlGateway {
     let params = request.params;
     const agent = request.scope?.kind === "session" ? request.scope.sessionId : null;
     let sandboxId: string | undefined;
+    let parent: SessionMetadata | undefined;
     if (request.method === "open" || request.method === "create") {
-      const parent = agent ? this.options.terminals.listMetadata().find(card => card.id === agent && card.exitCode === null) : undefined;
+      parent = agent ? this.options.terminals.listMetadata().find(card => card.id === agent && card.exitCode === null) : undefined;
       if (agent && !parent) throw new ControlError("STALE_SESSION", "The requesting card is no longer running.");
       try {
         const sandbox = await this.options.openShell?.resolve(params, parent?.cwd);
@@ -608,7 +608,7 @@ export class AgentControlGateway {
       if (!defaults) throw new ControlError("REFUSED", "Container target is unavailable. Check providers for approved ids.");
       params = { ...defaults, ...params };
     }
-    if (request.method === "create" && agent) return this.createSubagent(owner, agent, params);
+    if (request.method === "create" && parent) return this.createSubagent(owner, parent, params);
     if (request.method === "create") {
       fields(params, ["provider", "cwd", "title", "profile", "model", "effort", "target", "placementSessionId"]);
       // Only a geometric hint. Delegation and ownership come from the connection.
@@ -626,14 +626,9 @@ export class AgentControlGateway {
       const cwd = await realpath(requestedCwd).catch(() => { throw new ControlError("INVALID_PARAMS", "Project directory does not exist."); });
       if (this.closed) throw new ControlError("CLOSED", "Agent control is shutting down.");
       const title = params.title === undefined ? undefined : string(params.title, 80, "title");
-      const modelProblem = (params.model !== undefined ? launchModelProblem(provider, params.model) : null)
-        ?? (params.effort !== undefined ? launchEffortProblem(provider, params.effort) : null);
-      if (modelProblem) throw new ControlError("INVALID_PARAMS", `${modelProblem} Run the providers command for what ${provider} takes.`);
-      if (params.model !== undefined && target === undefined) {
-        let unknown: string | null = null;
-        try { unknown = await this.options.checkModel?.(provider, params.model as string) ?? null; } catch { unknown = null; }
-        if (unknown) throw new ControlError("INVALID_PARAMS", unknown.replace("Call list_providers", "Run the providers command"));
-      }
+      const problem = await providerModelProblem(provider, params, this.options.checkModel);
+      if (problem) throw new ControlError("INVALID_PARAMS", problem.replace("Call list_providers", "Run the providers command"));
+      if (this.closed) throw new ControlError("CLOSED", "Agent control is shutting down.");
       if (!this.options.lifecycleEnabled()) throw new ControlError("LIFECYCLE_DISABLED", "Enable agent lifecycle hooks before creating controlled sessions.");
       if (this.sessions.size + this.startingSubagents >= MAX_SESSIONS) throw new ControlError("LIMIT_REACHED", "At most 32 controlled sessions are available per app instance.");
       // Result capture is a Codex-only hook; the manager refuses it for anyone else.
@@ -803,25 +798,28 @@ export class AgentControlGateway {
   }
 
   /** `create` on an orchestrator's own connection: a subagent of that orchestrator, under every delegation rule. */
-  private async createSubagent(owner: string, parentSessionId: string, params: Record<string, unknown>): Promise<unknown> {
+  private async createSubagent(owner: string, parent: SessionMetadata, params: Record<string, unknown>): Promise<unknown> {
     fields(params, ["provider", "cwd", "title", "profile", "model", "effort", "target"]);
     if (!isControlProvider(params.provider)) throw new ControlError("INVALID_PARAMS", `Unknown agent provider. Run the providers command to see which agents CanvasTTY can launch; provider must be one of: ${CONTROL_PROVIDERS.join(", ")}.`);
     if (params.profile === "yolo") throw new ControlError("REFUSED", "YOLO (bypass) is never given to a subagent. Omit --profile to inherit this session's profile, or use a supported profile from providers.");
     if (!this.options.spawnSubagent) throw new ControlError("NOT_SUPPORTED", "This CanvasTTY cannot create subagents through the control endpoint; use the canvastty_agents spawn_agent tool.");
-    if (!this.options.lifecycleEnabled()) throw new ControlError("LIFECYCLE_DISABLED", "Enable agent lifecycle hooks before creating controlled sessions.");
-    // Subagents still starting hold their slot: concurrent creates cannot all pass this check and launch.
-    if (this.sessions.size + this.startingSubagents >= MAX_SESSIONS) throw new ControlError("LIMIT_REACHED", "At most 32 controlled sessions are available per app instance.");
     const provider = params.provider;
     const cwd = string(params.cwd, 4096, "cwd");
     const target = params.target === undefined ? undefined : string(params.target, 32, "target");
     const title = params.title === undefined ? undefined : string(params.title, 80, "title");
-    const problem = (params.model !== undefined ? launchModelProblem(provider, params.model) : null)
-      ?? (params.effort !== undefined ? launchEffortProblem(provider, params.effort) : null);
-    if (problem) throw new ControlError("INVALID_PARAMS", `${problem} Run the providers command for what ${provider} takes.`);
+    const problem = await providerModelProblem(provider, params, this.options.checkModel, parent.accountProfile);
+    if (problem) throw new ControlError("INVALID_PARAMS", problem.replace("Call list_providers", "Run the providers command"));
+    if (this.closed) throw new ControlError("CLOSED", "Agent control is shutting down.");
+    if (!this.options.terminals.listMetadata().some(card => card.id === parent.id && card.startedAt === parent.startedAt && card.exitCode === null)) {
+      throw new ControlError("STALE_SESSION", "The requesting card is no longer running.");
+    }
+    if (!this.options.lifecycleEnabled()) throw new ControlError("LIFECYCLE_DISABLED", "Enable agent lifecycle hooks before creating controlled sessions.");
+    // Reserve the slot after any asynchronous catalog lookup so concurrent creates cannot exceed the limit.
+    if (this.sessions.size + this.startingSubagents >= MAX_SESSIONS) throw new ControlError("LIMIT_REACHED", "At most 32 controlled sessions are available per app instance.");
     let session: SessionMetadata;
     this.startingSubagents += 1;
     try {
-      session = await this.options.spawnSubagent({ parentSessionId, provider, cwd,
+      session = await this.options.spawnSubagent({ parentSessionId: parent.id, provider, cwd,
         ...(target !== undefined ? { target } : {}),
         ...(title !== undefined ? { title } : {}),
         ...(params.profile !== undefined ? { profile: params.profile } : {}),

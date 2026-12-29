@@ -37,7 +37,7 @@ export const DEFAULT_AGENT_WAIT_SECONDS = 55;
  *  longer. The call then returns "timeout" with the subagent's output instead of failing in its client. */
 export const CLIENT_SAFE_AGENT_WAIT_SECONDS = 50;
 /** spawn_agent.effort: every level some CLI takes (src/shared/launchModel.ts REASONING_EFFORTS; a test keeps them equal). */
-export const REASONING_EFFORT_IDS = Object.freeze(["minimal", "low", "medium", "high", "xhigh", "max"]);
+export const REASONING_EFFORT_IDS = Object.freeze(["minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 const provider = string({ minLength: 1, maxLength: 32, enum: [...AGENT_PROVIDER_IDS] });
 
 /** The refusal for a provider id CanvasTTY does not know; names list_providers. */
@@ -58,7 +58,7 @@ function tool(name, description, properties = {}, required = []) {
 export const ORCHESTRATION_TOOL_DEFINITIONS = Object.freeze([
   tool(
     "list_providers",
-    "List local providers and live OpenShell sandboxes. Call this first. openShell.sandboxes contains names and states, independent of saved containerTargets and local CLI installation. For OpenShell use spawn_agent with sandbox, not a local CLI. Providers report id, name, installed (local CLI), available, containerTargets (approved target ids), signIn, subagent and orchestrator support and plugin options. Never search the filesystem, PATH or config folders for agent CLIs or their settings."
+    "List local providers and live OpenShell sandboxes. Call this first. openShell.sandboxes contains names and states, independent of saved containerTargets and local CLI installation. For OpenShell use spawn_agent with sandbox, not a local CLI. Providers report id, name, installed (local CLI), available, containerTargets (approved target ids), signIn, subagent and orchestrator support and plugin options. When available, model.known lists exact local model ids and model.effortsByModel lists supported reasoning levels for each id. Never search the filesystem, PATH or config folders for agent CLIs or their settings."
   ),
   tool(
     "spawn_agent",
@@ -71,8 +71,8 @@ export const ORCHESTRATION_TOOL_DEFINITIONS = Object.freeze([
       prompt,
       title,
       profile: string({ enum: ["auto", "normal", "ask", "askCached", "acceptEdits", "dontAsk", "autonomous", "plan", "readOnly"] }),
-      model: string({ minLength: 1, maxLength: 200 }),
-      effort: string({ enum: [...REASONING_EFFORT_IDS] }),
+      model: string({ minLength: 1, maxLength: 200, description: "Use the exact id in model.known from list_providers. Omit for the CLI default." }),
+      effort: string({ enum: [...REASONING_EFFORT_IDS], description: "Check model.effortsByModel for the chosen id when available. Omit for the CLI default." }),
       launchOptions
     }
   ),

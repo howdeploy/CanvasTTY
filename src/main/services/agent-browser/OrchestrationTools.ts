@@ -3,7 +3,6 @@ import type { OrchestrationCommandHandler, OrchestrationRequest } from "./orches
 import { orchestrationBridgeError } from "./orchestration-protocol.ts";
 import type { AgentProviderId, ProviderId, SessionRole } from "../../../shared/contracts.ts";
 import { delegatedContainerDefaults } from "../../../shared/containerTargets.ts";
-import { launchEffortProblem, launchModelProblem } from "../../../shared/launchModel.ts";
 import { PromptNotDeliveredError, type AgentControlService, type SpawnAgentRequest } from "../AgentControlService.ts";
 import type { PromptDeliveryReceipt } from "../promptDelivery.ts";
 import { LaunchRefusal } from "../launchRefusal.ts";
@@ -17,7 +16,7 @@ import {
   unknownProviderMessage
 } from "../../../agent-browser/orchestration-catalog.mjs";
 import { AGENT_PROVIDERS } from "../../../shared/contracts.ts";
-import { listAgentProviders, type ProviderDirectorySources } from "../providerDirectory.ts";
+import { listAgentProviders, providerModelProblem, type ProviderDirectorySources } from "../providerDirectory.ts";
 import type { McpToolDefinition } from "../../../agent-browser/orchestration-catalog.mjs";
 
 /**
@@ -137,7 +136,8 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
   }
 
   private async spawn(orchestratorId: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const sandbox = await this.providers.openShell?.resolve(args, this.control.status(orchestratorId).cwd);
+    const parent = this.control.status(orchestratorId);
+    const sandbox = await this.providers.openShell?.resolve(args, parent.cwd);
     if (sandbox) {
       args = { ...args, target: sandbox.id, provider: sandbox.provider, cwd: sandbox.cwd, profile: "normal" };
     } else if (args.sandbox !== undefined) {
@@ -151,20 +151,14 @@ export class ScopedOrchestrationHandler implements OrchestrationCommandHandler {
       throw orchestrationBridgeError("INVALID_REQUEST", unknownProviderMessage(args.provider), false);
     }
     const provider = args.provider as AgentProviderId;
-    const problem = (args.model !== undefined ? launchModelProblem(provider, args.model) : null)
-      ?? (args.effort !== undefined ? launchEffortProblem(provider, args.effort) : null);
-    if (problem) throw orchestrationBridgeError("INVALID_REQUEST", `${problem} Call list_providers for what ${provider} takes.`, false);
     const profile = this.control.profileFor(orchestratorId, provider, args.profile);
     if ("error" in profile) throw orchestrationBridgeError("INVALID_REQUEST", profile.error, false);
-    if (args.model !== undefined && args.target === undefined) {
-      let unknown: string | null = null;
-      try { unknown = await this.providers.checkModel?.(provider, args.model as string) ?? null; } catch { unknown = null; }
-      if (unknown) throw orchestrationBridgeError("INVALID_REQUEST", unknown, false);
-    }
+    const problem = await providerModelProblem(provider, args, this.providers.checkModel, parent.accountProfile);
+    if (problem) throw orchestrationBridgeError("INVALID_REQUEST", problem, false);
     if (signal?.aborted) throw canceledError();
     const created = await this.control.spawn({
       parentSessionId: orchestratorId,
-      provider: args.provider as never,
+      provider,
       cwd: args.cwd as string,
       ...(args.target !== undefined ? { target: args.target as string } : {}),
       ...(args.title !== undefined ? { title: args.title as string } : {}),

@@ -241,6 +241,36 @@ test("plugin screen text and failure details mask the whole buffer before cuttin
   assert.deepEqual(fragments(failed.failureDetails), []);
 });
 
+test("failureDetails and screenExitLines fallback re-redact escape-split registered secrets", async (t) => {
+  const splitCharset = `${PLAIN_SECRET.slice(0, 12)}\u001b(B${PLAIN_SECRET.slice(12)}`;
+  const splitSgr = `${PLAIN_SECRET.slice(0, 12)}\u001b[31m${PLAIN_SECRET.slice(12)}\u001b[0m`;
+
+  const f = cutFixture(t);
+  const control = new AgentControlService(f.terminals, {
+    renderScreen: async () => { throw new Error("headless unavailable"); }
+  });
+  f.print(`charset ${splitCharset}\r\nsgr ${splitSgr}\r\n`);
+  f.exit(1);
+
+  const failed = f.terminals.list().find((session) => session.id === f.card.id);
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.failureDetails, "charset <redacted:secret>\nsgr <redacted:secret>");
+  assert.deepEqual(fragments(failed.failureDetails), []);
+
+  const observed = await control.observe(f.card.id);
+  assert.equal(observed.exitLines, "charset <redacted:secret>\nsgr <redacted:secret>");
+  assert.deepEqual(fragments(observed.exitLines), []);
+
+  // An escape-split secret crossing the 8 000-character failureDetails cut must still be masked whole.
+  const cut = cutFixture(t);
+  cut.print(`${"e".repeat(50)}${splitCharset}${"f".repeat(8_000 - 1 - 12)}`);
+  cut.exit(2);
+  const cutFailed = cut.terminals.list().find((session) => session.id === cut.card.id);
+  assert.equal(cutFailed.status, "failed");
+  assert.ok(cutFailed.failureDetails.length <= 8_000);
+  assert.deepEqual(fragments(cutFailed.failureDetails), []);
+});
+
 // Ordinary agent output around the secrets below: colour, paths, numbers, box sides.
 function scrollback(chars) {
   let text = "";

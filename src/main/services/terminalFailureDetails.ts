@@ -1,8 +1,9 @@
 const MAX_FAILURE_DETAILS_CHARS = 8_000;
 const MAX_FAILURE_DETAILS_LINES = 48;
 
-export function terminalFailureDetails(buffer: string): string | null {
-  const lines = stripTerminalControls(buffer)
+export function terminalFailureDetails(buffer: string, redact?: (text: string) => string): string | null {
+  const cleaned = stripTerminalControls(buffer);
+  const lines = (redact ? redact(cleaned) : cleaned)
     .split("\n")
     .map((line) => line.trimEnd())
     .filter((line) => line.trim().length > 0);
@@ -22,7 +23,7 @@ function stripTerminalControls(value: string): string {
   return value
     .replace(/\r\n?/g, "\n")
     .replace(/\u001B\][\s\S]*?(?:\u0007|\u001B\\)/g, "")
-    .replace(/\u001B(?!<redacted:)(?:\[[0-?]*[ -/]*[@-~]|[ -/]*[0-~])/g, "")
+    .replace(/\u001B(?:\[[0-?]*[ -/]*[@-~]|[ -/]*(?!<redacted:)[0-~])/g, "")
     .replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "")
     .replace(/\t/g, " ");
 }

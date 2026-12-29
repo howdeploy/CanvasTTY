@@ -68,4 +68,18 @@ test("removes two- and three-byte escapes whole without eating the text after th
 
 test("preserves a redaction marker immediately after a standalone escape", () => {
   assert.equal(terminalFailureDetails("exit: \u001b<redacted:secret>"), "exit: <redacted:secret>");
+  assert.equal(terminalFailureDetails("exit: \u001b <redacted:secret>"), "exit:  <redacted:secret>");
+  assert.equal(terminalFailureDetails("exit: \u001b(<redacted:secret>"), "exit: (<redacted:secret>");
+});
+
+test("re-redacts secrets reconstructed by escape stripping before truncating", () => {
+  const redact = (text) => text.replaceAll("purple-otter-value", "<redacted:secret>");
+  assert.equal(
+    terminalFailureDetails("fatal: purple-\u001b(Botter-value", redact),
+    "fatal: <redacted:secret>"
+  );
+  const details = terminalFailureDetails(`purple-\u001b(Botter-value${"x".repeat(7_990)}`, redact);
+  assert.equal(details?.length, 8_000);
+  assert.ok(!details?.includes("otter"));
+  assert.ok(!details?.includes("value"));
 });

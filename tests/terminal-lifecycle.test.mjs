@@ -514,8 +514,11 @@ test("an exited PTY can restart in place without recreating its xterm card", asy
 test("failed PTYs preserve their final sanitized output as failure details", async () => {
   const source = await readFile(terminalManagerPath, "utf8");
 
-  // Masked whole before the last lines are chosen (a cut inside a secret would leave its tail readable).
-  assert.match(source, /terminalFailureDetails\(this\.redactSecrets\(current\.bufferChunks\.slice\(current\.bufferStart\)\.join\(""\)\)\)/);
+  // Masked whole before and after stripping controls (a cut or escape inside a secret leaves no readable tail).
+  assert.match(
+    source,
+    /terminalFailureDetails\(\s*this\.redactSecrets\(current\.bufferChunks\.slice\(current\.bufferStart\)\.join\(""\)\),\s*\(text\) => this\.redactSecrets\(text\)\s*\)/
+  );
   assert.match(source, /const details = exitCode === 0\r?\n\s+\? null/);
 });
 

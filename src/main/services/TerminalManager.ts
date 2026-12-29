@@ -3027,7 +3027,10 @@ export class TerminalManager {
     current.metadata.status = exitCode === 0 ? "done" : "failed";
     const details = exitCode === 0
       ? null
-      : terminalFailureDetails(this.redactSecrets(current.bufferChunks.slice(current.bufferStart).join("")));
+      : terminalFailureDetails(
+          this.redactSecrets(current.bufferChunks.slice(current.bufferStart).join("")),
+          (text) => this.redactSecrets(text)
+        );
     current.metadata.failureDetails = killedBy
       ? `${signalExitText(killedBy)}${details ? `\n${details}` : ""}`.slice(0, 8_000)
       : details;

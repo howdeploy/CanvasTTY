@@ -109,6 +109,8 @@ export interface AgentControlOptions {
   limits?: () => DelegationLimits;
   /** CanvasTTY's isolation layer can contain an agent on this computer now (a "contained" auto needs it). */
   containment?: () => boolean;
+  /** Headless terminal renderer; tests override it to exercise the fallback path. */
+  renderScreen?: typeof renderedTerminalText;
 }
 
 /** The longest wait one call may ask for (wait_for_agent's timeoutSeconds maximum). */
@@ -442,14 +444,15 @@ export class AgentControlService {
    * redrawn, such as the model's status line, is still on the screen), masked before it is cut and again after.
    */
   private async screenExitLines(sessionId: string, buffer: string): Promise<string | null> {
+    const render = this.options.renderScreen ?? renderedTerminalText;
     const source = this.screenSource(buffer);
     let screen: string;
     try {
-      screen = this.redactTail(await renderedTerminalText(source, this.geometry(sessionId)), MAX_SCREEN_SOURCE_CHARS);
+      screen = this.redactTail(await render(source, this.geometry(sessionId)), MAX_SCREEN_SOURCE_CHARS);
     } catch {
       screen = source;
     }
-    const text = terminalFailureDetails(screen);
+    const text = terminalFailureDetails(screen, (value) => this.redactTail(value, MAX_SCREEN_SOURCE_CHARS));
     if (!text) return null;
     return text.split("\n").slice(-MAX_EXIT_LINES).join("\n");
   }
@@ -462,9 +465,10 @@ export class AgentControlService {
    * the masked raw tail is returned as before.
    */
   private async screenText(sessionId: string, buffer: string, maxChars: number): Promise<string> {
+    const render = this.options.renderScreen ?? renderedTerminalText;
     const source = this.screenSource(buffer);
     try {
-      return this.redactTail(await renderedTerminalText(source, this.geometry(sessionId)), maxChars);
+      return this.redactTail(await render(source, this.geometry(sessionId)), maxChars);
     } catch {
       return this.redactTail(buffer, maxChars);
     }

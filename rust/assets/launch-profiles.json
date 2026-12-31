@@ -1,0 +1,219 @@
+{
+  "codex": {
+    "auto": [
+      "--approve-for-me"
+    ],
+    "normal": [],
+    "acceptEdits": [
+      "--sandbox",
+      "workspace-write",
+      "--ask-for-approval",
+      "on-request"
+    ],
+    "dontAsk": [
+      "--sandbox",
+      "workspace-write",
+      "--ask-for-approval",
+      "never"
+    ],
+    "plan": [
+      "--sandbox",
+      "read-only",
+      "--ask-for-approval",
+      "on-request"
+    ],
+    "yolo": [
+      "--dangerously-bypass-approvals-and-sandbox"
+    ]
+  },
+  "claude": {
+    "auto": [
+      "--permission-mode",
+      "auto"
+    ],
+    "normal": [],
+    "ask": [
+      "--permission-mode",
+      "manual"
+    ],
+    "acceptEdits": [
+      "--permission-mode",
+      "acceptEdits"
+    ],
+    "dontAsk": [
+      "--permission-mode",
+      "dontAsk"
+    ],
+    "plan": [
+      "--permission-mode",
+      "plan"
+    ],
+    "yolo": [
+      "--dangerously-skip-permissions"
+    ]
+  },
+  "qwen": {
+    "auto": [
+      "--approval-mode",
+      "auto"
+    ],
+    "normal": [],
+    "ask": [
+      "--approval-mode",
+      "default"
+    ],
+    "acceptEdits": [
+      "--approval-mode",
+      "auto-edit"
+    ],
+    "plan": [
+      "--approval-mode",
+      "plan"
+    ],
+    "yolo": [
+      "--yolo"
+    ]
+  },
+  "kimi": {
+    "auto": [
+      "--yolo"
+    ],
+    "normal": [],
+    "plan": [
+      "--plan"
+    ],
+    "yolo": [
+      "--auto"
+    ]
+  },
+  "opencode": {
+    "auto": [],
+    "normal": [],
+    "acceptEdits": [],
+    "yolo": [],
+    "plan": [
+      "--agent",
+      "plan"
+    ]
+  },
+  "hermes": {
+    "normal": [],
+    "yolo": [
+      "--yolo"
+    ]
+  },
+  "grok": {
+    "auto": [
+      "--permission-mode",
+      "auto"
+    ],
+    "normal": [],
+    "ask": [
+      "--permission-mode",
+      "default"
+    ],
+    "acceptEdits": [
+      "--permission-mode",
+      "acceptEdits"
+    ],
+    "dontAsk": [
+      "--permission-mode",
+      "dontAsk"
+    ],
+    "plan": [
+      "--permission-mode",
+      "plan"
+    ],
+    "yolo": [
+      "--always-approve"
+    ]
+  },
+  "omp": {
+    "normal": [],
+    "ask": [
+      "--approval-mode",
+      "always-ask"
+    ],
+    "askCached": [
+      "--approval-mode",
+      "always-ask-cached"
+    ],
+    "acceptEdits": [
+      "--approval-mode",
+      "write"
+    ],
+    "yolo": [
+      "--auto-approve"
+    ]
+  },
+  "pi": {
+    "normal": [],
+    "yolo": [
+      "--approve"
+    ]
+  },
+  "cursor": {
+    "normal": [],
+    "plan": [
+      "--mode",
+      "plan"
+    ],
+    "readOnly": [
+      "--mode",
+      "ask"
+    ],
+    "yolo": [
+      "--force"
+    ]
+  },
+  "minimax": {
+    "normal": [],
+    "yolo": []
+  },
+  "devin": {
+    "auto": [
+      "--permission-mode",
+      "smart"
+    ],
+    "normal": [],
+    "ask": [
+      "--permission-mode",
+      "normal"
+    ],
+    "acceptEdits": [
+      "--permission-mode",
+      "accept-edits"
+    ],
+    "autonomous": [
+      "--sandbox",
+      "--permission-mode",
+      "autonomous"
+    ],
+    "yolo": [
+      "--permission-mode",
+      "dangerous"
+    ]
+  },
+  "antigravity": {
+    "auto": [
+      "--mode",
+      "auto"
+    ],
+    "normal": [],
+    "ask": [
+      "--mode",
+      "default"
+    ],
+    "acceptEdits": [
+      "--mode",
+      "accept-edits"
+    ],
+    "plan": [
+      "--mode",
+      "plan"
+    ],
+    "yolo": [
+      "--dangerously-skip-permissions"
+    ]
+  }
+}

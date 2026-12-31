@@ -1,0 +1,15 @@
+{
+  "codex": "https://learn.chatgpt.com/docs/codex/cli",
+  "claude": "https://code.claude.com/docs/en/setup",
+  "qwen": "https://qwenlm.github.io/qwen-code-docs/en/users/quickstart/",
+  "kimi": "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started",
+  "opencode": "https://opencode.ai/en/docs",
+  "hermes": "https://hermes-agent.nousresearch.com/docs/getting-started/installation",
+  "grok": "https://docs.x.ai/build/overview",
+  "omp": "https://github.com/can1357/oh-my-pi",
+  "pi": "https://pi.dev/docs/latest",
+  "cursor": "https://cursor.com/docs/cli/installation",
+  "minimax": "https://github.com/MiniMax-AI/minimax-code/blob/main/docs/installation.md",
+  "devin": "https://docs.devin.ai/cli",
+  "antigravity": "https://antigravity.google/docs/cli/install/"
+}

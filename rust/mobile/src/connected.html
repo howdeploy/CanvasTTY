@@ -1,0 +1,29 @@
+<div class="layout">
+<div class="menu-backdrop" id="backdrop" aria-hidden="true"></div>
+<aside id="session-menu" class="sidebar menu-open" aria-label="Session menu">
+<div class="section-head"><div><span class="eyebrow">DESKTOP / SHARED</span><h2>Shared sessions</h2></div>
+<button id="refresh" class="subtle">Refresh</button></div>
+<label class="compact">Provider<select id="providers"><option value="all">All providers</option></select></label>
+<div id="sessions"></div>
+<form class="create" id="create" hidden>
+<label class="compact">New session in the desktop’s shared workspace<select id="launch"></select></label>
+<button id="start">Create session</button></form>
+<button id="forget" class="subtle forget">Forget connection on this browser</button>
+</aside>
+<section class="detail" aria-label="Session detail">
+<p class="muted" id="empty">Choose a shared session from the menu to inspect its output.</p>
+<div id="session" hidden>
+<div class="detail-head"><div><span id="status" class="eyebrow"></span><h2 id="title"></h2><small id="started"></small></div>
+<div class="detail-actions">
+<button id="rename" hidden>Rename</button><button id="close" class="danger" hidden>Close</button></div></div>
+<form class="rename" id="rename-form" hidden><input id="new-title" aria-label="New session title" maxlength="80" required>
+<button id="save">Save name</button><button type="button" id="cancel">Cancel</button></form>
+<div class="tabs"><button id="readable" aria-pressed="true">Readable</button><button id="raw" aria-pressed="false">Raw terminal</button></div>
+<p id="gap" class="notice" role="status" hidden>Earlier terminal output is no longer buffered. Showing the available tail.</p>
+<pre class="readable" id="text">Waiting for session output…</pre>
+<div class="terminal-scroll" id="terminal" hidden><pre class="terminal" id="screen" aria-label="Raw terminal output"></pre></div>
+<div id="input" hidden>
+<form id="compose" class="compose"><label for="message">Send text to terminal</label>
+<textarea id="message" maxlength="8000" rows="3" placeholder="Type a message…"></textarea><button id="send" class="primary">Send ↵</button></form>
+<div class="keybar" aria-label="Terminal keys" id="keys"></div>
+</div></div></section></div>

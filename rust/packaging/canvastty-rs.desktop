@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=CanvasTTY Rust
+Type=Application
+Exec=canvastty-rs
+Icon=canvastty-rs
+Terminal=false
+Categories=System;TerminalEmulator;Development;
+StartupWMClass=canvastty-rs

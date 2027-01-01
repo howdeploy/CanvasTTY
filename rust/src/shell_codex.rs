@@ -14,6 +14,11 @@ use std::{
 const DIRECTORY: &str = "CANVASTTY_RUST_SHELL_CODEX";
 pub(crate) const INVOCATION: &str = "CANVASTTY_SHELL_CODEX_INVOCATION";
 const ALIAS: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
+const ALIAS_HOST: &str = if cfg!(windows) {
+    "codex.host.exe"
+} else {
+    ALIAS
+};
 
 fn install_alias(destination: &Path) -> io::Result<()> {
     let host = env::current_exe()?;
@@ -22,10 +27,30 @@ fn install_alias(destination: &Path) -> io::Result<()> {
         std::os::unix::fs::symlink(host, destination)
     }
     #[cfg(windows)]
-    match fs::hard_link(&host, destination) {
+    {
+        use std::io::Write;
+        link_or_copy(&host, &destination.with_file_name(ALIAS_HOST))?;
+        // Non-MSVC builds load WebView2 from beside the executable, including the PTY alias.
+        #[cfg(not(target_env = "msvc"))]
+        {
+            const LOADER: &str = "WebView2Loader.dll";
+            link_or_copy(
+                &host.with_file_name(LOADER),
+                &destination.with_file_name(LOADER),
+            )?;
+        }
+        // PowerShell waits for a console application, but immediately detaches a GUI one.
+        fs::File::create_new(destination)?
+            .write_all(include_bytes!(concat!(env!("OUT_DIR"), "/codex.exe")))
+    }
+}
+
+#[cfg(windows)]
+fn link_or_copy(source: &Path, destination: &Path) -> io::Result<()> {
+    match fs::hard_link(source, destination) {
         // The application and the private TEMP directory can be on different drives.
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
-            let mut input = fs::File::open(host)?;
+            let mut input = fs::File::open(source)?;
             let mut alias = fs::File::create_new(destination)?;
             io::copy(&mut input, &mut alias)?;
             Ok(())
@@ -158,6 +183,14 @@ fn alias_dir(parent: &Path) -> bool {
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with("canvastty-shell-codex-"))
 }
+#[cfg(windows)]
+pub(crate) fn alias_title(title: &str) -> bool {
+    let path = Path::new(title);
+    path.parent().is_some_and(alias_dir)
+        && path.file_name().is_some_and(|name| {
+            name.eq_ignore_ascii_case(ALIAS) || name.eq_ignore_ascii_case(ALIAS_HOST)
+        })
+}
 fn program_name(path: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -209,6 +242,7 @@ fn scoped_path(
 
 pub(crate) struct Observer {
     watch: lifecycle::Watch,
+    #[cfg(unix)]
     _private: tempfile::TempDir,
 }
 impl Observer {
@@ -312,8 +346,13 @@ impl Observer {
         }
         opts.env.insert("PATH".into(), path_value);
         opts.env.insert(DIRECTORY.into(), directory.to_owned());
+        #[cfg(windows)]
+        {
+            opts.alias_dir = Some(private);
+        }
         Ok(Self {
             watch,
+            #[cfg(unix)]
             _private: private,
         })
     }
@@ -379,18 +418,28 @@ fn invocation() -> io::Result<String> {
 fn interactive(args: &[String]) -> bool {
     let mut it = args.iter().map(String::as_str);
     while let Some(arg) = it.next() {
-        match arg {
+        let (flag, value) = arg
+            .split_once('=')
+            .map_or((arg, None), |(k, v)| (k, Some(v)));
+        match flag {
             "--model" | "-m" | "-C" | "--cd" | "-p" | "--profile" | "-c" | "--config" | "-a"
             | "--ask-for-approval" | "-s" | "--sandbox" | "-i" | "--image" | "--add-dir"
-            | "--enable" | "--disable" => {
-                if it.next().is_none() {
+            | "--enable" | "--disable" | "--local-provider" => {
+                if value.or_else(|| it.next()).is_none_or(str::is_empty) {
                     return false;
                 }
             }
-            "--no-daemon" | "--no-alt-screen" | "--search" | "--oss" => {}
-            "resume" | "fork" | "--" => return true,
+            "--no-daemon" | "--no-alt-screen" | "--search" | "--oss" | "--approve-for-me"
+            | "--strict-config" | "--worktree"
+                if value.is_none() => {}
+            "resume" | "fork" if value.is_none() => {
+                return !it
+                    .take_while(|s| *s != "--")
+                    .any(|s| matches!(s, "--help" | "-h"));
+            }
+            "--" => return true,
             // A quoted initial prompt is a single argument. It never crosses the socket.
-            s if !s.starts_with('-') && s.contains(char::is_whitespace) => return true,
+            _ if !arg.starts_with('-') && arg.contains(char::is_whitespace) => return true,
             _ => return false,
         }
     }
@@ -473,7 +522,7 @@ fn invoke(dir: &Path, args: Vec<String>) -> io::Result<i32> {
     if !dir.is_absolute()
         || !alias_dir(dir)
         || !fs::symlink_metadata(dir)?.is_dir()
-        || dir.join(ALIAS).canonicalize()? != env::current_exe()?.canonicalize()?
+        || dir.join(ALIAS_HOST).canonicalize()? != env::current_exe()?.canonicalize()?
     {
         return Err(io::Error::other("Unrecognized Codex launch"));
     }
@@ -551,7 +600,7 @@ pub(crate) fn dispatch() -> Option<i32> {
     let mut argv = env::args_os();
     if !Path::new(&argv.next()?)
         .file_name()?
-        .eq_ignore_ascii_case(ALIAS)
+        .eq_ignore_ascii_case(ALIAS_HOST)
     {
         return None;
     }
@@ -756,10 +805,22 @@ mod tests {
             vec!["resume", THREAD],
             vec!["--model", "example"],
             vec!["--cd", "/project", "resume", THREAD],
+            vec!["--approve-for-me", "resume", THREAD],
+            vec!["--model=mock", "resume", THREAD],
+            vec!["--cd=/project", "resume", THREAD],
+            vec!["fork", "--", "--help"],
         ] {
             assert!(interactive(
                 &args.into_iter().map(str::to_owned).collect::<Vec<_>>()
             ));
+        }
+        for args in [
+            ["--approve-for-me", "exec"],
+            ["--model=mock", "exec"],
+            ["resume", "--help"],
+            ["fork", "-h"],
+        ] {
+            assert!(!interactive(&args.map(str::to_owned)));
         }
         for cmd in [
             "--version",
@@ -788,6 +849,16 @@ mod tests {
         fs::write(&path, b"existing").unwrap();
         assert!(install_alias(&path).is_err());
         assert_eq!(fs::read(path).unwrap(), b"existing");
+    }
+
+    #[cfg(all(windows, not(target_env = "msvc")))]
+    #[test]
+    fn private_alias_never_replaces_an_existing_loader() {
+        let tmp = tempfile::tempdir().unwrap();
+        let loader = tmp.path().join("WebView2Loader.dll");
+        fs::write(&loader, b"existing").unwrap();
+        assert!(install_alias(&tmp.path().join(ALIAS)).is_err());
+        assert_eq!(fs::read(loader).unwrap(), b"existing");
     }
 
     // The test binary doubles as both private alias and fake provider in a temporary PTY.
@@ -862,8 +933,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(options.working_directory.as_deref(), Some(cwd.as_path()));
-        let scope = observer._private.path().to_owned();
+        let scope = PathBuf::from(&options.env[DIRECTORY]);
         assert!(scope.join(ALIAS).is_file());
+        #[cfg(windows)]
+        {
+            assert!(scope.join(ALIAS_HOST).is_file());
+            assert!(alias_title(scope.join(ALIAS).to_str().unwrap()));
+            assert!(!alias_title(r"C:\Tools\codex.exe"));
+        }
+        #[cfg(all(windows, not(target_env = "msvc")))]
+        assert!(scope.join("WebView2Loader.dll").is_file());
         let private = fs::read_to_string(scope.join("session.json")).unwrap();
         assert!(
             !private.contains(THREAD)
@@ -907,7 +986,18 @@ mod tests {
         #[cfg(unix)]
         session.write("printf 'ordinary-%s\\n' shell-pty\rexit\r".into());
         #[cfg(windows)]
-        session.write("Write-Output ('ordinary-' + 'shell-pty')\rexit\r".into());
+        {
+            let ready = Instant::now() + Duration::from_secs(15);
+            while !session.visible_text(5000).ends_with('>') {
+                assert!(
+                    !session.closed() && Instant::now() < ready,
+                    "No shell prompt"
+                );
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            session.write("Write-Output ('ordinary-' + 'shell-pty')\rexit\r".into());
+        }
+        let until = Instant::now() + Duration::from_secs(15);
         while !session.closed() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(15));
         }
@@ -1016,5 +1106,45 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(s.closed() && s.visible_text(5000).contains("manual-returned"));
+    }
+
+    #[test]
+    fn audit_quitting_before_next_frame_keeps_the_latest_nested_thread() {
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut w = Workspace::default();
+        w.prefs["sessionRestoreMode"] = json!("continue");
+        w.prefs["confirmCloseWindow"] = json!(true);
+        let mut card = crate::session::tests::agent_card(0);
+        card.restart.running = true;
+        let mut vars = HashMap::new();
+        let observer = Observer {
+            watch: lifecycle::Watch::shell(&ctx, &mut vars, Tracker::new(dummy(), None)).unwrap(),
+            #[cfg(unix)]
+            _private: tempfile::tempdir().unwrap(),
+        };
+        let session = card.session.as_mut().unwrap();
+        observer.bind(&session.events);
+        session.shell_codex = Some(observer);
+        w.cards.push(card);
+        let mut app =
+            crate::Canvas::from_workspace(&ctx, w, path.clone(), false, String::new(), false);
+        for event in ["ShellCodexStart", "SessionStart"] {
+            lifecycle::shell_message(&vars, signal(event, FIRST, THREAD)).unwrap();
+        }
+        app.request_exit(&ctx, false);
+        assert!(app.quitting && app.save_now());
+        let saved = Workspace::load(&path).unwrap();
+        assert!(saved.cards[0].restart.running);
+        assert_eq!(
+            saved.cards[0]
+                .restart
+                .nested_codex
+                .as_ref()
+                .unwrap()
+                .thread_id,
+            THREAD
+        );
     }
 }

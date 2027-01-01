@@ -1829,3 +1829,500 @@ fn launch_small_window_keeps_warning_and_confirmation_visible_during_role_change
         visible(&mut s, crate::launch_dialog::CODEX_RISK[l]);
     }
 }
+
+#[test]
+fn audit_manual_resume_after_relaunch() {
+    let mut s = Scenario::new(1100., 760., 1.);
+    let cli = crate::test_provider::fixture(s._dir.path());
+    let thread = "aaaaaaaa-aaaa-4444-8000-111111111111";
+    let prefs = &mut s.app.w.prefs;
+    prefs["sessionRestoreMode"] = json!("continue");
+    prefs["agentControlEnabled"] = false.into();
+    prefs["agentLifecycleHooksEnabled"] = false.into();
+    prefs["baseProtectionEnabled"] = false.into();
+    prefs["browserAgentAccess"] = false.into();
+    prefs["agentAccountProfiles"] = json!([{"provider":"codex","id":"qa","name":"Test",
+        "homePath":s._dir.path(),"binaryPath":cli}]);
+    let id = s.app.w.add(NOTE, &s.ctx).unwrap();
+    let card = &mut s.app.w.cards[0];
+    card.kind = 1;
+    card.wh = [700., 430.];
+    card.thread = Some(thread.into());
+    card.options.account = "qa".into();
+    card.options.profile = "yolo".into();
+    assert!(s.app.save_now());
+    s.app.w = Workspace::load(&s.app.path).unwrap();
+    assert!(s.app.w.plan().is_empty());
+    for cancel in [true, false] {
+        s.app.restart_card(id, true, &s.ctx);
+        for _ in 0..6 {
+            s.frame(vec![]);
+        }
+        assert_eq!(s.app.launch, Some(1));
+        assert_eq!(s.app.options.profile, "normal");
+        assert_eq!(s.app.options.account, "qa");
+        assert_eq!(s.app.options.orchestrator, !cancel);
+        if cancel {
+            s.frame(vec![Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+                repeat: false,
+            }]);
+            assert!(s.app.launch.is_none());
+            let card = &mut s.app.w.cards[0];
+            assert_eq!(card.options.profile, "yolo");
+            assert!(card.session.is_none());
+            assert_eq!(card.thread.as_deref(), Some(thread));
+            card.restart.controller = true;
+            card.restart.running = true;
+            s.app.reopen = s.app.w.plan();
+            s.app.restore_next(&s.ctx);
+            assert!(s.app.launch.is_none() && s.app.w.cards[0].session.is_none());
+            assert_eq!(s.app.w.cards[0].options.profile, "normal");
+        } else {
+            s.click(s.app.launch_form.roles[0].unwrap().center());
+            for _ in 0..5 {
+                s.frame(vec![]);
+            }
+            s.click(s.app.launch_form.go.unwrap().center());
+            s.finish_launch();
+        }
+    }
+    assert!(s.app.launch.is_none());
+    assert_eq!(s.app.w.cards.len(), 1);
+    let card = &s.app.w.cards[0];
+    assert_eq!(card.id, id);
+    crate::session::tests::assert_resume(card, &format!("resume {thread}"));
+    assert_eq!(card.options.account, "qa");
+    assert_eq!(card.dir, s._dir.path());
+    assert_eq!(card.options.profile, "normal");
+    assert!(!card.options.confirmed && !card.restart.controller);
+    assert_eq!(card.thread.as_deref(), Some(thread));
+}
+
+#[test]
+fn restarting_a_removed_or_changed_card_never_creates_a_new_conversation() {
+    let mut s = Scenario::new(880., 660., 1.);
+    s.app.w.prefs["locale"] = json!("en");
+    let id = s.app.w.add(NOTE, &s.ctx).unwrap();
+    let card = &mut s.app.w.cards[0];
+    card.kind = 1;
+    card.options.profile = "yolo".into();
+    card.options.account = "missing".into();
+    card.thread = Some("aaaaaaaa-aaaa-4444-8000-111111111111".into());
+    s.app.restart_card(id, true, &s.ctx);
+    for _ in 0..6 {
+        s.frame(vec![]);
+    }
+    s.app.w.cards[0].thread = Some("bbbbbbbb-bbbb-4444-8000-111111111111".into());
+    for n in [1, 0] {
+        s.app.w.cards.truncate(n);
+        s.app.launch_form.error.clear();
+        s.click(s.app.launch_form.go.unwrap().center());
+        assert_eq!(s.app.launch_form.error, "Card changed. Open it again.");
+        assert_eq!(s.app.w.cards.len(), n);
+        assert!(
+            s.app
+                .w
+                .cards
+                .iter()
+                .all(|c| c.session.is_none() && c.options.profile == "yolo")
+        );
+    }
+}
+
+#[test]
+fn narrow_terminal_wraps_restart_errors_inside_the_card() {
+    let mut s = Scenario::new(960., 680., 1.);
+    s.app.w.prefs["locale"] = json!("ru");
+    s.app.w.prefs["terminalBorderSkin"] = json!("classic");
+    s.app.w.add(NOTE, &s.ctx).unwrap();
+    let error = "В этой папке несколько сессий. Выберите диалог в истории.";
+    let card = &mut s.app.w.cards[0];
+    card.kind = 1;
+    card.options.profile = "yolo".into();
+    card.options.account = "missing".into();
+    card.xy = [100., 100.];
+    card.wh = [280., 220.];
+    card.error = error.into();
+    for zoom in [1., 0.75, 0.5] {
+        s.app.w.zoom = zoom;
+        s.app.w.pan = [100., 100.];
+        s.frame(vec![]);
+        let bounds = Rect::from_min_size(
+            s.app.origin + vec2(100., 100.) * zoom,
+            vec2(280., 220.) * zoom,
+        );
+        let label = s.painted.iter().find(|(t, _)| t == error).unwrap().1;
+        assert!(bounds.contains_rect(label), "{zoom} {bounds:?} {label:?}");
+        assert!(label.height() > 20., "{zoom} {label:?}");
+        for (name, rect) in &s.painted {
+            if matches!(name.as_str(), "Перезапустить" | "Продолжить") {
+                assert!(bounds.contains_rect(*rect) && rect.bottom() < label.top());
+            }
+        }
+        if zoom == 0.5 {
+            s.click(pos2(bounds.center().x + 20., label.top() - 17.));
+            assert_eq!(s.app.launch, Some(1));
+            for _ in 0..5 {
+                s.frame(vec![]);
+            }
+            assert!(s.painted.iter().any(|(t, _)| t == "Продолжить диалог"));
+        }
+    }
+}
+
+#[test]
+fn queued_agent_shows_progress_until_restore_fails() {
+    let mut s = Scenario::new(1100., 760., 1.);
+    s.app.w.prefs["locale"] = json!("en");
+    s.app.w.prefs["sessionRestoreMode"] = json!("continue");
+    for _ in 0..2 {
+        let id = s.app.w.add(NOTE, &s.ctx).unwrap();
+        let card = s.app.w.cards.last_mut().unwrap();
+        card.kind = 1;
+        card.options.account = "missing".into();
+        card.restart.running = true;
+        s.app.full = Some(id);
+    }
+    s.app.reopen = s.app.w.plan();
+    s.frame(vec![]);
+    let has = |s: &Scenario, label: &str| s.painted.iter().any(|(t, _)| t == label);
+    assert!(has(&s, "Preparing launch…"));
+    assert!(!has(&s, "Restart") && !has(&s, "Continue"));
+    s.frame(vec![]);
+    assert!(has(&s, "Restart") && has(&s, "Continue"));
+    assert!(!s.app.w.cards[1].error.is_empty());
+}
+
+#[test]
+fn audit_directional_focus_never_targets_a_hidden_fullscreen_neighbor() {
+    let mut s = Scenario::new(1220., 820., 1.);
+    let left = s.app.w.add(NOTE, &s.ctx).unwrap();
+    let right = s.app.w.add(NOTE, &s.ctx).unwrap();
+    for (i, card) in s.app.w.cards.iter_mut().enumerate() {
+        card.kind = 0;
+        card.xy = [1000. * i as f32, 0.];
+        card.wh = [800., 500.];
+    }
+    s.app.focus = Some(left);
+    s.app.full = Some(left);
+    s.frame(vec![Event::Key {
+        key: Key::ArrowRight,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::ALT,
+    }]);
+    assert_eq!(s.app.focus, Some(right));
+    assert!(s.app.full.is_none() || s.app.full == s.app.focus);
+}
+
+#[test]
+fn audit_launcher_keeps_the_33rd_favorite_project_reachable() {
+    let mut s = Scenario::new(1440., 1080., 1.);
+    s.app.w.prefs["projectHistory"] = (1..=33)
+        .map(|i| {
+            let path = s._dir.path().join(format!("P{i:02}"));
+            json!({"path": path, "favorite": true, "lastLaunchedAt": 34-i})
+        })
+        .collect();
+    s.app.choose(1);
+    for _ in 0..8 {
+        s.frame(vec![]);
+    }
+    assert!(s.painted.iter().any(|(name, _)| name == "P32"));
+    assert!(s.painted.iter().any(|(name, _)| name == "P33"));
+}
+
+#[test]
+fn audit_edge_pan_over_empty_space_without_dragging() {
+    let mut s = Scenario::new(1440., 720., 1.);
+    s.app.w.prefs["edgePan"] = json!(true);
+    let before = s.app.w.pan;
+    s.frame(vec![Event::PointerMoved(pos2(1432., 360.))]);
+    assert!(s.ctx.read_response(Id::new("pan")).unwrap().hovered());
+    for _ in 0..25 {
+        s.frame(vec![]);
+    }
+    assert!(s.app.w.pan[0] < before[0]);
+}
+
+#[test]
+fn audit_new_palette_note_is_editable_from_fullscreen() {
+    new_palette_note_is_editable_from_fullscreen(true);
+}
+#[test]
+fn audit_new_palette_note_is_editable_from_fullscreen_control() {
+    new_palette_note_is_editable_from_fullscreen(false);
+}
+#[cfg(test)]
+fn new_palette_note_is_editable_from_fullscreen(fullscreen: bool) {
+    let mut s = Scenario::new(1440., 900., 1.);
+    s.app.w.prefs["locale"] = json!("en");
+    let id = s.app.w.add(NOTE, &s.ctx).unwrap();
+    s.app.w.cards[0].kind = 0;
+    s.app.w.cards[0].name = "Terminal".into();
+    if fullscreen {
+        s.app.full = Some(id);
+    }
+    s.app.focus = Some(id);
+    s.app.menus = launcher::Menus::search();
+    for _ in 0..5 {
+        s.frame(vec![]);
+    }
+    s.frame(vec![Event::Text("note".into())]);
+    s.frame(vec![Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    for _ in 0..8 {
+        s.frame(vec![]);
+    }
+    assert_eq!(s.app.w.cards.len(), 2);
+    assert_eq!(s.app.w.cards[1].kind, NOTE);
+    s.frame(vec![Event::Text("Ready".into())]);
+    assert_eq!(s.app.w.cards[1].note, "Ready");
+}
+
+#[test]
+fn audit_radial_choice_uses_release_before_next_pointer_move() {
+    let mut s = Scenario::new(1420., 920., 1.);
+    s.app.w.prefs["radialLauncherEnabled"] = json!(true);
+    s.app.w.prefs["radialLauncherItems"] = json!(["note", "settings", "browser"]);
+    let start = pos2(1205., 457.);
+    let end = start - vec2(0., 96.);
+    let mouse = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    s.frame(vec![Event::PointerMoved(start)]);
+    s.frame(vec![mouse(start, true)]);
+    assert_eq!(s.app.menus.anchor, Some(start));
+    s.frame(vec![
+        Event::PointerMoved(end),
+        mouse(end, false),
+        Event::PointerMoved(start),
+    ]);
+    assert_eq!(s.app.w.cards.first().map(|c| c.kind), Some(NOTE));
+}
+
+#[test]
+fn audit_canvas_pan_includes_movement_in_the_press_frame() {
+    let mut s = Scenario::new(1440., 900., 1.);
+    let start = pos2(180., 450.);
+    let end = start + vec2(35., 20.);
+    let before = Vec2::from(s.app.w.pan);
+    s.frame(vec![Event::PointerMoved(start)]);
+    assert!(s.ctx.read_response(Id::new("pan")).unwrap().hovered());
+    s.frame(vec![
+        Event::PointerButton {
+            pos: start,
+            button: PointerButton::Middle,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerMoved(end),
+    ]);
+    assert_eq!(Vec2::from(s.app.w.pan) - before, end - start);
+}
+
+#[test]
+fn narrow_settings_keeps_the_expert_label_on_two_lines() {
+    for locale in ["ru", "en"] {
+        for scale in [1., 1.25] {
+            let mut s = Scenario::new(620., 420., scale);
+            s.app.w.prefs["locale"] = json!(locale);
+            s.app.panel.open = true;
+            for _ in 0..8 {
+                s.frame(vec![]);
+            }
+            let title = settings::text("expertSettings", usize::from(locale == "en"));
+            let line = s
+                .painted
+                .iter()
+                .find(|(label, _)| label == title)
+                .unwrap()
+                .1;
+            assert!(line.height() <= 32., "{locale} {scale} {line:?}");
+            let first = s.app.panel.rows[0];
+            s.click(pos2(first.right() - 26., line.center().y));
+            assert_eq!(s.app.w.prefs["expertSettingsEnabled"], false);
+        }
+    }
+}
+
+#[test]
+fn both_canvas_menus_show_the_configured_settings_key() {
+    for palette in [true, false] {
+        let mut s = Scenario::new(1440., 980., 1.);
+        s.app.w.prefs["shortcuts"]["openSettings"] = json!("F9");
+        if palette {
+            s.app.menus = launcher::Menus::search();
+        } else {
+            s.app.menu = Some(pos2(240., 160.));
+        }
+        for _ in 0..7 {
+            s.frame(vec![]);
+        }
+        assert!(
+            s.painted.iter().any(|(text, _)| text == "F9"),
+            "palette={palette}"
+        );
+        s.app.w.prefs["shortcuts"]["openSettings"] = json!("");
+        s.frame(vec![]);
+        assert!(
+            !s.painted
+                .iter()
+                .any(|(text, _)| matches!(text.as_str(), "F9" | "⌘," | "Ctrl+,"))
+        );
+    }
+}
+
+#[cfg(feature = "visual-tests")]
+#[test]
+fn plugin_actions_do_not_split_words_on_narrow_panels() {
+    for (locale, labels) in [
+        (
+            "ru",
+            [
+                "Проверить",
+                "Искать",
+                "Проверить обновления",
+                "Открыть витрину",
+            ],
+        ),
+        (
+            "en",
+            ["Inspect", "Search", "Check for updates", "Open showcase"],
+        ),
+    ] {
+        for (width, scale) in [(1440., 1.), (620., 1.25)] {
+            let mut s = Scenario::new(width, 1050., scale);
+            s.app.w.prefs["locale"] = json!(locale);
+            s.app.panel.test_section(7);
+            for _ in 0..7 {
+                s.frame(vec![]);
+            }
+            for label in labels {
+                let bounds = s
+                    .painted
+                    .iter()
+                    .find(|(t, _)| t == label)
+                    .unwrap_or_else(|| panic!("{label} missing at {width} {scale}"))
+                    .1;
+                assert!(
+                    bounds.height() < 22. && bounds.right() * scale < width,
+                    "{width} {scale} {label} {bounds:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rename_edit_replaces_the_terminal_heading() {
+    let mut s = Scenario::new(1280., 820., 1.);
+    let id = s.app.w.add(NOTE, &s.ctx).unwrap();
+    let card = &mut s.app.w.cards[0];
+    card.kind = 0;
+    card.name = "Previous title".into();
+    card.title_customized = true;
+    card.wh = [700., 420.];
+    s.app.jump = Some(id);
+    for _ in 0..5 {
+        s.frame(vec![]);
+    }
+    let visible = |s: &Scenario| s.painted.iter().any(|(t, _)| t == "Previous title");
+    assert!(visible(&s));
+    s.app.card_menu = Some(card_menu::CardMenu::rename(&s.app.w.cards[0]));
+    for _ in 0..3 {
+        s.frame(vec![]);
+    }
+    s.frame(vec![Event::Text("New title".into())]);
+    s.frame(vec![]);
+    assert!(!visible(&s));
+    assert!(s.painted.iter().any(|(t, _)| t == "New title"));
+    s.frame(vec![Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    s.frame(vec![]);
+    assert!(visible(&s));
+}
+
+#[test]
+fn missing_agents_keep_install_actions_on_one_line() {
+    let mut s = Scenario::new(1440., 960., 1.);
+    s.app.w.prefs["locale"] = json!("ru");
+    let scan = vec!["—".into(); APPS.len()];
+    let out = s.ctx.run(
+        RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, s.size)),
+            ..Default::default()
+        },
+        |ctx| {
+            CentralPanel::default().show(ctx, |ui| {
+                ui.spacing_mut().button_padding = vec2(11., 6.);
+                agents::home_choices(ui, &mut s.app.w.prefs, 0, &scan, &[]);
+            });
+        },
+    );
+    let actions = labels(&out)
+        .into_iter()
+        .filter(|(text, _)| text == settings::text("install", 0))
+        .collect::<Vec<_>>();
+    assert!(!actions.is_empty() && actions.iter().all(|(_, r)| r.height() < 22.));
+}
+
+#[test]
+fn onboarding_uses_the_active_home_binding() {
+    for (locale, fallback) in [("ru", "домик"), ("en", "house")] {
+        let mut s = Scenario::new(620., 800., 1.25);
+        s.app.w.prefs["locale"] = json!(locale);
+        s.app.panel.wizard = Some(3);
+        for (key, expected) in [("Home", "Home"), ("Ctrl+F9", "Ctrl+F9"), ("", fallback)] {
+            s.app.w.prefs["shortcuts"]["home"] = json!(key);
+            for _ in 0..6 {
+                s.frame(vec![]);
+            }
+            assert!(
+                s.painted
+                    .iter()
+                    .any(|(text, r)| text.contains(expected) && r.right() <= s.size.x / 1.25),
+                "{locale} {key}"
+            );
+            assert!(
+                s.painted
+                    .iter()
+                    .all(|(text, _)| !text.contains(" H,") && !text.contains(" H anytime"))
+            );
+        }
+    }
+}
+
+#[test]
+fn shortcut_hints_label_unassigned_actions() {
+    for (i, locale) in ["ru", "en"].iter().enumerate() {
+        let mut s = Scenario::new(860., 590., 1.);
+        s.app.w.prefs["locale"] = json!(locale);
+        s.app.w.prefs["shortcuts"]["closeWindow"] = json!("");
+        s.app.hints = true;
+        s.frame(vec![]);
+        assert!(
+            s.painted
+                .iter()
+                .any(|(label, r)| label == settings::text("disabled", i) && r.height() >= 10.)
+        );
+    }
+}

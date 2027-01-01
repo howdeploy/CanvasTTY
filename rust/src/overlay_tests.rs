@@ -362,3 +362,99 @@ fn attention_queue_clears_a_restarted_failure_and_keeps_creation_order() {
     s.frame(vec![]);
     assert!(s.app.alerts.is_empty());
 }
+
+#[test]
+fn terminal_links_use_the_saved_destination_and_only_ask_on_request() {
+    use eframe::egui::output::OutputCommand;
+    let url = format!("https://example.invalid/{}#section", "a".repeat(360));
+    let link = session::links::Target::Url(url.clone());
+    for mode in ["external", "canvas"] {
+        let mut s = Scenario::new(1100., 800., 1.);
+        s.app.w.prefs["terminalLinkOpenMode"] = json!(mode);
+        assert!(s.app.save_now());
+        s.app.w = Workspace::load(&s.app.path).unwrap();
+        s.app.link = Some(link.clone());
+        let output = s.render(vec![]);
+        assert!(s.app.link.is_none());
+        assert_eq!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .filter(|cmd| matches!(cmd,
+                OutputCommand::OpenUrl(open) if open.url == url))
+                .count(),
+            usize::from(mode == "external")
+        );
+        assert_eq!(
+            s.app.w.cards.iter().any(|c| c.kind == BROWSER),
+            mode == "canvas"
+        );
+    }
+    for (width, height, scale, locale, lang) in
+        [(1100., 800., 1., "en", 1), (620., 420., 1.25, "ru", 0)]
+    {
+        let mut s = Scenario::new(width, height, scale);
+        s.app.w.prefs["locale"] = json!(locale);
+        s.app.w.prefs["terminalLinkOpenMode"] = json!("ask");
+        s.app.link = Some(link.clone());
+        for _ in 0..10 {
+            s.frame(vec![]);
+        }
+        let rect = |key| label(&s, settings::text(key, lang));
+        let area = s.ctx.memory(|m| m.area_rect(Id::new("open-link"))).unwrap();
+        assert!(s.ctx.screen_rect().contains_rect(area), "{area:?}");
+        let copy = rect("terminalLinkCopy");
+        assert!(copy.top() > rect("terminalLinkExternal").bottom());
+        for rect in [copy, rect("terminalLinkCanvas"), rect("terminalLinkTitle")] {
+            assert!(s.ctx.screen_rect().contains_rect(rect));
+        }
+        let at = copy.center();
+        s.frame(vec![Event::PointerMoved(at)]);
+        s.frame(vec![pointer(at, true)]);
+        let output = s.render(vec![pointer(at, false)]);
+        assert!(
+            output
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd,
+            OutputCommand::CopyText(text) if text == &url))
+        );
+        assert!(s.app.link.is_none() && s.app.w.cards.is_empty());
+        assert_eq!(s.app.w.prefs["terminalLinkOpenMode"], "ask");
+    }
+}
+
+#[test]
+fn terminal_link_settings_shortcut_changes_the_next_click() {
+    let mut s = Scenario::new(1140., 800., 1.);
+    s.app.w.prefs["locale"] = json!("en");
+    s.app.w.prefs["terminalLinkOpenMode"] = json!("ask");
+    let target = session::links::Target::Url("https://example.invalid/test".into());
+    s.app.link = Some(target.clone());
+    for _ in 0..10 {
+        s.frame(vec![]);
+    }
+    let area = s.ctx.memory(|m| m.area_rect(Id::new("open-link"))).unwrap();
+    s.click(area.right_top() + vec2(-88., 55.));
+    assert!(s.app.panel.open && s.app.link.is_none());
+    for _ in 0..18 {
+        s.frame(vec![]);
+    }
+    let external = label(&s, settings::text("terminalLinkOpenExternal", 1));
+    assert!(s.ctx.screen_rect().contains_rect(external));
+    s.click(external.center());
+    assert_eq!(s.app.w.prefs["terminalLinkOpenMode"], "external");
+    s.frame(vec![press(Key::Escape, Modifiers::NONE)]);
+    for _ in 0..10 {
+        s.frame(vec![]);
+    }
+    assert!(!s.app.panel.open);
+    s.app.link = Some(target);
+    let output = s.render(vec![]);
+    assert!(s.app.link.is_none());
+    assert!(output.platform_output.commands.iter().any(|command| matches!(
+        command, output::OutputCommand::OpenUrl(open) if open.url == "https://example.invalid/test"
+    )));
+}

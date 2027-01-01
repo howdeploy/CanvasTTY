@@ -369,7 +369,9 @@ pub(crate) fn launcher_strip(
             },
             k,
         );
-        let label_height = (11. * z).min(button.height() * 0.32);
+        let label_height = (11. * z)
+            .max(10. / ui.ctx().zoom_factor())
+            .min(button.height() * 0.25);
         let size = (if shape == "agent" { 46. } else { 42. } * z)
             .min(button.width() * 0.69)
             .min((button.height() - label_height) * 0.62);
@@ -824,7 +826,7 @@ impl Canvas {
             }
         }
     }
-    pub fn overlays(&mut self, ui: &mut Ui, view: Rect) {
+    pub fn overlays(&mut self, ui: &mut Ui, view: Rect, reserved: Rect) {
         let p = ui.painter().clone();
         let Panels {
             map,
@@ -886,7 +888,7 @@ impl Canvas {
                 self.changed(ui.ctx())
             }
         }
-        if info.is_positive() {
+        if info.is_positive() && !info.intersects(reserved) {
             backdrop(info, 230);
             if shortcuts::hints(ui, info, &self.w.prefs, &mut self.hints) {
                 self.shortcut_reference = Some(Default::default());

@@ -5,8 +5,8 @@
 <key>CFBundleIconFile</key><string>icon.icns</string>
 <key>CFBundleExecutable</key><string>canvastty-rs</string>
 <key>CFBundleIdentifier</key><string>org.canvastty.rust</string>
-<key>CFBundleVersion</key><string>17</string>
-<key>CFBundleShortVersionString</key><string>0.10.7</string>
+<key>CFBundleVersion</key><string>18</string>
+<key>CFBundleShortVersionString</key><string>0.10.8</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSCameraUsageDescription</key><string>Доступ к камере для выбранного вами сайта во встроенном браузере.</string>

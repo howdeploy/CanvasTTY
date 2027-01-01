@@ -136,6 +136,9 @@ impl Canvas {
                         )
                     })
                     .inner;
+                if *first {
+                    field.request_focus();
+                }
                 if escape {
                     close = true;
                 } else if ctx.input(|i| i.key_pressed(Key::Enter))
@@ -147,7 +150,7 @@ impl Canvas {
                 if close {
                     ctx.memory_mut(|m| m.surrender_focus(widget));
                 }
-                *first = false;
+                *first &= !field.enabled();
             }
             CardMenu::Options { first, .. } => {
                 let width = (screen.width() - 11.).clamp(48., 257.);

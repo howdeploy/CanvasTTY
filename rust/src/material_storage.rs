@@ -1,5 +1,6 @@
 //! Draft bytes stay out of the workspace. A replacement may start only after the index is durable.
 use super::*;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -83,8 +84,11 @@ impl Material {
         }
         temp.flush().map_err(|e| e.to_string())?;
         let hash = digest(temp.reopen().map_err(|e| e.to_string())?)?;
-        if automatic && self.rt.text.as_ref().is_none_or(|t| t.hash != hash) {
-            return Err("Файл изменился во время создания версии".into());
+        let visible = self.rt.text.as_ref().map(|t| t.hash).or(self.rt.image_hash);
+        if automatic && visible.is_none()
+            || self.rt.viewing.is_none() && visible.is_some_and(|h| h != hash)
+        {
+            return Err("Файл изменился. Перезагрузите его перед созданием версии.".into());
         }
         if let Some(last) = self.versions.last_mut()
             && last.size == size
@@ -182,20 +186,30 @@ impl Material {
         Ok(Some(draft))
     }
 
-    pub(super) fn restore_draft(&mut self, profile: &Path, t: &mut Text) -> Result<(), String> {
-        if let Some(d) = self.stored_draft(profile)? {
-            self.rt.conflict = d.base != t.hash && d.body != t.original;
-            self.rt.base = Some(d.base);
-            t.body = d.body;
-            self.rt.edit = t.editable && t.dirty();
+    fn retired_files(mut self, profile: &Path) -> Vec<String> {
+        if self.capture
+            && let Ok(dir) = version_dir(profile)
+            && let Some(name) = self.path.file_name().and_then(|s| s.to_str())
+            && name.starts_with("clip-")
+            && dir.join(name).canonicalize().ok().as_deref() == Some(self.path.as_path())
+        {
+            self.rt.retired.push(name.into());
         }
-        Ok(())
+        self.retire_draft();
+        self.rt
+            .retired
+            .extend(self.versions.into_iter().map(|v| v.id));
+        self.rt.retired
     }
 
-    fn retire_draft(&mut self) {
+    fn retire_draft_file(&mut self) {
         if let Some(id) = self.draft_id.take().filter(|id| valid_id(id)) {
             self.rt.retired.push(draft_name(&id));
         }
+    }
+
+    fn retire_draft(&mut self) {
+        self.retire_draft_file();
         self.rt.base = None;
         self.rt.draft_due = None;
     }
@@ -235,11 +249,15 @@ impl Material {
         Ok(())
     }
 
-    pub(super) fn schedule_draft(&mut self, ctx: &Context) {
-        let delay = Duration::from_millis(300);
-        self.rt.draft_due = Some(Instant::now() + delay);
+    pub(super) fn schedule_draft(&mut self) {
         self.rt.display_diff = None;
-        ctx.request_repaint_after(delay);
+        if self.rt.text.as_ref().is_some_and(Text::dirty) {
+            self.rt
+                .draft_due
+                .get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
+        } else {
+            self.retire_draft();
+        }
     }
 
     fn prepare_save(&mut self, profile: &Path, unversioned: bool) -> Result<(), String> {
@@ -273,6 +291,7 @@ impl Material {
             self.rt.base = Some(latest.hash);
         } else {
             self.retire_draft();
+            self.rt.page_ends.clear();
         }
         self.rt.text = Some(latest);
         self.rt.source = None;
@@ -287,24 +306,39 @@ impl Material {
     }
 }
 
+fn saved_materials(preset: &Value) -> impl Iterator<Item = &Value> {
+    preset
+        .as_array()
+        .or_else(|| preset["cards"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|card| card.get("material").filter(|m| m.is_object()))
+}
+
 impl Canvas {
-    fn process_text_action(&mut self, index: usize, ctx: &Context) -> Result<(), String> {
-        let keep = self.w.prefs["persistMaterials"] != false;
+    fn process_text_action(
+        &mut self,
+        index: usize,
+        ctx: &Context,
+        keep: bool,
+    ) -> Result<(), String> {
         let m = self.w.cards[index].material.as_mut().unwrap();
-        if !keep && m.draft_id.is_some() {
-            m.retire_draft();
-        }
         let action = m.rt.action.take();
         if matches!(action, Some(Action::Discard)) {
             m.reload_for_edit(false)?;
         } else if matches!(action, Some(Action::Rebase)) {
             m.reload_for_edit(true)?;
-            m.schedule_draft(ctx);
+            m.schedule_draft();
         }
         let save = matches!(action, Some(Action::Save | Action::SaveWithoutVersion));
-        let flush =
-            m.rt.draft_due
-                .is_some_and(|at| Instant::now() >= at || self.quitting || self.close.is_some());
+        let flush = m.rt.draft_due.is_some_and(|at| {
+            let remaining = at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() || self.quitting || self.close.is_some() {
+                return true;
+            }
+            ctx.request_repaint_after(remaining);
+            false
+        });
         if (flush || save) && keep {
             let old = m.draft_id.is_some();
             m.store_draft(&self.path)?;
@@ -312,8 +346,6 @@ impl Canvas {
             if !old && m.draft_id.is_some() && !self.save_now() {
                 return Err(self.error.clone());
             }
-        } else if flush {
-            m.rt.draft_due = None;
         }
         if save {
             let without = matches!(action, Some(Action::SaveWithoutVersion));
@@ -328,9 +360,13 @@ impl Canvas {
             }
             let m = self.w.cards[index].material.as_mut().unwrap();
             let t = m.rt.text.as_mut().ok_or("Нет текста")?;
+            let previous_len = t.body.len();
             if let Err(e) = t.save(&m.path) {
                 m.rt.conflict = t.verify(&m.path).is_err();
                 return Err(e);
+            }
+            if previous_len != t.body.len() {
+                m.rt.page_ends.clear();
             }
             m.retire_draft();
             m.remember_source(&material_text::regular(&m.path)?)?;
@@ -372,6 +408,7 @@ impl Canvas {
             self.changed(ctx);
         }
         self.material_handoff(ctx);
+        let keep = self.w.prefs["persistMaterials"] != false;
         for i in 0..self.w.cards.len() {
             let Some(m) = self.w.cards[i].material.as_mut() else {
                 continue;
@@ -383,17 +420,22 @@ impl Canvas {
                 }
                 continue;
             }
+            if !keep && m.draft_id.is_some() && m.rt.text.is_some() && m.rt.viewing.is_none() {
+                m.retire_draft_file();
+                m.rt.draft_due = Some(Instant::now());
+            }
             if m.rt.action.is_none()
-                && m.rt.draft_due.is_none()
                 && m.rt.retired.is_empty()
-                && (m.draft_id.is_none() || self.w.prefs["persistMaterials"] != false)
+                && (!keep || m.rt.draft_due.is_none())
             {
                 continue;
             }
-            if let Err(e) = self.process_text_action(i, ctx) {
+            if let Err(e) = self.process_text_action(i, ctx, keep) {
                 let m = self.w.cards[i].material.as_mut().unwrap();
                 m.rt.status = e;
-                m.rt.draft_due = None;
+                if keep {
+                    m.rt.draft_due = None;
+                }
                 if self.quitting {
                     self.quitting = false;
                 }
@@ -401,11 +443,68 @@ impl Canvas {
         }
     }
 
+    pub(crate) fn retire_preset(&mut self, name: String, data: Value) {
+        let files: Vec<_> = saved_materials(&data)
+            .filter_map(|v| Material::deserialize(v).ok())
+            .filter(Material::valid)
+            .flat_map(|m| m.retired_files(&self.path))
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        if self.save_now() {
+            self.collect_material_files(files);
+        } else {
+            self.w.saved.insert(name, data);
+        }
+    }
+
     pub(crate) fn collect_material_files(&self, files: Vec<String>) {
+        if files.is_empty() {
+            return;
+        }
         let Ok(dir) = version_dir(&self.path) else {
             return;
         };
-        for name in files {
+        let Ok(canonical) = dir.canonicalize() else {
+            return;
+        };
+        let mut pending: std::collections::HashSet<_> = files.into_iter().collect();
+        let retain = |pending: &mut std::collections::HashSet<String>,
+                      path: Option<&Path>,
+                      draft: Option<&str>| {
+            if let Some(p) = path
+                && (p.parent() == Some(&dir) || p.parent() == Some(&canonical))
+                && let Some(name) = p.file_name().and_then(|n| n.to_str())
+            {
+                pending.remove(name);
+            }
+            if let Some(id) = draft {
+                pending.remove(&draft_name(id));
+            }
+        };
+        for m in self.w.cards.iter().filter_map(|c| c.material.as_ref()) {
+            retain(&mut pending, Some(&m.path), m.draft_id.as_deref());
+            for version in &m.versions {
+                pending.remove(&version.id);
+            }
+        }
+        for m in self.w.saved.values().flat_map(saved_materials) {
+            retain(
+                &mut pending,
+                m["path"].as_str().map(Path::new),
+                m["draft_id"].as_str(),
+            );
+            for id in m["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v["id"].as_str())
+            {
+                pending.remove(id);
+            }
+        }
+        for name in pending {
             let valid = valid_id(&name)
                 || name
                     .strip_prefix("clip-")
@@ -415,18 +514,7 @@ impl Canvas {
                     .strip_prefix("draft-")
                     .and_then(|s| s.strip_suffix(".json"))
                     .is_some_and(valid_id);
-            if !valid
-                || self
-                    .w
-                    .cards
-                    .iter()
-                    .filter_map(|c| c.material.as_ref())
-                    .any(|m| {
-                        m.path == dir.join(&name)
-                            || m.versions.iter().any(|v| v.id == name)
-                            || m.draft_id.as_ref().is_some_and(|id| draft_name(id) == name)
-                    })
-            {
+            if !valid {
                 continue;
             }
             let file = dir.join(name);
@@ -472,18 +560,7 @@ impl Canvas {
             return false;
         }
         self.clear_reference_to(id);
-        let mut m = card.material.unwrap();
-        if m.capture
-            && let Ok(dir) = version_dir(&self.path)
-            && let Some(name) = m.path.file_name().and_then(|s| s.to_str())
-            && name.starts_with("clip-")
-            && dir.join(name).canonicalize().ok().as_deref() == Some(m.path.as_path())
-        {
-            m.rt.retired.push(name.into());
-        }
-        m.retire_draft();
-        m.rt.retired.extend(m.versions.into_iter().map(|v| v.id));
-        self.collect_material_files(m.rt.retired);
+        self.collect_material_files(card.material.unwrap().retired_files(&self.path));
         true
     }
 }
@@ -648,6 +725,46 @@ mod tests {
     }
 
     #[test]
+    fn material_autosave_keeps_first_deadline_and_rearms_after_repaint() {
+        let (_tmp, ctx, mut app, _) = setup();
+        let m = material(&mut app);
+        m.rt.text.as_mut().unwrap().body.push('1');
+        m.schedule_draft();
+        let due = m.rt.draft_due;
+        m.rt.text.as_mut().unwrap().body.push('2');
+        m.schedule_draft();
+        assert_eq!(m.rt.draft_due, due);
+        for _ in 0..4 {
+            let out = ctx.run(RawInput::default(), |ctx| app.process_material_actions(ctx));
+            assert!(
+                material(&mut app).draft_id.is_some()
+                    || out.viewport_output[&ViewportId::ROOT].repaint_delay
+                        <= Duration::from_millis(300)
+            );
+        }
+    }
+
+    #[test]
+    fn material_autosave_does_not_resurrect_undone_edits_on_quick_exit() {
+        let (_tmp, ctx, mut app, _) = setup();
+        app.w.prefs["confirmCloseWindow"] = false.into();
+        edit(&mut app, "undone edit");
+        app.process_material_actions(&ctx);
+        let m = material(&mut app);
+        assert!(m.draft_id.is_some());
+        let t = m.rt.text.as_mut().unwrap();
+        t.body.clone_from(&t.original);
+        m.schedule_draft();
+        app.process_material_actions(&ctx);
+        app.request_exit(&ctx, true);
+        assert!(app.approved);
+        let mut restored = Workspace::load(&app.path).unwrap();
+        let m = restored.cards[0].material.as_mut().unwrap();
+        m.load(&app.path, None).unwrap();
+        assert_eq!(m.rt.text.as_ref().unwrap().body, "old\nbody");
+    }
+
+    #[test]
     fn disabled_persistence_never_writes_a_draft() {
         let (_tmp, ctx, mut app, _src) = setup();
         app.w.prefs["persistMaterials"] = false.into();
@@ -657,5 +774,199 @@ mod tests {
         assert!(Workspace::load(&app.path).unwrap().cards.is_empty());
         assert!(material(&mut app).draft_id.is_none());
         assert!(!app.path.parent().unwrap().join("materials").exists());
+    }
+
+    #[test]
+    fn audit_exit_checks_all_dirty_materials_during_note_close_dialog() {
+        let (_tmp, ctx, mut app, _) = setup();
+        app.w.prefs["persistMaterials"] = false.into();
+        app.w.prefs["confirmCloseWindow"] = false.into();
+        app.w.prefs["locale"] = "en".into();
+        edit(&mut app, "only in memory");
+        app.process_material_actions(&ctx);
+        let note = app.w.add(NOTE, &ctx).unwrap();
+        app.request_card_close(&ctx, note);
+        let frame = eframe::Frame::_new_kittest();
+        let draw = |app: &mut Canvas| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(960., 600.))),
+                ..Default::default()
+            };
+            crate::ui_tests::labels(&ctx.run(input, |ctx| app.dialogs(ctx, &frame)))
+        };
+        draw(&mut app);
+        let card = draw(&mut app);
+        assert!(card.iter().any(|(s, _)| s == "Close card?"));
+        assert!(!card.iter().any(|(s, _)| s.starts_with("Unsaved edits")));
+        app.request_exit(&ctx, true);
+        assert!(app.quitting && !app.approved);
+        assert!(
+            draw(&mut app)
+                .iter()
+                .any(|(s, _)| s.starts_with("Unsaved edits"))
+        );
+    }
+
+    #[test]
+    fn audit_reenabled_persistence_restores_edits_without_another_keystroke() {
+        let (_tmp, ctx, mut app, source) = setup();
+        edit(&mut app, "unsaved text");
+        for _ in 0..2 {
+            app.w.prefs["persistMaterials"] = false.into();
+            app.process_material_actions(&ctx);
+            assert!(app.save_now());
+            assert!(Workspace::load(&app.path).unwrap().cards.is_empty());
+            assert!(material(&mut app).draft_id.is_none());
+            app.w.prefs["persistMaterials"] = true.into();
+            app.process_material_actions(&ctx);
+            let mut restored = Workspace::load(&app.path).unwrap();
+            let m = restored.cards[0].material.as_mut().unwrap();
+            m.load(&app.path, None).unwrap();
+            assert_eq!(m.rt.text.as_ref().unwrap().body, "unsaved text");
+        }
+        assert_eq!(fs::read_to_string(source).unwrap(), "\u{feff}old\r\nbody");
+    }
+
+    fn recover_after_change(replacement: Option<&[u8]>) {
+        let (_tmp, ctx, mut app, path) = setup();
+        let profile = app.path.clone();
+        edit(&mut app, "unsaved");
+        app.process_material_actions(&ctx);
+        if let Some(bytes) = replacement {
+            fs::write(&path, bytes).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        app.w = Workspace::load(&profile).unwrap();
+        app.close = Some(app.w.cards[0].id);
+        assert!(app.dirty_materials_for_close());
+        material(&mut app).open(&profile, None);
+        assert_eq!(material(&mut app).rt.recovered.as_deref(), Some("unsaved"));
+        assert!(app.dirty_materials_for_close());
+        fs::write(path, "restored source").unwrap();
+        let m = material(&mut app);
+        m.load(&profile, None).unwrap();
+        assert!(m.rt.conflict && m.rt.recovered.is_none());
+        assert_eq!(m.rt.text.as_ref().unwrap().body, "unsaved");
+    }
+
+    #[test]
+    fn audit_close_warns_before_deleting_only_recoverable_draft() {
+        recover_after_change(None);
+    }
+
+    #[test]
+    fn audit_invalid_utf8_source_still_offers_recovered_draft() {
+        recover_after_change(Some(&[0xff]));
+        recover_after_change(Some(b"binary\0"));
+    }
+
+    fn png(profile: &Path) -> PathBuf {
+        capture_png(
+            profile,
+            arboard::ImageData {
+                width: 1,
+                height: 1,
+                bytes: vec![255, 50, 30, 255].into(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn audit_clipboard_capture_survives_in_saved_preset() {
+        let (_tmp, ctx, mut app, _) = setup();
+        let subdir = app.path.with_file_name("subdir");
+        fs::create_dir(&subdir).unwrap();
+        app.path = subdir.join("..").join("index.json");
+        let path = png(&app.path);
+        app.add_materials(&ctx, vec![path.clone()], None);
+        let card = &mut app.w.cards[1];
+        card.material.as_mut().unwrap().capture = true;
+        let id = card.id;
+        app.retire_preset("old".into(), json!(app.w.cards));
+        assert!(path.is_file());
+        app.w.saved.insert(
+            "saved".into(),
+            json!({"version":2, "cards":app.w.cards, "regions":[], "pluginCanvas":[]}),
+        );
+        assert!(app.close_material(id));
+        let restored = Workspace::load(&app.path).unwrap();
+        let mut m: Material =
+            serde_json::from_value(restored.saved["saved"]["cards"][1]["material"].clone())
+                .unwrap();
+        m.load(&app.path, None).unwrap();
+        assert!(m.rt.image.is_some() && path.is_file());
+        app.w
+            .saved
+            .insert("other".into(), restored.saved["saved"].clone());
+        let old = app.w.saved.remove("saved").unwrap();
+        app.retire_preset("saved".into(), old);
+        assert!(path.is_file());
+        let old = app.w.saved.insert("other".into(), json!([])).unwrap();
+        app.retire_preset("other".into(), old);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn legacy_preset_retains_snapshot_and_draft_when_original_card_closes() {
+        let (_tmp, ctx, mut app, _) = setup();
+        let profile = app.path.clone();
+        material(&mut app).pin(&profile).unwrap();
+        edit(&mut app, "saved draft");
+        app.process_material_actions(&ctx);
+        app.w.saved.insert("saved".into(), json!(app.w.cards));
+        assert!(app.close_material(app.w.cards[0].id));
+        let restored = Workspace::load(&profile).unwrap();
+        let mut m: Material =
+            serde_json::from_value(restored.saved["saved"][0]["material"].clone()).unwrap();
+        m.load(&profile, Some(0)).unwrap();
+        assert_eq!(m.rt.text.as_ref().unwrap().body, "old\nbody");
+        m.load(&profile, None).unwrap();
+        assert_eq!(m.rt.text.as_ref().unwrap().body, "saved draft");
+        let dir = version_dir(&profile).unwrap();
+        let draft = dir.join(draft_name(m.draft_id.as_ref().unwrap()));
+        let snapshot = dir.join(&m.versions[0].id);
+        app.path = dir.clone();
+        let old = app.w.saved.remove("saved").unwrap();
+        app.retire_preset("saved".into(), old);
+        assert!(draft.is_file() && snapshot.is_file());
+        app.path = profile;
+        let old = app.w.saved.remove("saved").unwrap();
+        app.retire_preset("saved".into(), old);
+        assert!(!draft.exists() && !snapshot.exists() && m.path.is_file());
+    }
+
+    #[test]
+    fn audit_line_remark_never_attaches_to_unseen_external_revision() {
+        let (_tmp, ctx, mut app, path) = setup();
+        let profile = app.path.clone();
+        let m = material(&mut app);
+        m.rt.lines = Some([2, 2]);
+        m.rt.draft = "Check the second line".into();
+        fs::write(&path, "unrelated").unwrap();
+        m.rt.watch = Default::default();
+        m.refresh_source(&ctx, &profile, 1);
+        assert!(m.add_remark(&profile).is_err());
+        assert!(m.versions.is_empty() && m.remarks.is_empty());
+        assert_eq!(m.rt.draft, "Check the second line");
+        assert_eq!(m.rt.lines, Some([2, 2]));
+        fs::write(path, "\u{feff}old\r\nbody").unwrap();
+        m.add_remark(&profile).unwrap();
+        assert_eq!(m.remarks[0].lines, Some([2, 2]));
+    }
+
+    #[test]
+    fn image_remark_rejects_replacement_before_watcher_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let profile = tmp.path().join("index.json");
+        let mut m = Material::new(png(&profile));
+        m.load(&profile, None).unwrap();
+        m.rt.point = Some([0.5, 0.5]);
+        m.rt.draft = "Center".into();
+        fs::write(&m.path, "unrelated").unwrap();
+        assert!(m.add_remark(&profile).is_err());
+        assert_eq!(m.rt.draft, "Center");
+        assert!(m.versions.is_empty() && m.remarks.is_empty());
     }
 }

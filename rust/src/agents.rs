@@ -750,7 +750,7 @@ pub fn home_choices(
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             let rest = if missing {
-                                99.
+                                crate::controls::action_width(ui, t("install"))
                             } else {
                                 col * 2. + ui.spacing().item_spacing.x
                             };

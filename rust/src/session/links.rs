@@ -269,6 +269,161 @@ fn open_system(path: &Path) -> Result<(), String> {
 }
 
 impl crate::Canvas {
+    pub(crate) fn terminal_url(&mut self, ctx: &eframe::egui::Context, l: usize) {
+        use crate::{BROWSER, controls, fonts, settings::text, skin};
+        use eframe::egui::*;
+        let Some(Target::Url(url)) = self.link.as_ref() else {
+            return;
+        };
+        let mut action = self.w.prefs["terminalLinkOpenMode"]
+            .as_str()
+            .filter(|value| crate::settings::options("terminalLinkOpenMode").contains(value))
+            .unwrap_or("ask");
+        if action == "ask" {
+            let id = "open-link";
+            if !self.link_shade.dialog(ctx, id) {
+                return;
+            }
+            let c = controls::palette(&self.w.prefs);
+            let opacity = self.link_shade.opacity;
+            let screen = ctx.screen_rect();
+            let narrow = screen.width() < 560.;
+            let pad = if narrow { 14 } else { 28 };
+            let modal = Modal::new(id.into())
+                .area(Modal::default_area(id.into()).fade_in(false).anchor(
+                    Align2::CENTER_CENTER,
+                    vec2(0., crate::titlebar::height(ctx) * 0.5),
+                ))
+                .backdrop_color(Color32::TRANSPARENT)
+                .frame(
+                    Frame::new()
+                        .fill(c.base.gamma_multiply(opacity))
+                        .inner_margin(pad)
+                        .corner_radius(24.)
+                        .stroke((1., c.fg.gamma_multiply(0.11 * opacity)))
+                        .shadow(controls::popup_shadow(&self.w.prefs, opacity)),
+                )
+                .show(ctx, |ui| {
+                    ui.multiply_opacity(opacity);
+                    let width = (screen.width() - 32.).min(520.) - 2. * pad as f32;
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing = vec2(10., 10.);
+                    let (head, _) = ui.allocate_exact_size(vec2(width, 52.), Sense::hover());
+                    let icon = Rect::from_min_size(head.min, Vec2::splat(52.));
+                    ui.painter().rect_filled(icon, 15., c.accent);
+                    skin::glyph(ui.painter(), icon.center(), "globe", 28., c.contrast());
+                    let title = head.min + vec2(66., 1.);
+                    ui.painter().text(
+                        title,
+                        Align2::LEFT_TOP,
+                        text("terminalLinkTitle", l),
+                        fonts::strong(21.),
+                        c.fg,
+                    );
+                    ui.painter().text(
+                        title + vec2(0., 30.),
+                        Align2::LEFT_TOP,
+                        text("terminalLinkDescription", l),
+                        FontId::proportional(12.),
+                        c.muted,
+                    );
+                    for (offset, symbol, key) in [
+                        (17., "close", "close"),
+                        (59., "settings", "terminalLinkOpenMode"),
+                    ] {
+                        let area = Rect::from_center_size(
+                            head.right_center() - vec2(offset, 0.),
+                            Vec2::splat(34.),
+                        );
+                        if ui
+                            .place(area, skin::glyph_button(symbol, text(key, l), 34.))
+                            .clicked()
+                        {
+                            action = key;
+                        }
+                    }
+                    Frame::new()
+                        .fill(c.soft)
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .corner_radius(9.)
+                        .show(ui, |ui| {
+                            ui.set_width(width - 24.);
+                            ui.add(
+                                Label::new(RichText::new(url).font(fonts::code(11.)).color(c.fg))
+                                    .truncate()
+                                    .selectable(true),
+                            );
+                        });
+                    let mut choice = |ui: &mut Ui, key, symbol, value| {
+                        let primary = value == "canvas";
+                        let ink = if primary { c.contrast() } else { c.fg };
+                        let icon = Id::new(symbol);
+                        let height = if narrow {
+                            40.
+                        } else if value == "copy" {
+                            46.
+                        } else {
+                            54.
+                        };
+                        let button = Button::new((
+                            Atom::grow(),
+                            Atom::custom(icon, Vec2::splat(19.)),
+                            RichText::new(text(key, l))
+                                .font(fonts::strong(13.))
+                                .color(ink),
+                            Atom::grow(),
+                        ))
+                        .fill(if primary { c.accent } else { c.soft })
+                        .min_size(vec2(ui.available_width(), height))
+                        .corner_radius(13.)
+                        .atom_ui(ui);
+                        if let Some(rect) = button.rect(icon) {
+                            skin::glyph(ui.painter(), rect.center(), symbol, 19., ink);
+                        }
+                        if button.response.clicked() {
+                            action = value;
+                        }
+                    };
+                    if narrow {
+                        choice(ui, "terminalLinkCanvas", "app-window", "canvas");
+                        choice(ui, "terminalLinkExternal", "globe", "external");
+                    } else {
+                        ui.columns(2, |cols| {
+                            choice(&mut cols[0], "terminalLinkCanvas", "app-window", "canvas");
+                            choice(&mut cols[1], "terminalLinkExternal", "globe", "external");
+                        });
+                    }
+                    choice(ui, "terminalLinkCopy", "copy", "copy");
+                });
+            if modal.should_close() {
+                action = "close";
+            }
+            if action == "ask" {
+                return;
+            }
+            self.link_shade = Default::default();
+        }
+        let Some(Target::Url(url)) = self.link.take() else {
+            return;
+        };
+        match action {
+            "external" => ctx.open_url(OpenUrl::new_tab(url)),
+            "canvas" => {
+                self.full = None;
+                if let Some(id) = self.w.add(BROWSER, ctx)
+                    && let Some(card) = self.w.cards.iter_mut().find(|c| c.id == id)
+                {
+                    card.browser.navigate(url);
+                    self.jump = Some(id);
+                    self.changed(ctx);
+                }
+            }
+            "copy" => ctx.copy_text(url),
+            "terminalLinkOpenMode" => self.panel.destination("terminalLinkOpenMode"),
+            _ => {}
+        }
+    }
+
     pub(crate) fn open_terminal_file(&mut self, ctx: &eframe::egui::Context, path: PathBuf) {
         if self.duo.live() || self.companion.live() || !path.canonicalize().is_ok_and(|p| p == path)
         {

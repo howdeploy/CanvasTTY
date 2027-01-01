@@ -76,6 +76,10 @@ fn locations() -> Vec<Place> {
         add(&mut out, Path::new("/"), ["Macintosh HD"; 2]);
         if let Ok(names) = std::fs::read_dir("/Volumes") {
             for item in names.flatten() {
+                // macOS also lists the startup disk as a symlink to /.
+                if item.path().read_link().as_deref().ok() == Some(Path::new("/")) {
+                    continue;
+                }
                 let name = item.file_name();
                 let label = name.to_string_lossy();
                 add(&mut out, &item.path(), [&label; 2]);
@@ -126,6 +130,14 @@ mod tests {
     #[test]
     fn regression_platform_root() {
         let list = locations();
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            list.iter()
+                .filter(|p| p.path == Path::new("/")
+                    || p.path.read_link().as_deref().ok() == Some(Path::new("/")))
+                .count(),
+            1
+        );
         #[cfg(windows)]
         {
             assert_eq!(display(Path::new(r"\\?\C:\One Two")), r"C:\One Two");

@@ -594,6 +594,12 @@ impl Editor {
             );
             ui.add_space(6.);
         };
+        let field_width = |ui: &Ui, label: &str| {
+            let button = controls::action_width(ui, label).max(68.);
+            (ui.available_width() - 24. - ui.spacing().item_spacing.x - button).max(70.)
+        };
+        let inspect = ["Проверить", "Inspect"][l];
+        let search = ["Искать", "Search"][l];
         section(ui, ["Установить плагин", "Install plugin"][l]);
         ui.horizontal(|ui| {
             let r = ui.add_enabled(
@@ -604,7 +610,9 @@ impl Editor {
                     .margin(12.)
                     .background_color(colors.soft)
                     .hint_text("https://github.com/owner/repository")
-                    .desired_width((ui.available_width() - 168.).max(70.)),
+                    .desired_width(
+                        (field_width(ui, inspect) - 34. - ui.spacing().item_spacing.x).max(48.),
+                    ),
             );
             if r.changed() {
                 self.pick = None;
@@ -619,12 +627,8 @@ impl Editor {
                 self.path = p.display().to_string();
                 self.inspect(ui.ctx(), self.path.clone())
             }
-            if action(
-                ui,
-                colors,
-                ["Проверить", "Inspect"][l],
-                ready && !self.path.trim().is_empty(),
-            ) || r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+            if action(ui, colors, inspect, ready && !self.path.trim().is_empty())
+                || r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
             {
                 self.inspect(ui.ctx(), self.path.clone())
             }
@@ -649,8 +653,11 @@ impl Editor {
         ui.add_space(12.);
         ui.separator();
         ui.add_space(15.);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.strong(["Установленные плагины", "Installed plugins"][l]);
+            if ui.available_rect_before_wrap().width() < 208. {
+                ui.end_row();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if action(
                     ui,
@@ -789,8 +796,11 @@ impl Editor {
         ui.add_space(13.);
         ui.separator();
         ui.add_space(17.);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.strong(["Витрина плагинов", "Plugin showcase"][l]);
+            if ui.available_rect_before_wrap().width() < 208. {
+                ui.end_row();
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if action(ui, colors, ["Открыть витрину", "Open showcase"][l], ready)
                 {
@@ -812,17 +822,13 @@ impl Editor {
                             "Plugin name (canvastty-plugin-…)",
                         ][l],
                     )
-                    .desired_width((ui.available_width() - 107.).max(70.)),
+                    .desired_width(field_width(ui, search)),
             );
-            if action(
-                ui,
-                colors,
-                ["Искать", "Search"][l],
-                ready && !self.query.trim().is_empty(),
-            ) || ready
-                && !self.query.trim().is_empty()
-                && r.lost_focus()
-                && ui.input(|i| i.key_pressed(Key::Enter))
+            if action(ui, colors, search, ready && !self.query.trim().is_empty())
+                || ready
+                    && !self.query.trim().is_empty()
+                    && r.lost_focus()
+                    && ui.input(|i| i.key_pressed(Key::Enter))
             {
                 self.find(ui.ctx(), 1)
             }

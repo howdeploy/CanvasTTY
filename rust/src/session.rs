@@ -93,6 +93,8 @@ impl EventListener for Listener {
                 events.closed.store(true, Ordering::Release);
                 None
             }
+            #[cfg(windows)]
+            Event::Title(s) if crate::shell_codex::alias_title(&s) => None,
             Event::Title(s) => {
                 *events.title.lock().unwrap() = s.chars().take(128).collect();
                 None
@@ -424,7 +426,7 @@ impl Drop for Session {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::{
         thread,
@@ -484,7 +486,20 @@ mod tests {
         }
     }
 
-    fn agent_card(kind: usize) -> crate::Card {
+    pub(crate) fn assert_resume(card: &crate::Card, args: &str) {
+        let session = card.session.as_ref().expect(&card.error);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !session.closed() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let output = session.visible_text(512);
+        assert!(
+            session.closed() && output.contains(&format!("CLI [{args}]")),
+            "{output:?}"
+        );
+    }
+
+    pub(crate) fn agent_card(kind: usize) -> crate::Card {
         let ctx = Context::default();
         let mut w = crate::Workspace::default();
         w.add(crate::NOTE, &ctx).unwrap();

@@ -190,7 +190,19 @@ fn assign(p: &mut Value, k: &str, combo: &str) -> Result<(), &'static str> {
     {
         return Err("shortcutKeyboardOnly");
     }
-    if conflict(p, k, combo) {
+    // egui turns native clipboard chords into edit events before shortcut dispatch.
+    let native = if cfg!(target_os = "macos") {
+        "Meta+"
+    } else {
+        "Ctrl+"
+    };
+    let reserved = match combo.strip_prefix(native) {
+        Some("C") => k != "terminalCopy",
+        Some("V") => k != "terminalPaste",
+        Some("X") => true,
+        _ => false,
+    };
+    if reserved || conflict(p, k, combo) {
         return Err("shortcutConflict");
     }
     if combo.is_empty() && matches!(k, "codexSubmit" | "codexNewline" | "codexSelectAll") {
@@ -565,5 +577,27 @@ mod tests {
         assert_eq!(codex("codexSelectAll", &event).unwrap(), "\x1b[97;9u");
         assert_eq!(codex("codexNewline", &event).unwrap(), "\x1b[13;2u");
         assert_eq!(codex("codexSubmitAlternate", &event).unwrap(), "\r");
+    }
+
+    #[test]
+    fn native_clipboard_commands_cannot_be_recorded_as_unreachable_shortcuts() {
+        let mut prefs = settings::defaults();
+        let before = prefs.clone();
+        for event in [Event::Cut, Event::Copy, Event::Paste("text".into())] {
+            let mut editor = Editor {
+                capture: Some("openSettings"),
+                ..Default::default()
+            };
+            let raw = RawInput {
+                events: vec![event],
+                ..Default::default()
+            };
+            let _ = Context::default().run(raw, |ctx| {
+                assert!(!editor.record(ctx, &mut prefs));
+                assert_eq!(editor.error, Some("shortcutConflict"));
+                assert_eq!(editor.capture, Some("openSettings"));
+                assert_eq!(prefs, before);
+            });
+        }
     }
 }

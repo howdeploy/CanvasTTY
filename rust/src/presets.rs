@@ -8,6 +8,7 @@ pub struct Presets {
     error: String,
     fresh: bool,
     remove: Option<String>,
+    retired: Option<(String, Value)>,
     open: Option<String>,
     notice: String,
 }
@@ -164,7 +165,7 @@ impl Presets {
                     if let Some(id) = saved.get(&name).and_then(|v| v.get("legacyPresetId")) {
                         data["legacyPresetId"] = id.clone();
                     }
-                    saved.insert(name, data);
+                    self.retired = saved.insert(name.clone(), data).map(|old| (name, old));
                     changed = true;
                     self.error.clear();
                     self.notice.clear();
@@ -176,7 +177,7 @@ impl Presets {
             ui.label(&self.notice);
         }
         if let Some(name) = remove {
-            saved.remove(&name);
+            self.retired = saved.remove(&name).map(|old| (name, old));
             self.remove = None;
             changed = true
         }
@@ -480,6 +481,9 @@ fn merge(w: &mut Workspace, data: &Value, fresh: bool) -> Result<(usize, Vec<u64
 }
 impl crate::Canvas {
     pub fn load_preset(&mut self, ctx: &Context) {
+        if let Some((name, data)) = self.panel.presets.retired.take() {
+            self.retire_preset(name, data);
+        }
         let Some(name) = self.panel.presets.open.take() else {
             return;
         };

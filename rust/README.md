@@ -1,8 +1,10 @@
-# CanvasTTY Rust 0.10.7
+# CanvasTTY Rust 0.10.8
 
 [Русская версия](README.ru.md) · [Build guide](BUILD.md) · [Feature map](MAP.md) · [Mac Dock check](VM-CHECKS.md#qa-0106) · [0.10.5 test report](VM-CHECKS.md#qa-0105)
 
-**Release candidate 0.10.7.** This build improves large workspace imports, browser tab recovery, terminal input, Duo transfers and CanvasLink setup on Windows, Linux and macOS. A fresh clone includes the application, tests and prebuilt WebAssembly modules. Six static canvas wallpapers, Night Coast, previews and 29,240 CJK codepoints are built in and available offline.
+**0.10.8 prerelease.** This build fixes session recovery, terminal input on Windows and editing on the canvas. Bugs may remain.
+
+Choose where terminal links open in **Settings → Controls → Open links**. Select CanvasTTY or the external browser for direct opening. With **Ask** selected, the gear in the link dialog takes you to that setting. A fresh clone includes the application, tests and prebuilt WebAssembly modules. Six static canvas wallpapers, Night Coast, previews and 29,240 CJK codepoints are built in and available offline.
 
 This native Rust port follows [CanvasTTY v2.2.2](https://github.com/howdeploy/CanvasTTY/tree/v2.2.2). Arrange terminals, coding agents, browser tabs, notes, project folders and media on one canvas. The application has a separate workspace and can run alongside the original.
 
@@ -10,11 +12,11 @@ Ghostty mode uses the original libghostty-vt 1.0.2 WebAssembly library running i
 
 ## Try the desktop build
 
-Unpack the archive for your platform. From `CanvasTTY-Rust`, run `./canvastty-rs --test-profile` on Linux or `canvastty-rs.exe --test-profile` on Windows. Keep `WebView2Loader.dll` next to the Windows executable. On Apple Silicon, run `open -n "CanvasTTY Rust.app" --args --test-profile`. The Mac app is signed locally and has not been notarized.
+Unpack the archive for your platform. From `CanvasTTY-Rust`, run `./canvastty-rs --test-profile` on Linux or `canvastty-rs.exe --test-profile` on Windows. Keep `WebView2Loader.dll` next to the Windows executable. On macOS, run `open -n "CanvasTTY Rust.app" --args --test-profile`. The Mac app is signed locally and has not been notarized.
 
 ## Build from source
 
-Use stable Rust with the 2024 edition. Windows requires the Windows SDK with Visual Studio C++ tools or MinGW with windres, WebView2 Runtime and the matching WebView2Loader.dll. macOS requires Apple command line tools, Metal and system WebKit. The full Linux build needs GTK 3, WebKitGTK 4.1, OpenGL and GStreamer. The prebuilt 0.10.5 Linux binaries require glibc 2.39 or newer.
+Use stable Rust with the 2024 edition. Windows requires the Windows SDK with Visual Studio C++ tools or MinGW with windres, WebView2 Runtime and the matching WebView2Loader.dll. macOS requires Apple command line tools, Metal and system WebKit. The full Linux build needs GTK 3, WebKitGTK 4.1, OpenGL and GStreamer. The 0.10.8 Linux builds tested on Debian 13 require glibc 2.39 or newer.
 
 On Debian 12 the development packages can be installed with
 
@@ -33,7 +35,7 @@ cargo test --locked --examples
 cargo run --locked --release -- --test-profile
 ```
 
-The last command uses a separate versioned test profile that persists between launches. On first use, it reads the normal Rust workspace's language, appearance and launcher choices. If no readable native workspace exists, it reads those choices from CanvasTTY's settings.json. It does not copy commands, accounts, sessions, permissions or local assets. An interactive window checks the quotas of selected HOME providers. Pass `--test-profile --no-limit-reads` to skip those requests. The separate test workspace leaves usage history collection off. Terminals still run with your operating system account. Start without the flag for the normal Rust profile. Only one writer can hold a profile lock.
+The last command uses a separate versioned test profile that persists between launches. On first use, it reads the normal Rust workspace’s language, appearance, launcher choices and terminal link preference. If no readable native workspace exists, it reads those choices from CanvasTTY's settings.json. It does not copy commands, accounts, sessions, permissions or local assets. An interactive window checks the quotas of selected HOME providers. Pass `--test-profile --no-limit-reads` to skip those requests. The separate test workspace leaves usage history collection off. Terminals still run with your operating system account. Start without the flag for the normal Rust profile. Only one writer can hold a profile lock.
 
 If Codex is temporarily unavailable, HOME can show the weekly percentage from a local session log. A yellow marker and a tooltip indicate the failed refresh. Plugins receive the `unavailable` status in this case.
 
@@ -41,7 +43,7 @@ If Codex is temporarily unavailable, HOME can show the weekly percentage from a 
 
 **Bypass.** Selecting this mode in Codex always displays a risk notice. Codex can run commands without its sandbox or approval prompts. The notice states whether separate OS isolation still applies. The first arrow press asks for confirmation. The second remembers your consent for this CLI in this workspace and starts the session. Later launches take one press after selecting Bypass, even after a restart or a change between Agent and Orchestrator. Another CLI or a fresh workspace requires separate consent. Bypass cannot be a launch default. A failed launch does not clear confirmed consent.
 
-**Terminal colors.** If a launcher supplied both `TERM=dumb` and `NO_COLOR`, the desktop app clears the inherited color restriction before starting a terminal. It respects `NO_COLOR` from other terminal types. Open a new session to see this change.
+**Terminal colors.** When a launcher sets `TERM=dumb` or `CODEX_CI=1`, CanvasTTY clears the inherited `NO_COLOR` flag for new sessions. In other environments it preserves the flag.
 
 **Closing a terminal.** The close button, menu command and assigned shortcut close the terminal or agent card immediately and stop its processes. For a plugin-managed environment you can keep its data, remove it or cancel. The window confirmation setting applies to quitting CanvasTTY.
 

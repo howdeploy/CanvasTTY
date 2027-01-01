@@ -192,6 +192,7 @@ struct Canvas {
     menu: Option<Pos2>,
     menus: launcher::Menus,
     link: Option<session::links::Target>,
+    link_shade: overlays::Shade,
     card_menu: Option<card_menu::CardMenu>,
     find: Option<u64>,
     search: find::Search,
@@ -244,10 +245,13 @@ impl Canvas {
         }
     }
     fn save_now(&mut self) -> bool {
-        for c in &mut self.w.cards {
-            if !self.quitting {
-                c.poll_shell_codex();
-            }
+        for c in self
+            .w
+            .cards
+            .iter_mut()
+            .chain(self.w.parked_browser.as_deref_mut())
+        {
+            c.poll_shell_codex();
             c.sync_session();
             if c.kind == BROWSER {
                 c.urls = c.browser.saved();
@@ -553,6 +557,9 @@ impl Canvas {
             self.last_size = view.size();
         }
         if let Some(id) = self.jump.take() {
+            if self.full != Some(id) {
+                self.full = None;
+            }
             let bounds = if id == HOME {
                 self.focus = None;
                 Some(
@@ -613,50 +620,84 @@ impl Canvas {
             group_input |= self.selection.busy();
             navigating = nav || capture;
             forced_hand = nav && pos.is_some_and(|p| view.contains(p));
-            let (primary, middle, down, released, focused) = ui.input(|i| {
-                (
-                    i.pointer.button_pressed(PointerButton::Primary),
-                    i.pointer.button_pressed(PointerButton::Middle),
-                    self.pan_drag
-                        .is_some_and(|(btn, _)| i.pointer.button_down(btn)),
-                    self.pan_drag
-                        .and_then(|(btn, _)| resize::release_pos(i, btn)),
-                    i.focused,
-                )
-            });
-            if !focused || (released.is_none() && (!down || pos.is_none())) {
-                self.pan_drag = None;
-            }
-            if focused
-                && let Some(at) = pos.filter(|p| view.contains(*p))
-                && !group_input
-                && (middle || primary && (nav || bg.is_pointer_button_down_on() || bg.hovered()))
-            {
-                self.pan_drag = Some((
-                    if middle {
-                        PointerButton::Middle
-                    } else {
-                        PointerButton::Primary
-                    },
-                    at,
-                ));
-            }
-            if let Some((_, prior)) = &mut self.pan_drag
-                && let Some(at) = released.or(pos)
-            {
-                let delta = at - *prior;
-                *prior = at;
-                if delta != Vec2::ZERO {
-                    self.home_active = false;
-                    self.w.pan = (Vec2::from(self.w.pan) + delta).into();
-                    changed = true
+            let primary_pan = nav
+                || bg.is_pointer_button_down_on()
+                || bg.hovered()
+                || bg.drag_stopped_by(PointerButton::Primary);
+            let movement = ui.input(|i| {
+                if !i.focused || group_input {
+                    self.pan_drag = None;
+                    return Vec2::ZERO;
                 }
-            }
-            if released.is_some() {
-                self.pan_drag = None;
+                let mut movement = Vec2::ZERO;
+                // Keep press, motion and release in event order even on slow frames.
+                for event in &i.events {
+                    match *event {
+                        Event::PointerButton {
+                            pos,
+                            button,
+                            pressed: true,
+                            ..
+                        } if self.pan_drag.is_none()
+                            && view.contains(pos)
+                            && (button == PointerButton::Middle
+                                || button == PointerButton::Primary && primary_pan) =>
+                        {
+                            self.pan_drag = Some((button, pos));
+                        }
+                        Event::PointerMoved(at) => {
+                            if let Some((_, prior)) = &mut self.pan_drag {
+                                movement += at - *prior;
+                                *prior = at;
+                            }
+                        }
+                        Event::PointerButton {
+                            pos,
+                            button,
+                            pressed: false,
+                            ..
+                        } => {
+                            if let Some((held, prior)) = self.pan_drag
+                                && held == button
+                            {
+                                movement += pos - prior;
+                                self.pan_drag = None;
+                            }
+                        }
+                        Event::PointerGone => self.pan_drag = None,
+                        _ => {}
+                    }
+                }
+                if self
+                    .pan_drag
+                    .is_some_and(|(button, _)| !i.pointer.button_down(button))
+                {
+                    self.pan_drag = None;
+                }
+                movement
+            });
+            if movement != Vec2::ZERO {
+                self.home_active = false;
+                self.w.pan = (Vec2::from(self.w.pan) + movement).into();
+                changed = true
             }
             if bg.hovered() {
                 ctx.set_cursor_icon(CursorIcon::Grab);
+                if !group_input
+                    && self.pan_drag.is_none()
+                    && self.w.prefs["edgePan"] == true
+                    && ui.input(|i| i.focused && !i.pointer.any_down() && !i.pointer.any_released())
+                    && let Some(at) = pos.filter(|p| view.contains(*p))
+                {
+                    let pan = placement::edge_pan(view, at, ctx.zoom_factor(), &self.w.prefs)
+                        * ui.input(|i| i.stable_dt.min(0.05));
+                    if pan != Vec2::ZERO {
+                        self.home_active = false;
+                        self.w.pan = (Vec2::from(self.w.pan) + pan).into();
+                        changed = true;
+                        ctx.request_repaint();
+                    }
+                }
             }
             if bg.clicked() && !group_input {
                 self.focus = None
@@ -1024,24 +1065,7 @@ impl Canvas {
                     && prefs["edgePan"] == true
                     && let Some(pos) = ctx.pointer_hover_pos()
                 {
-                    let speed = match prefs["edgePanSpeed"].as_str() {
-                        Some("slow") => 180.,
-                        Some("fast") => 720.,
-                        _ => 360.,
-                    };
-                    let dir = |v: f32, min: f32, max: f32| {
-                        if v < min + 32. {
-                            1.
-                        } else if v > max - 32. {
-                            -1.
-                        } else {
-                            0.
-                        }
-                    };
-                    let pan = vec2(
-                        dir(pos.x, view.left(), view.right()),
-                        dir(pos.y, view.top(), view.bottom()),
-                    ) * speed
+                    let pan = placement::edge_pan(view, pos, ctx.zoom_factor(), prefs)
                         * ctx.input(|i| i.stable_dt.min(0.05));
                     if pan != Vec2::ZERO {
                         self.w.pan = (Vec2::from(self.w.pan) + pan).into();
@@ -1396,7 +1420,8 @@ impl Canvas {
                         FontId::proportional(11. * z),
                         Color32::from_white_alpha(175),
                     );
-                } else {
+                } else if !matches!(self.card_menu, Some(card_menu::CardMenu::Rename { card, .. }) if card == c.id)
+                {
                     #[cfg(any(not(target_os = "linux"), feature = "linux-webkit"))]
                     if border::terminal(c) {
                         plugins::cards::badges(ui, &self.w.plugins, c.id, &mut drag, z);
@@ -1506,6 +1531,15 @@ impl Canvas {
                 });
                 continue;
             }
+            let bottom = if pixel.is_some() {
+                CornerRadius::ZERO
+            } else {
+                CornerRadius {
+                    sw: corners.sw,
+                    se: corners.se,
+                    ..Default::default()
+                }
+            };
             if compact && terminal {
                 c.motion = None;
                 if self.find == Some(c.id) {
@@ -1518,7 +1552,7 @@ impl Canvas {
                     surface.with_min_y(header.bottom())
                 };
                 if resp.hovered() {
-                    p.rect_filled(summary, 0., Color32::from_rgb(36, 41, 54));
+                    p.rect_filled(summary, bottom, Color32::from_rgb(36, 41, 54));
                 }
                 let status = card_summary::state(c);
                 if status == "working"
@@ -1611,7 +1645,7 @@ impl Canvas {
                             || (backdrop["terminalBackgroundPauseOnOutput"] == true
                                 && c.session.as_ref().is_some_and(|s| s.busy())),
                         backdrop,
-                        Some((frame, &mut self.filter, selected)),
+                        Some((frame, &mut self.filter, selected, bottom)),
                     );
                 } else {
                     c.motion = None;
@@ -1692,7 +1726,7 @@ impl Canvas {
                         }
                     }
                 }
-                if c.preparing.is_some() {
+                if c.preparing.is_some() || self.reopen.iter().any(|&(id, _)| id == c.id) {
                     ui.put(
                         Rect::from_center_size(r.center(), Vec2::splat(24.)),
                         Spinner::new().color(colors.accent),
@@ -1728,44 +1762,68 @@ impl Canvas {
                         .x;
                     let width =
                         (text_width.ceil() + 2. * ui.spacing().button_padding.x + 2.).max(122.);
-                    let button = Rect::from_center_size(
-                        r.center(),
-                        vec2(
-                            if has_conversation {
-                                width * 2. + 8.
-                            } else {
-                                width
-                            },
-                            34.,
-                        ),
-                    );
-                    let fresh = if has_conversation {
-                        button.with_max_x(button.center().x - 4.)
+                    let icons = (if has_conversation {
+                        width * 2. + 8.
                     } else {
-                        button
+                        width
+                    }) > r.width();
+                    let mut height = 34.;
+                    let error = (!c.error.is_empty()).then(|| {
+                        let font = fonts::strong(13.);
+                        let row = ui.fonts(|f| f.row_height(&font));
+                        height = (r.height() - 6. - 2. * row).clamp(22., 34.);
+                        let mut job = text::LayoutJob::simple(
+                            c.error.clone(),
+                            font,
+                            Color32::LIGHT_RED,
+                            r.width().max(1.),
+                        );
+                        job.halign = Align::Center;
+                        job.wrap.max_rows = ((r.height() - height - 6.) / row).max(1.) as usize;
+                        p.layout_job(job)
+                    });
+                    let width = if icons { height } else { width };
+                    let center =
+                        r.center() - vec2(0., error.as_ref().map_or(0., |g| g.size().y * 0.5 + 3.));
+                    let shift = vec2(
+                        if has_conversation {
+                            width * 0.5 + 4.
+                        } else {
+                            0.
+                        },
+                        0.,
+                    );
+                    let mut action = |at, label, icon| {
+                        let rect = Rect::from_center_size(at, vec2(width, height));
+                        let res = if icons {
+                            ui.put(rect, skin::glyph_button(icon, label, height))
+                        } else {
+                            ui.put(rect, Button::new(label))
+                        };
+                        res.on_hover_cursor(CursorIcon::PointingHand).clicked()
                     };
-                    if ui.put(fresh, Button::new(restart_label)).clicked() {
+                    if action(center - shift, restart_label, "rotate-cw") {
                         restart = Some((c.id, false));
                         self.focus = Some(c.id);
                     }
                     if has_conversation
-                        && ui
-                            .put(
-                                button.with_min_x(button.center().x + 4.),
-                                Button::new(["Продолжить", "Continue"][l]),
-                            )
-                            .clicked()
+                        && action(center + shift, ["Продолжить", "Continue"][l], "arrow-right")
                     {
                         restart = Some((c.id, true));
                         self.focus = Some(c.id);
                     }
-                    p.text(
-                        button.center_bottom() + vec2(0., 6.),
-                        Align2::CENTER_TOP,
-                        &c.error,
-                        fonts::strong(13.),
-                        Color32::LIGHT_RED,
-                    );
+                    if let Some(message) = error {
+                        let at = center + vec2(0., height * 0.5 + 6.);
+                        if message.elided {
+                            ui.interact(
+                                message.rect.translate(at.to_vec2()),
+                                id.with("restart-error"),
+                                Sense::hover(),
+                            )
+                            .on_hover_text(&c.error);
+                        }
+                        p.galley(at, message, Color32::LIGHT_RED);
+                    }
                 }
             }
             if self.find == Some(c.id)
@@ -1873,7 +1931,7 @@ impl Canvas {
                 changed |= m.show(ui, offset, z, i, &self.selection, &self.w.prefs)
             }
             self.selection.draw(ui.painter(), colors.accent);
-            self.overlays(ui, view)
+            self.overlays(ui, view, Rect::NOTHING)
         }
         if self.pan_drag.is_some() {
             ctx.set_cursor_icon(CursorIcon::Grabbing);
@@ -1913,60 +1971,7 @@ impl Canvas {
                 self.link = None;
             }
         }
-        if let Some(session::links::Target::Url(url)) = self.link.clone() {
-            let mut mode = self.w.prefs["terminalLinkOpenMode"]
-                .as_str()
-                .unwrap_or("ask")
-                .to_owned();
-            if mode == "ask" {
-                let m = Modal::new("open-link".into()).show(ctx, |ui| {
-                    ui.set_width(460.);
-                    ui.heading(settings::text("terminalLinkTitle", l));
-                    ui.label(settings::text("terminalLinkDescription", l));
-                    ui.label(&url);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button(settings::text("terminalLinkCanvas", l)).clicked() {
-                            mode = "canvas".into()
-                        }
-                        if ui
-                            .button(settings::text("terminalLinkExternal", l))
-                            .clicked()
-                        {
-                            mode = "external".into()
-                        }
-                        if ui.button(settings::text("terminalLinkCopy", l)).clicked() {
-                            ctx.copy_text(url.clone());
-                            self.link = None;
-                        }
-                        if ui.button(["Отмена", "Cancel"][l]).clicked() {
-                            self.link = None
-                        }
-                    });
-                });
-                if m.should_close() {
-                    self.link = None
-                }
-            }
-            if mode == "external" {
-                ctx.open_url(OpenUrl::new_tab(url));
-                self.link = None
-            } else if mode == "canvas" {
-                self.link = None;
-                self.full = None;
-                let id = self
-                    .w
-                    .cards
-                    .iter()
-                    .find(|c| c.kind == BROWSER)
-                    .map(|c| c.id)
-                    .or_else(|| self.w.add(BROWSER, ctx));
-                if let Some(c) = self.w.cards.iter_mut().find(|c| Some(c.id) == id) {
-                    c.browser.navigate(url);
-                    self.jump = id;
-                    self.changed(ctx)
-                }
-            }
-        }
+        self.terminal_url(ctx, l);
         if self.history.show(ctx, &self.w, &self.panel.detected) {
             self.panel.destination("agentChatHistoryPlacement");
         }
@@ -2212,7 +2217,7 @@ impl Canvas {
                         })
                         .font(fonts::strong(21.)),
                     );
-                    let unsaved = self.dirty_materials();
+                    let unsaved = self.dirty_materials_for_close();
                     if unsaved {
                         ui.colored_label(
                             Color32::LIGHT_RED,
@@ -3186,6 +3191,7 @@ impl Canvas {
             menu: None,
             menus: Default::default(),
             link: None,
+            link_shade: Default::default(),
             card_menu: None,
             find: None,
             search: Default::default(),

@@ -670,7 +670,11 @@ impl Panel {
                         ui.painter().rect_stroke(r,9.,(1.,colors.accent.gamma_multiply(0.65)),StrokeKind::Inside);
                         let switch=ui.scope_builder(UiBuilder::new().max_rect(r.shrink2(vec2(if icons{0.}else{10.},6.))).layout(Layout::left_to_right(Align::Center)),|ui|{
                             if !icons {ui.allocate_ui_with_layout(vec2(sidebar-68.,36.),Layout::top_down(Align::Min),|ui|{
-                                ui.set_width(sidebar-68.);ui.label(RichText::new(text("expertSettings",l)).font(crate::fonts::strong(11.)));
+                                let label = text("expertSettings",l);
+                                let words = label.replace(' ', "\n");
+                                let font = crate::fonts::fit(ui.ctx(), &words, 11., sidebar-70.);
+                                ui.set_width(sidebar-68.);
+                                ui.label(RichText::new(label).font(font));
                             });}
                             if crate::appearance::switch(ui,prefs,"expertSettingsEnabled"){
                                 changed=true;

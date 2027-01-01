@@ -90,6 +90,7 @@ fn apply_appearance(target: &mut Value, source: &Value) {
         "terminalPadding",
         "terminalEngine",
         "terminalBorderSkin",
+        "terminalLinkOpenMode",
         "canvasControlsPlacement",
         "minimapPlacement",
         "shortcutHintsPlacement",
@@ -241,6 +242,7 @@ mod tests {
             "appSkin":"midnight","palette":"night","homeAccentPreset":"mono",
             "radialLauncherItems":["pi","settings","note"],"radialLauncherEnabled":true,
             "terminalBackground":"desert-night","canvasBackground":"matrix",
+            "terminalLinkOpenMode":"external",
             "windowTransparency":{"terminal":9,"unexpected":"private-data"},
             "lastDirectory":"private-path","providerCliOverrides":{"pi":"private-command"},
             "agentAccountProfiles":[{"name":"private-cli"}],"apiProfiles":["private-api"],
@@ -258,18 +260,21 @@ mod tests {
             json!(["pi", "settings", "note"])
         );
         assert_eq!(w.prefs["canvasBackground"], "matrix");
+        assert_eq!(w.prefs["terminalLinkOpenMode"], "external");
         assert_eq!(w.prefs["windowTransparency"], json!({"terminal":9}));
         assert!(w.cards.is_empty() && w.imported && w.plan().is_empty());
         assert_eq!(w.prefs["sessionRestoreMode"], "off");
         assert!(!w.prefs.to_string().contains("private-"));
         w.prefs["appSkin"] = json!("atelier");
         w.prefs["radialLauncherEnabled"] = json!(false);
+        w.prefs["terminalLinkOpenMode"] = json!("canvas");
         std::fs::create_dir_all(&rust).unwrap();
         w.save(&rust.join("workspace-v2.json")).unwrap();
         let mut next = Workspace::default();
         initialize_test(&mut next, &rust, Some(&original));
         assert_eq!(next.prefs["appSkin"], "atelier");
         assert_eq!(next.prefs["radialLauncherEnabled"], false);
+        assert_eq!(next.prefs["terminalLinkOpenMode"], "canvas");
         assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
     }
     #[test]

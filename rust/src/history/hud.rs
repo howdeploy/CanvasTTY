@@ -5,26 +5,43 @@ use std::{collections::HashMap, sync::mpsc};
 
 const PROVIDERS: [usize; 13] = [1, 5, 6, 3, 2, 7, 4, 11, 8, 12, 13, 14, 15];
 
+// The history panel reads the default CLI stores only.
+fn local_history(card: &Card) -> Option<(usize, Option<&str>, &Path)> {
+    if card.target.is_some()
+        || card.plugin_owner.is_some()
+        || card.options.environment.is_some()
+        || !card.options.account.is_empty()
+        || card.kind == 5 && !matches!(card.options.hermes.as_str(), "" | "default")
+    {
+        return None;
+    }
+    if card.local_terminal()
+        && let Some(nested) = &card.restart.nested_codex
+    {
+        return Some((1, Some(&nested.thread_id), Path::new(&nested.cwd)));
+    }
+    Some((card.kind, card.thread.as_deref(), &card.dir))
+}
+
 impl Record {
     fn matches_id(&self, id: &str) -> bool {
         self.id == id || self.aliases.iter().any(|alias| alias == id)
     }
-    pub(crate) fn card<'a>(&self, cards: &'a [Card]) -> Option<&'a Card> {
+    fn card(&self, cards: &[Card]) -> Option<usize> {
         cards
             .iter()
-            .filter(|c| {
-                c.target.is_none()
-                    && c.plugin_owner.is_none()
-                    && c.options.environment.is_none()
-                    && c.kind == self.kind
-                    && c.thread.as_deref().is_some_and(|id| self.matches_id(id))
+            .enumerate()
+            .filter_map(|(index, card)| {
+                let (kind, thread, _) = local_history(card)?;
+                let id = thread?;
+                (kind == self.kind && self.matches_id(id)).then_some((
+                    card.session.as_ref().is_some_and(|s| !s.closed()),
+                    id == self.id,
+                    index,
+                ))
             })
-            .max_by_key(|c| {
-                (
-                    c.session.as_ref().is_some_and(|s| !s.closed()),
-                    c.thread.as_deref() == Some(&self.id),
-                )
-            })
+            .max()
+            .map(|(_, _, index)| index)
     }
 }
 
@@ -40,16 +57,12 @@ fn groups<'a>(rows: &'a [Record], cards: &'a [Card], query: &str, cutoff: i64) -
     let mut sessions = HashMap::new();
     let mut projects = HashSet::new();
     for card in cards {
-        if card.target.is_some()
-            || card.plugin_owner.is_some()
-            || card.options.environment.is_some()
+        if let Some(session) = card.session.as_ref().filter(|s| !s.closed())
+            && let Some((kind, thread, dir)) = local_history(card)
         {
-            continue;
-        }
-        if let Some(session) = card.session.as_ref().filter(|s| !s.closed()) {
-            projects.insert(project_key(&card.dir));
-            if let Some(id) = card.thread.as_deref() {
-                sessions.insert((card.kind, id), (card.dir.as_path(), session.busy()));
+            projects.insert(project_key(dir));
+            if let Some(id) = thread {
+                sessions.insert((kind, id), (dir, session.busy()));
             }
         }
     }
@@ -796,10 +809,14 @@ fn draw_group(
 impl crate::Canvas {
     pub(crate) fn resume_history(&mut self, item: Record, ctx: &Context) {
         self.full = None;
-        if let Some(card) = item.card(&self.w.cards) {
+        if let Some(index) = item.card(&self.w.cards) {
+            let card = &mut self.w.cards[index];
             let id = card.id;
             self.jump = Some(id);
             if card.preparing.is_none() && card.session.as_ref().is_none_or(|s| s.closed()) {
+                if card.kind == 5 {
+                    card.thread = Some(item.id);
+                }
                 self.restart_card(id, true, ctx);
             }
             return;
@@ -857,5 +874,93 @@ mod tests {
         assert_eq!(groups(&rows, &[], "СВЕЖАЯ", 0).len(), 1);
         assert_eq!(groups(&rows, &[], "alpha", 20)[0].entries.len(), 1);
         assert!(groups(&rows, &[], "Old", 20).is_empty());
+    }
+
+    #[test]
+    fn audit_history_finds_codex_inside_a_live_local_terminal() {
+        let mut card = crate::session::tests::agent_card(0);
+        let row = make(
+            1,
+            "12345678-1111-4222-aaaa-123456789012",
+            &Value::Null,
+            "Nested",
+            1,
+        )
+        .unwrap();
+        card.restart.nested_codex = Some(crate::shell_codex::Nested {
+            thread_id: row.id.clone(),
+            cwd: "/nested".into(),
+        });
+        let mut cards = [card];
+        assert_eq!(row.card(&cards), Some(0));
+        let rows = groups(std::slice::from_ref(&row), &cards, "", 0);
+        assert!(rows[0].entries[0].1.is_some());
+        assert_eq!(rows[0].path, Path::new("/nested"));
+        cards[0].restart.shared_terminal = true;
+        assert!(row.card(&cards).is_none());
+    }
+
+    #[test]
+    fn audit_history_resumes_current_hermes_id_in_a_stopped_precompression_card() {
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let cli = crate::test_provider::fixture(dir.path());
+        let mut w = Workspace {
+            directory: dir.path().display().to_string(),
+            ..Default::default()
+        };
+        w.prefs["agentLifecycleHooksEnabled"] = false.into();
+        w.prefs["browserAgentAccess"] = false.into();
+        w.prefs["providerCliOverrides"] = serde_json::json!({"hermes":cli});
+        assert_eq!(
+            crate::cli::provider_program(&w.prefs, "hermes", None),
+            Some(cli)
+        );
+        w.add(crate::NOTE, &ctx).unwrap();
+        let old = "20260928_120000_aaaaaa01";
+        let new = "20260928_130000_aaaaaa02";
+        w.cards[0].kind = 5;
+        w.cards[0].wh = [700., 430.];
+        w.cards[0].thread = Some(old.into());
+        let mut row = make(5, new, &Value::Null, "Compressed", 1).unwrap();
+        row.aliases.push(old.into());
+        let path = dir.path().join("workspace.json");
+        let mut app = crate::Canvas::from_workspace(&ctx, w, path, false, String::new(), false);
+        app.resume_history(row, &ctx);
+        assert_eq!(app.w.cards.len(), 1);
+        crate::session::tests::assert_resume(&app.w.cards[0], &format!("--resume {new}"));
+    }
+
+    #[test]
+    fn audit_default_codex_history_does_not_reuse_a_different_profile_with_the_same_uuid() {
+        let ctx = Context::default();
+        let mut w = Workspace::default();
+        let row = make(
+            1,
+            "12345678-1111-4222-aaaa-123456789012",
+            &Value::Null,
+            "Default",
+            1,
+        )
+        .unwrap();
+        for account in ["", "copy"] {
+            w.add(crate::NOTE, &ctx).unwrap();
+            let c = w.cards.last_mut().unwrap();
+            c.kind = row.kind;
+            c.thread = Some(row.id.clone());
+            c.options.account = account.into();
+        }
+        assert_eq!(row.card(&w.cards), Some(0));
+        assert!(row.card(&w.cards[1..]).is_none());
+        w.cards[0].options.profile = "yolo".into();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("workspace.json");
+        let mut app = crate::Canvas::from_workspace(&ctx, w, path, false, String::new(), false);
+        app.resume_history(row.clone(), &ctx);
+        assert_eq!(app.launch, Some(1));
+        assert_eq!(app.jump, Some(app.w.cards[0].id));
+        assert!(app.options.account.is_empty());
+        assert!(app.w.cards[0].session.is_none());
+        assert_eq!(app.w.cards[0].thread, Some(row.id));
     }
 }

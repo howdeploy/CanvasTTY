@@ -332,7 +332,7 @@ impl Editor {
             1
         };
         for row in fields.chunks(columns) {
-            ui.columns(columns, |cols| {
+            ui.columns(row.len(), |cols| {
                 for (col, which) in cols.iter_mut().zip(row.iter().copied()) {
                     let old_id = t.suggested_id();
                     if !col

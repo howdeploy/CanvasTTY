@@ -62,6 +62,8 @@ const BORDERS: [&str; 19] = [
     "gothic-eclipse",
 ];
 pub struct Lab {
+    #[cfg(windows)]
+    serial_capture: bool,
     review: Option<crate::review_checks::Review>,
     #[cfg(any(not(target_os = "linux"), feature = "linux-webkit"))]
     navigation: Option<crate::navigation_checks::Check>,
@@ -339,6 +341,11 @@ impl Lab {
             crate::summary_checks::install(&mut inner, ctx);
         }
         Ok(Self {
+            #[cfg(windows)]
+            serial_capture: matches!(
+                std::env::args().nth(1).as_deref(),
+                Some("--visual-checks" | "--review-checks")
+            ),
             review: (std::env::args().nth(1).as_deref() == Some("--review-checks"))
                 .then(crate::review_checks::Review::default),
             #[cfg(any(not(target_os = "linux"), feature = "linux-webkit"))]
@@ -439,6 +446,16 @@ impl App for Lab {
         }
     }
     fn update(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        // Prevent repaint requests from outpacing DX12 readback during long capture runs.
+        #[cfg(windows)]
+        if self.serial_capture {
+            frame
+                .wgpu_render_state()
+                .expect("Windows screenshot renderer")
+                .device
+                .poll(wgpu::PollType::Wait)
+                .expect("Waiting for the previous screenshot frame");
+        }
         if let Some(probe) = &mut self.themes {
             probe.frame(&mut self.inner, ctx, frame, &self.dir);
             return;
@@ -537,11 +554,17 @@ impl App for Lab {
         if let Some(t) = &self.swatch {
             let pen = ctx.layer_painter(LayerId::new(Order::Foreground, Id::new("color-test")));
             let target = Rect::from_center_size(ctx.screen_rect().center(), Vec2::splat(80.));
+            let mut corners = CornerRadius::ZERO;
+            if self.frame < 40 {
+                corners.sw = 24;
+                corners.se = 24;
+            }
+            pen.rect_filled(target, 0., Color32::GREEN);
             self.inner.filter.image(
                 frame,
                 &pen,
                 t.id(),
-                target,
+                (target, corners),
                 Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
                 if self.frame >= 40 {
                     [1.5, 1., 1.]
@@ -552,10 +575,22 @@ impl App for Lab {
             if self.frame == 4 || self.frame == 44 {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }
+            let d = (37. * ctx.pixels_per_point()).round() as usize;
             if let Some(color) = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
                     Event::Screenshot { image, .. } => {
-                        Some(image[(image.width() / 2, image.height() / 2)])
+                        let (x, y) = (image.width() / 2, image.height() / 2);
+                        let center = image[(x, y)];
+                        let bottom = if corners.sw == 0 {
+                            center
+                        } else {
+                            Color32::GREEN
+                        };
+                        for column in [x - d, x + d] {
+                            assert_eq!(image[(column, y - d)], center);
+                            assert_eq!(image[(column, y + d)], bottom);
+                        }
+                        Some(center)
                     }
                     _ => None,
                 })
@@ -830,7 +865,10 @@ impl App for Lab {
                 assert!(self.inner.w.cards.is_empty());
             }
             assert!(self.inner.w.cards.iter().all(|c| c.session.is_none()));
-            eprintln!("Rendered {name} at {}x{}", image.width(), image.height());
+            eprintln!(
+                "Rendered {name} at {}x{} in {} frames",
+                image.width(), image.height(), self.frame
+            );
             self.view += 1;
             self.frame = 0;
             self.opened = Instant::now();

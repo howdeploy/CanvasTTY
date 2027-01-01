@@ -131,6 +131,13 @@ pub fn card(ui: &mut Ui, colors: Palette, render: impl FnOnce(&mut Ui)) {
             render(ui);
         });
 }
+pub fn action_width(ui: &Ui, label: &str) -> f32 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.into(), fonts::strong(12.5), crate::BASE);
+    text.size().x.ceil() + ui.spacing().button_padding.x * 2. + 2.
+}
+
 pub fn action(label: &str, background: Color32) -> Button<'static> {
     Button::new(
         RichText::new(label.to_owned())

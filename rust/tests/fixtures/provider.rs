@@ -1,6 +1,18 @@
 use std::io::{self, BufRead, Write};
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let verb = args.first().map(String::as_str);
+    if matches!(verb, None | Some("resume" | "--resume")) {
+        if verb != Some("--resume") {
+            let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+            assert_eq!(
+                home.canonicalize().unwrap(),
+                std::env::current_dir().unwrap().canonicalize().unwrap()
+            );
+        }
+        println!("CLI [{}]", args.join(" "));
+        return;
+    }
     if args.iter().any(|arg| {
         matches!(arg.as_str(), "--dangerously-bypass-approvals-and-sandbox" | "--dangerously-skip-permissions")
     }) {

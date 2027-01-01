@@ -28,6 +28,7 @@ pub struct Options {
     pub working_directory: Option<PathBuf>,
     pub env: HashMap<String, String>,
     pub clear_env: bool,
+    pub(crate) alias_dir: Option<tempfile::TempDir>,
 }
 pub struct Shell {
     program: String,
@@ -295,8 +296,37 @@ fn close_timeout() -> u32 {
     }
     timeout.max(5000).saturating_add(1000)
 }
+
+fn close_alias_dir(dir: tempfile::TempDir) {
+    use std::fs;
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_DIR_NOT_EMPTY, ERROR_SHARING_VIOLATION,
+    };
+    // On Windows the last executable mapping can outlive the signalled process.
+    // Retry only on the ConPTY worker, after retiring the session receipt.
+    let path = dir.keep();
+    let _ = fs::remove_file(path.join("session.json"));
+    let mut result = fs::remove_dir_all(&path);
+    for ms in [10, 30, 100, 250, 500, 1000] {
+        let Err(ref error) = result else { return };
+        if !matches!(
+            error.raw_os_error().map(|n| n as u32),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION | ERROR_DIR_NOT_EMPTY)
+        ) {
+            break;
+        }
+        thread::sleep(std::time::Duration::from_millis(ms));
+        result = fs::remove_dir_all(&path);
+    }
+    if let Err(error) = result
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("Could not remove the terminal launcher directory: {error}");
+    }
+}
+
 pub fn start(
-    opts: Options,
+    mut opts: Options,
     size: WindowSize,
     term: Arc<FairMutex<Term<Listener>>>,
     listener: Listener,
@@ -402,6 +432,7 @@ pub fn start(
                 }
             }
         })?;
+    let alias_dir = opts.alias_dir.take();
     let process = spawn(opts, raw)?;
     let started = std::time::Instant::now();
     #[cfg(test)]
@@ -439,6 +470,10 @@ pub fn start(
                 }
             }
             let _ = drain.join();
+            drop(process);
+            if let Some(dir) = alias_dir {
+                close_alias_dir(dir);
+            }
             term.lock().exit();
         })?;
     Ok(sender)

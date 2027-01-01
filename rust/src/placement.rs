@@ -35,6 +35,29 @@ pub fn home(grid: Rect, view: Vec2, scale: f32) -> (f32, [f32; 2]) {
     );
     (zoom / scale, (pan / scale).into())
 }
+pub fn edge_pan(view: Rect, at: Pos2, scale: f32, prefs: &Value) -> Vec2 {
+    if !view.contains(at) {
+        return Vec2::ZERO;
+    }
+    let speed = match prefs["edgePanSpeed"].as_str() {
+        Some("slow") => 450.,
+        Some("fast") => 1400.,
+        _ => 900.,
+    } / scale;
+    let axis = |pos: f32, size: f32| {
+        let zone = (56. / scale).min(size * 0.5);
+        if pos < zone {
+            1. - pos / zone
+        } else if pos > size - zone {
+            (size - pos) / zone - 1.
+        } else {
+            0.
+        }
+    };
+    let p = at - view.min;
+    vec2(axis(p.x, view.width()), axis(p.y, view.height())) * speed
+}
+
 fn overlaps(a: Rect, b: Rect, gap: f32) -> bool {
     a.left() < b.right() + gap
         && a.right() + gap > b.left()
@@ -79,6 +102,24 @@ pub fn next(home: Rect, size: Vec2, occupied: &[Rect]) -> [f32; 2] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn edge_velocity_matches_viewport_pixels_at_all_scales() {
+        let mut prefs = crate::settings::defaults();
+        for scale in [0.85, 1., 1.25] {
+            let view = Rect::from_min_size(pos2(10., 20.), vec2(400., 80.) / scale);
+            for (setting, speed) in [("slow", 450.), ("normal", 900.), ("fast", 1400.)] {
+                prefs["edgePanSpeed"] = setting.into();
+                let pan = |p| edge_pan(view, p, scale, &prefs) * scale;
+                assert!((pan(view.min) - Vec2::splat(speed)).length() < 0.001);
+                assert!(
+                    (pan(view.max - vec2(28., 20.) / scale) + Vec2::splat(speed * 0.5)).length()
+                        < 0.001
+                );
+                assert_eq!(pan(view.center()), Vec2::ZERO);
+                assert_eq!(pan(view.min - vec2(0., 1.)), Vec2::ZERO);
+            }
+        }
+    }
     #[test]
     fn original_twelve_positions_and_gap_reuse() {
         let h = grid(&crate::settings::defaults());

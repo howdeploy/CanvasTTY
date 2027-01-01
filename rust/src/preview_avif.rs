@@ -85,10 +85,7 @@ fn decode(executable: PathBuf, data: &[u8], stop: mpsc::Receiver<()>) -> Option<
                     && matches!(
                         stop.recv_timeout(Duration::from_millis(40)),
                         Err(mpsc::RecvTimeoutError::Timeout)
-                    ) =>
-            {
-                ()
-            }
+                    ) => {}
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

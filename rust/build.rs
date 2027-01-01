@@ -42,6 +42,31 @@ fn resource_compiler() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("rc.exe"))
 }
 
+fn console_launcher(out: &std::path::Path) {
+    let source = "src/shell_codex/launcher.rs";
+    println!("cargo:rerun-if-changed={source}");
+    let mut rustc = Command::new(env::var_os("RUSTC").unwrap());
+    rustc
+        .args(["--edition=2024", "--target"])
+        .arg(env::var_os("TARGET").unwrap())
+        .args(["-Copt-level=z", "-Cpanic=abort", "-Clto", "-Cstrip=symbols"]);
+    if let Some(linker) = env::var_os("RUSTC_LINKER") {
+        let mut flag = std::ffi::OsString::from("-Clinker=");
+        flag.push(linker);
+        rustc.arg(flag);
+    }
+    if env::var("CARGO_CFG_TARGET_ENV").unwrap() == "msvc" {
+        rustc.arg("-Ctarget-feature=+crt-static");
+    }
+    let status = rustc
+        .arg(source)
+        .arg("-o")
+        .arg(out.join("codex.exe"))
+        .status()
+        .expect("Cannot build the Windows console launcher");
+    assert!(status.success(), "Windows console launcher build failed");
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=packaging/icon.icns");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -60,6 +85,7 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").unwrap() != "windows" {
         return;
     }
+    console_launcher(&out);
     let mut ico = vec![0, 0, 1, 0, pngs.len() as u8, 0];
     let mut offset = 6 + 16 * pngs.len() as u32;
     for png in &pngs {

@@ -19,6 +19,7 @@ pub struct Form {
     thread: String,
     fork_pi: bool,
     reconnect: Option<u64>,
+    restart: Option<(u64, bool)>,
     pub(crate) shade: overlays::Shade,
     pub(crate) starting: Option<Box<Card>>,
     created: Option<(usize, f64)>,
@@ -31,6 +32,17 @@ pub struct Form {
     #[cfg(feature = "visual-tests")]
     pub(crate) modes: Vec<(&'static str, Rect)>,
 }
+impl Form {
+    pub(crate) fn restart(card: &Card, resume: bool) -> Self {
+        Self {
+            restart: Some((card.id, resume)),
+            dir: Some(card.dir.display().to_string()),
+            thread: card.thread.clone().unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+}
+
 pub(crate) fn mode(name: &str, l: usize) -> &'static str {
     settings::text(
         match name {
@@ -359,7 +371,6 @@ fn project_picker(
             .iter()
             .enumerate()
             .filter(|(_, v)| local(v) && v["favorite"] == true)
-            .take(32)
         {
             let path = v["path"].as_str().unwrap_or_default();
             let title = path
@@ -661,6 +672,20 @@ impl Canvas {
                 if kind==0{glyph(ui.painter(),logo.center(),"terminal",40.,BASE);}
                 else{self.skin.provider(ui.painter(),kind,logo.center(),52.*px);}
                 let folder=row.with_min_x(logo.right()+14.*px);
+                if let Some((_, resume)) = form.restart {
+                    let title = if resume { ["Продолжить диалог","Continue conversation"][l] } else { ["Перезапустить","Restart"][l] };
+                    let mut label = title.to_owned();
+                    if resume && !form.thread.is_empty() {
+                        label.push_str(&format!(" · {}", form.thread));
+                    }
+                    let path = form.dir.as_deref().unwrap_or_default();
+                    ui.painter().rect_filled(folder,18.,Color32::from_white_alpha(156));
+                    for (y,text) in [(-12.,label.as_str()),(12.,path)] {
+                        let line=card_summary::line(ui.painter(),text,fonts::strong(15.*px),ink,(folder.width()-32.*px).max(1.),0.);
+                        ui.painter().galley(folder.left_center()+vec2(16.,y-9.)*px,line,ink);
+                    }
+                    ui.interact(folder,ui.id().with("restart-folder"),Sense::hover()).on_hover_text(format!("{label}\n{path}"));
+                } else {
                 let paste=folder.with_min_x(folder.max.x-124.*px);
                 let select=folder.with_max_x(paste.left());
                 ui.painter().rect_filled(folder,18.,Color32::from_white_alpha(156));
@@ -748,9 +773,10 @@ impl Canvas {
                         });
                     });
                 }
+                }
                 if kind>0&&form.environment.is_none(){
                     if matches!(kind,1|2)&&accounts::has_profiles(&self.w.prefs,&provider){
-                        accounts::choose(ui,&self.w.prefs,&provider,&mut self.options.account,l);
+                        ui.add_enabled_ui(form.restart.is_none(),|ui|accounts::choose(ui,&self.w.prefs,&provider,&mut self.options.account,l));
                     }
                     ui.add_space(4.*px);
                     ui.horizontal(|ui|{
@@ -887,6 +913,25 @@ impl Canvas {
             form.error = ["Папка недоступна", "Folder unavailable"][l].into();
             return;
         };
+        if let Some((id, _)) = form.restart
+            && !self.w.cards.iter().any(|card| {
+                card.id == id
+                    && card.kind == kind
+                    && card.dir == path
+                    && card.options.account == self.options.account
+                    && card.options.hermes == self.options.hermes
+                    && card.thread.as_deref().unwrap_or_default() == form.thread
+                    && card.preparing.is_none()
+                    && card.session.as_ref().is_none_or(|s| s.closed())
+            })
+        {
+            form.error = [
+                "Карточка изменилась. Откройте её заново.",
+                "Card changed. Open it again.",
+            ][l]
+                .into();
+            return;
+        }
         let local_warning = form.environment.is_none() && self.options.needs_confirmation(kind);
         if local_warning {
             if self.openani.live()
@@ -960,7 +1005,6 @@ impl Canvas {
                 return;
             }
         }
-        let old_dir = std::mem::replace(&mut self.w.directory, path.display().to_string());
         let previous = self.w.next_thread.clone();
         if target.is_some() && (form.resume || !form.thread.trim().is_empty()) {
             let id = form.thread.trim();
@@ -970,7 +1014,6 @@ impl Canvas {
                     "Enter a valid conversation ID",
                 ][l]
                     .into();
-                self.w.directory = old_dir;
                 return;
             }
             self.w.next_thread = Some(id.to_owned());
@@ -983,7 +1026,6 @@ impl Canvas {
                 "Project folder does not match the container profile",
             ][l]
                 .into();
-            self.w.directory = old_dir;
             self.w.next_thread = previous;
             return;
         }
@@ -1001,6 +1043,16 @@ impl Canvas {
         if first_use {
             remember_warning(&mut self.w.prefs, &provider);
         }
+        if let Some((id, resume)) = form.restart {
+            self.launch = None;
+            self.launch_form = Default::default();
+            self.options = Default::default();
+            self.restart_with(id, resume, ctx, reopen::Request::Selected(&options));
+            self.jump = Some(id);
+            self.focus = Some(id);
+            return;
+        }
+        let old_dir = std::mem::replace(&mut self.w.directory, path.display().to_string());
         let card = self.w.prepare_target(kind, ctx, target, options);
         self.w.directory = old_dir;
         self.w.next_thread = previous;

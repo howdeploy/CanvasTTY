@@ -51,6 +51,7 @@ const CASES: &[&str] = &[
     "limits-multiple",
     "limits-accounts",
     "limits-empty",
+    "terminal-link",
     "handoff",
 ];
 #[derive(Default)]
@@ -96,8 +97,17 @@ impl Review {
         app.menus = Default::default();
         app.usage = false;
         app.close = None;
+        app.link = None;
+        app.link_shade = Default::default();
         app.focus = None;
         match name {
+            "terminal-link" => {
+                app.w.prefs["terminalLinkOpenMode"] = json!("ask");
+                app.link = Some(session::links::Target::Url(format!(
+                    "https://example.invalid/docs/{}#section",
+                    "terminal-links/".repeat(6)
+                )));
+            }
             "handoff" => app.setup_handoff_check(ctx),
             "limits-one" | "limits-multiple" | "limits-accounts" | "limits-empty" => {
                 app.w.cards.clear();
@@ -335,7 +345,7 @@ impl Review {
                     .unwrap()
                     .write("exit\r".into());
             }
-            eprintln!("Reviewed {name}");
+            eprintln!("Reviewed {name} in {} frames", self.frame);
             self.view += 1;
             self.frame = 0;
             self.waiting = false;

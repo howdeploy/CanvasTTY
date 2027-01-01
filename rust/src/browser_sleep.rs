@@ -268,4 +268,14 @@ fn native_restore_keeps_webkit_history_and_never_discards_forms() {
     restored.go_back().unwrap();
     loaded(&restored, &first);
     assert!(restored.can_go_forward().unwrap());
+    // Finish WebKit teardown on this GTK thread before the isolated test exits.
+    drop(restored);
+    window.close();
+    pump(&mut || !window.is_visible());
+    for _ in 0..64 {
+        if !gtk::events_pending() {
+            break;
+        }
+        gtk::main_iteration_do(false);
+    }
 }

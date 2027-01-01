@@ -126,8 +126,24 @@ impl Workspace {
     }
 }
 
+pub(crate) enum Request<'a> {
+    Automatic,
+    Manual,
+    Selected(&'a agents::Launch),
+}
+
 impl Canvas {
     pub fn restart_card(&mut self, id: u64, resume: bool, ctx: &Context) {
+        self.restart_with(id, resume, ctx, Request::Manual);
+    }
+
+    pub(crate) fn restart_with(
+        &mut self,
+        id: u64,
+        resume: bool,
+        ctx: &Context,
+        request: Request<'_>,
+    ) {
         let Some(index) = self.w.cards.iter().position(|c| c.id == id) else {
             return;
         };
@@ -188,17 +204,62 @@ impl Canvas {
             self.changed(ctx);
             return;
         }
-        if card.options.needs_confirmation(card.kind) {
+        if resume && card.thread.is_none() && card.kind != 0 && !eligible(card.kind, count) {
             card.error = if self.w.prefs["locale"] == "en" {
-                "Choose the profile again in the launcher."
+                "Multiple sessions here. Choose a conversation in history."
             } else {
-                "Повторно выберите режим в окне запуска."
+                "В этой папке несколько сессий. Выберите диалог в истории."
             }
             .into();
             self.changed(ctx);
             return;
         }
-        card.options.orchestrator = card.restart.controller;
+        let local = agents::KINDS.contains(&card.kind)
+            && card.target.is_none()
+            && card.options.environment.is_none()
+            && card.plugin_owner.is_none()
+            && card.restart.parent.is_none()
+            && card.options.lineage.is_none()
+            && !card.options.controlled;
+        let confirm = card.options.needs_confirmation(card.kind);
+        if confirm && !local {
+            card.error = [
+                "Повторно выберите режим в окне запуска.",
+                "Choose the profile again in the launcher.",
+            ][usize::from(self.w.prefs["locale"] == "en")]
+            .into();
+            self.changed(ctx);
+            return;
+        }
+        let role_unavailable =
+            card.restart.controller && self.w.prefs["agentControlEnabled"] != true;
+        match request {
+            Request::Manual if local && (confirm || role_unavailable) => {
+                self.launch = Some(card.kind);
+                self.launch_form = launch_dialog::Form::restart(card, resume);
+                self.options = card.options.clone();
+                self.options.confirmed = false;
+                self.options.orchestrator = card.restart.controller;
+                if confirm {
+                    self.options.profile = "normal".into();
+                }
+                ctx.request_repaint();
+                return;
+            }
+            Request::Selected(options) => {
+                if !local {
+                    return;
+                }
+                card.options = options.clone();
+            }
+            _ => {
+                // Automatic restoration never replays a manual permission grant.
+                if confirm {
+                    card.options.profile = "normal".into();
+                }
+                card.options.orchestrator = card.restart.controller;
+            }
+        }
         if let Some((_, lineage, depth, more)) = &parent_details {
             card.options.lineage = Some((lineage.clone(), *depth));
             card.options.orchestrator &= *more;
@@ -223,6 +284,7 @@ impl Canvas {
             &self.w.plugins,
             true,
         );
+        card.options.confirmed = false;
         card.explicit_resume = false;
         #[cfg(any(not(target_os = "linux"), feature = "linux-webkit"))]
         if let Some(crate::workspace::Starting::Plugins(pending)) = card.preparing.as_deref_mut() {
@@ -248,7 +310,7 @@ impl Canvas {
         }
         if let Some((id, resume)) = self.reopen.pop_front() {
             self.notifications.restoring(id);
-            self.restart_card(id, resume, ctx);
+            self.restart_with(id, resume, ctx, Request::Automatic);
             if !self.reopen.is_empty() {
                 ctx.request_repaint();
             }
@@ -308,6 +370,78 @@ mod tests {
         w.cards[1].restart.skip = false;
         w.cards[1].restart.parent = Some(child);
         assert!(w.plan().is_empty());
+    }
+    #[test]
+    fn startup_uses_restore_mode_without_replaying_manual_permissions() {
+        let ctx = Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let cli = crate::test_provider::fixture(tmp.path());
+        let thread = "aaaaaaaa-aaaa-4444-8000-111111111111";
+        for (mode, saved, expected) in [
+            ("continue", Some(thread), format!("resume {thread}")),
+            ("continue", None, "resume".into()),
+            ("reopen", Some(thread), String::new()),
+        ] {
+            let mut w = Workspace {
+                prefs: json!({
+                    "sessionRestoreMode": mode, "agentIsolation": "off",
+                    "agentLifecycleHooksEnabled": false, "baseProtectionEnabled": false,
+                    "browserAgentAccess": false,
+                    "agentAccountProfiles": [{"provider": "codex", "id": "qa", "name": "Test",
+                        "homePath": tmp.path(), "binaryPath": cli}]
+                }),
+                ..Default::default()
+            };
+            stub(&mut w, None);
+            let card = &mut w.cards[0];
+            card.restart.controller = false;
+            card.wh = [700., 430.];
+            card.options.profile = "yolo".into();
+            card.options.account = "qa".into();
+            card.dir = tmp.path().to_owned();
+            card.thread = saved.map(String::from);
+            let file = tmp.path().join("workspace-v2.json");
+            w.save(&file).unwrap();
+            let (w, path, _) = Workspace::open_profile(tmp.path()).unwrap();
+            let mut app = Canvas::from_workspace(&ctx, w, path, false, String::new(), false);
+            app.reopen = app.w.plan();
+            app.restore_next(&ctx);
+            let card = &app.w.cards[0];
+            assert!(app.launch.is_none());
+            assert_eq!(card.options.profile, "normal");
+            assert!(!card.options.confirmed);
+            crate::session::tests::assert_resume(card, &expected);
+        }
+    }
+    #[test]
+    fn audit_ambiguous_continue_must_not_start_a_fresh_claude_chat() {
+        let ctx = Context::default();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut w = Workspace::default();
+        w.prefs["sessionRestoreMode"] = "continue".into();
+        w.prefs["locale"] = "en".into();
+        for _ in 0..2 {
+            stub(&mut w, None);
+            let card = w.cards.last_mut().unwrap();
+            card.kind = 2;
+            card.dir = tmp.path().to_owned();
+            card.restart.controller = false;
+            card.options.account = "missing".into();
+        }
+        let path = tmp.path().join("workspace.json");
+        let mut app = Canvas::from_workspace(&ctx, w, path, false, String::new(), false);
+        app.reopen = app.w.plan();
+        app.restore_next(&ctx);
+        app.restore_next(&ctx);
+        assert!(
+            app.w
+                .cards
+                .iter()
+                .all(|c| c.session.is_none() && c.error.contains("history"))
+        );
+        app.w.cards[0].error.clear();
+        app.restart_card(app.w.cards[0].id, true, &ctx);
+        assert!(app.w.cards[0].error.contains("history"));
     }
     #[test]
     fn avoid_ambiguous_latest_thread() {

@@ -130,6 +130,13 @@ impl Flow {
             )
             .unwrap();
             self.waiting = None;
+            // eframe captures the next frame. Keep xterm active until its image arrives.
+            if label == "xterm" {
+                assert_eq!(app.w.prefs["terminalEngine"], "xterm");
+                app.w.prefs["terminalEngine"] = json!("ghostty");
+                ctx.request_repaint();
+                return false;
+            }
         }
         if !self.pending.is_empty() {
             return false;
@@ -248,7 +255,6 @@ impl Flow {
                         return false;
                     }
                     self.capture(ctx, "xterm");
-                    app.w.prefs["terminalEngine"] = json!("ghostty");
                     return false;
                 }
                 assert!(

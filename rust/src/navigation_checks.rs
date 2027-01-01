@@ -41,6 +41,12 @@ impl Check {
             });
             std::thread::spawn(move || {
                 while let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(120)) {
+                    if req.url() == "/redirect" {
+                        let location =
+                            tiny_http::Header::from_bytes("Location", "/second").unwrap();
+                        let _ = req.respond(tiny_http::Response::empty(302).with_header(location));
+                        continue;
+                    }
                     let (name, fill) = if req.url() == "/first" {
                         ("First", "#c41733")
                     } else {
@@ -88,7 +94,7 @@ impl Check {
             eprintln!("Phase {} title at {ms} ms", self.phase);
         }
         // Enter A, fail, enter B. Verify both directions, then each direction after a failure.
-        const ROUTE: [usize; 10] = [0, 1, 2, 0, 2, 1, 2, 0, 1, 2];
+        const ROUTE: [usize; 11] = [0, 1, 2, 0, 2, 1, 2, 0, 1, 2, 2];
         let target = ROUTE[self.phase];
         let matched = committed == self.sites[target]
             && engine.as_deref() == Some(committed.as_str())
@@ -253,6 +259,7 @@ impl Check {
                     );
                     tab.command("browser_forward", &json!({})).unwrap();
                 }
+                10 => tab.qa_enter(&self.sites[2].replace("/second", "/redirect")),
                 _ => tab.qa_enter(&self.sites[ROUTE[self.phase]]),
             }
         }

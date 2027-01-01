@@ -136,15 +136,33 @@ impl Draft {
             p.hline(r.x_range(), r.top() + y as f32 * 90. * z, line);
         }
         outline(p, r.expand(10. * z), Color32::from_white_alpha(220), z);
-        let badge = Rect::from_min_size(r.min - vec2(11., 49.) * z, vec2(174., 30.) * z);
+        let px = p.ctx().zoom_factor().recip();
+        let title = format!("{} · {cols} × {rows}", settings::text("homeBoundary", l));
+        let font = fonts::code(11. * z.max(px));
+        let mut text = p.layout_no_wrap(title, font.clone(), WHITE);
+        let mut size = (vec2(174., 30.) * z).max(text.size() + vec2(12., 6.) * px);
+        let bottom = r.top() - 19. * z;
+        size.y = size
+            .y
+            .min((bottom - p.clip_rect().top()).max(text.size().y));
+        let mut at = pos2(r.left() - 11. * z, bottom - size.y);
+        if let Some(bar) = p.ctx().memory(|m| m.area_rect("home-editor-controls"))
+            && bar.intersects(Rect::from_min_size(at, size))
+        {
+            let end = bar.left() - 4. * px;
+            if end - size.x < p.clip_rect().left() {
+                text = p.layout_no_wrap(format!("{cols} × {rows}"), font, WHITE);
+                size.x = text.size().x + 12. * px;
+            }
+            at.x = (end - size.x).max(p.clip_rect().left());
+        }
+        let badge = Rect::from_min_size(at, size);
         p.rect_filled(badge, 9. * z, controls::rgb(0x282934));
-        p.text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            format!("{} · {cols} × {rows}", settings::text("homeBoundary", l)),
-            fonts::code((11. * z).max(6.)),
-            WHITE,
-        );
+        p.galley(badge.center() - text.size() * 0.5, text, WHITE);
+    }
+    fn handle(&self, origin: Pos2, z: f32) -> Rect {
+        let corner = origin + (self.area().size() + Vec2::splat(3.)) * z;
+        Rect::from_center_size(corner, Vec2::splat((42. * z).max(16.)))
     }
     fn widgets(
         &mut self,
@@ -155,9 +173,8 @@ impl Draft {
         c: controls::Palette,
     ) -> bool {
         let grid = placement::grid(&self.data);
-        let r = Rect::from_min_size(origin, grid.size() * z);
-        let handle =
-            Rect::from_center_size(r.max + Vec2::splat(z * 3.), Vec2::splat((42. * z).max(16.)));
+        let handle = self.handle(origin, z);
+        let px = ui.ctx().zoom_factor().recip();
         let mut edit = None;
         let Some(items) = self.data["homeLayout"].as_array_mut() else {
             return false;
@@ -273,15 +290,16 @@ impl Draft {
             if action.has_focus() {
                 pen.rect_stroke(area, 16. * z, (2., c.accent), StrokeKind::Inside);
             }
-            let font = fonts::fit(
-                ui.ctx(),
-                name,
-                (18. * z).max(7.),
-                (area.width() - 10. * z).max(1.),
-            );
-            let text = pen.layout_no_wrap(name.into(), font, WHITE);
-            let badge =
-                Rect::from_center_size(area.center(), text.size()).expand2(vec2(9., 4.) * z);
+            let width = (area.width() - 18. * z).max(1.);
+            let size = (18. * z).max(12. * px).min(area.height() * 0.5);
+            let font = fonts::fit(ui.ctx(), name, size, width);
+            let text = card_summary::line(pen, name, font, WHITE, width, 0.);
+            if text.elided {
+                action.on_hover_text(name);
+            }
+            let badge = Rect::from_center_size(area.center(), text.size())
+                .expand2(vec2(9., 4.) * z)
+                .intersect(area.shrink(6. * z));
             let clipped = pen.with_clip_rect(area.intersect(ui.clip_rect()));
             clipped.rect_filled(badge, 6. * z, Color32::from_black_alpha(185));
             clipped.galley(area.center() - text.size() / 2., text, WHITE);
@@ -423,7 +441,7 @@ impl Canvas {
         self.home(&mut tiles, offset, z, frame);
         draft.swap(&mut self.w.prefs);
         // The lower-right HOME boundary is also the default position of shortcut hints.
-        self.overlays(ui, view);
+        self.overlays(ui, view, draft.handle(offset, z));
         let resized = draft.widgets(ui, offset, z, l, c);
         let action = draft.toolbar(ui.ctx(), l, c);
         if resized || action == Decision::Reset {
@@ -457,6 +475,69 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn overview_labels_stay_readable_and_clear_of_resize_handles() {
+        let prefs = settings::defaults();
+        let mut draft = Draft::new(&prefs);
+        let ctx = Context::default();
+        fonts::apply(&ctx, &prefs);
+        let colors = controls::palette(&prefs);
+        for (width, height, scale, l) in [
+            (1024., 720., 1., 0),
+            (920., 620., 1.25, 1),
+            (800., 550., 0.85, 0),
+        ] {
+            ctx.set_zoom_factor(scale);
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, height) / scale);
+            let view = screen.with_min_y(44. / scale);
+            let (z, pan) = placement::home(draft.area(), view.size(), scale);
+            let origin = view.min + Vec2::from(pan);
+            let mut draw = || {
+                ctx.run(
+                    RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        CentralPanel::default().show(ctx, |ui| {
+                            draft.background(ui.painter(), origin, z, l);
+                            draft.widgets(ui, origin, z, l, colors);
+                            draft.toolbar(ctx, l, colors);
+                        });
+                    },
+                )
+            };
+            draw();
+            draw();
+            let labels = crate::ui_tests::labels(&draw());
+            let find = |name: &str| {
+                labels
+                    .iter()
+                    .find(|(text, _)| text.ends_with(name))
+                    .unwrap()
+                    .1
+            };
+            let boundary = find("16 × 12");
+            let toolbar = ctx.memory(|m| m.area_rect("home-editor-controls")).unwrap();
+            assert!(
+                boundary.height() * scale >= 11.
+                    && boundary.bottom() < origin.y - 10. * z
+                    && !boundary.intersects(toolbar),
+                "{boundary:?} vs {toolbar:?}"
+            );
+            for item in prefs["homeLayout"].as_array().unwrap() {
+                let name = label(item["widgetId"].as_str().unwrap(), l);
+                let tile = tile(item);
+                let area = Rect::from_min_size(origin + tile.min.to_vec2() * z, tile.size() * z);
+                let text = find(name);
+                assert!(
+                    text.height() * scale >= 11. && area.shrink(6. * z).contains_rect(text),
+                    "{name}: {text:?} in {area:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn all_eight_handles_and_out_of_bounds_drafts() {
         let mut draft = Draft::new(&settings::defaults());

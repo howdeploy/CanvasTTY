@@ -43,6 +43,7 @@ struct Rows<'a> {
     colors: controls::Palette,
     l: usize,
     left: bool,
+    settings_key: String,
 }
 impl Rows<'_> {
     fn heading(&self, ui: &mut Ui, k: &str) {
@@ -55,7 +56,7 @@ impl Rows<'_> {
             self.colors.muted,
         );
     }
-    fn label(&self, action: Item, zone: bool) -> (&'static str, &'static str, &'static str) {
+    fn label(&self, action: Item, zone: bool) -> (&'static str, &'static str, &str) {
         let l = self.l;
         let t = |k: &'static str| settings::text(k, l);
         match action {
@@ -82,15 +83,7 @@ impl Rows<'_> {
             Item::Open(41) => ("globe", t("canvasMenuOpenBrowser"), ""),
             Item::Open(40) => ("blocks", "OpenShell · Podman", ""),
             Item::Open(FILES) => ("folder", t("files"), ""),
-            Item::Open(50) => (
-                "gear",
-                t("settings"),
-                if cfg!(target_os = "macos") {
-                    "⌘,"
-                } else {
-                    "Ctrl+,"
-                },
-            ),
+            Item::Open(50) => ("gear", t("settings"), &self.settings_key),
             Item::Open(0) => ("terminal", "Terminal", ""),
             Item::Open(n) => ("", label(n, l), ""),
             Item::More(Branch::Agents) => ("terminal", t("canvasMenuLaunchAgent"), ""),
@@ -432,6 +425,7 @@ impl Canvas {
         let panels = panels.as_slice();
         let mut rows = Rows {
             skin: &mut self.skin,
+            settings_key: settings_hint(&self.w.prefs),
             colors,
             l,
             left: false,

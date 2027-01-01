@@ -387,7 +387,7 @@ impl Dialog {
             agents += 1;
             let key = c.session.as_ref().map(|s| (c.id, s.started));
             let reason = delivery::blocked(c);
-            let info = reason.map_or_else(|| c.dir.display().to_string(), |s| t(s).into());
+            let info = reason.map_or_else(|| files::display_path(&c.dir), |s| t(s).into());
             let selected = key.is_some() && self.target == key;
             let row = Button::new("")
                 .min_size(vec2(ui.available_width(), 50.))
@@ -460,7 +460,7 @@ impl Dialog {
                         ui,
                         &mut self.editable,
                         id,
-                        format!("{} · {}", path.display(), t("handoffMayEdit")),
+                        format!("{} · {}", files::display_path(path), t("handoffMayEdit")),
                     );
                 }
             }
@@ -473,7 +473,7 @@ impl Dialog {
                 .corner_radius(10.)
         };
         if let Some(folder) = &self.results {
-            ui.monospace(folder.display().to_string());
+            ui.monospace(files::display_path(folder));
             if ui.add(folder_button(t("handoffClearFolder"))).clicked() {
                 self.results = None
             }
@@ -665,7 +665,7 @@ impl Dialog {
                                     format!("{} {}", t("handoffImagePaths"), plan.images.len())
                                 });
                             }
-                            ui.monospace(req.directory.display().to_string());
+                            ui.monospace(files::display_path(&req.directory));
                         }
                     }
                     if let Some(status) = &done.note {
@@ -820,4 +820,44 @@ impl Dialog {
         }
         true
     }
+}
+
+#[test]
+fn handoff_labels_use_readable_paths_without_changing_the_source() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let file = root.join("Два слова.txt");
+    fs::write(&file, "test").unwrap();
+    let ctx = Context::default();
+    let mut app = Canvas::from_workspace(
+        &ctx,
+        Workspace::default(),
+        root.join("workspace.json"),
+        false,
+        String::new(),
+        false,
+    );
+    app.add_materials(&ctx, vec![file.clone()], None);
+    let m = app.w.cards[0].material.as_mut().unwrap();
+    m.rt.draft = "Review".into();
+    m.add_remark(&app.path).unwrap();
+    app.w.reconcile_remark_numbers();
+    let mut dialog = Dialog::open(&app, app.w.cards[0].id, Selection::All);
+    dialog.results = Some(root.clone());
+    let output = ctx.run(RawInput::default(), |ctx| {
+        CentralPanel::default().show(ctx, |ui| dialog.choices(ui, &mut app, 1));
+    });
+    let labels = crate::ui_tests::labels(&output);
+    let plain = |path: &Path| {
+        let text = path.to_string_lossy();
+        text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
+    };
+    let expected = format!("{} · {}", plain(&file), settings::text("handoffMayEdit", 1));
+    assert!(labels.iter().any(|(text, _)| text == &expected));
+    assert!(labels.iter().any(|(text, _)| text == &plain(&root)));
+    assert_eq!(dialog.results.as_ref(), Some(&root));
+    assert_eq!(
+        app.w.cards[0].material.as_ref().unwrap().source_path(),
+        Some(file.as_path())
+    );
 }

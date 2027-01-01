@@ -457,7 +457,12 @@ mod native {
                 && !self.queued
                 && !self.failed.get()
             {
-                let stale = self.pending.is_some() && self.url() != self.last && url == self.last;
+                // A redirect can finish at the prior URL. Only an early notification
+                // from the old page is stale while the new request is pending.
+                let stale = !loaded
+                    && self.pending.is_some()
+                    && self.url() != self.last
+                    && url == self.last;
                 if !stale {
                     self.revision = self.revision.saturating_add(1);
                     self.loading = !loaded;
@@ -1632,6 +1637,7 @@ mod native {
                 use wry::WebViewExtWindows;
                 let failed = tab.failed.clone();
                 let repaint = ctx.clone();
+                let navigation = tab.next.clone();
                 // The controller owns the callback. It holds no references to the WebView.
                 unsafe {
                     web.webview()
@@ -1641,6 +1647,8 @@ mod native {
                                     let mut success = windows::core::BOOL::default();
                                     args.IsSuccess(&mut success)?;
                                     if !success.as_bool() {
+                                        // Wry also signals Finished for cancelled WebView2 navigations.
+                                        navigation.borrow_mut().take();
                                         let mut error = Default::default();
                                         args.WebErrorStatus(&mut error)?;
                                         if error != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
@@ -2415,6 +2423,46 @@ mod native {
         assert_eq!(b.tab_count(), MAX_TABS);
         assert!(!b.shortcut(Key::T, false));
         assert!(b.command("browser_new_tab", &json!({})).is_err());
+    }
+
+    #[test]
+    fn successful_redirect_to_previous_url_unmasks_page() {
+        let mut b = Browser::default();
+        let home = "https://example.test/home";
+        b.restore(&[home.into()]);
+        b.navigate("https://example.test/redirect".into());
+        let tab = &mut b.tabs[0];
+        tab.start();
+        *tab.next.borrow_mut() = Some((home.into(), false));
+        assert!(!tab.receive_navigation(&Context::default()));
+        assert!(tab.covered() && tab.loading);
+        *tab.next.borrow_mut() = Some((home.into(), true));
+        tab.receive_navigation(&Context::default());
+        assert!(!tab.covered() && !tab.loading);
+        assert_eq!(tab.url(), home);
+    }
+
+    #[test]
+    fn redirect_after_hiding_browser_survives_restart() {
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("workspace.json");
+        let mut w = crate::Workspace::default();
+        let id = w.add(crate::BROWSER, &ctx).unwrap();
+        let b = &mut w.cards[0].browser;
+        b.navigate("https://example.test/redirect".into());
+        b.tabs[0].start();
+        w.hide_browser(id);
+        let b = &mut w.parked_browser.as_mut().unwrap().browser;
+        let final_url = "https://example.test/final";
+        *b.tabs[0].next.borrow_mut() = Some((final_url.into(), true));
+        assert!(b.maintain(&ctx, &[], false));
+        assert_eq!(b.saved(), [final_url]);
+        let mut app =
+            crate::Canvas::from_workspace(&ctx, w, path.clone(), true, String::new(), false);
+        assert!(app.save_now());
+        let saved = crate::Workspace::load(&path).unwrap();
+        assert_eq!(saved.parked_browser.unwrap().browser.saved(), [final_url]);
     }
 }
 #[cfg(any(not(target_os = "linux"), feature = "linux-webkit"))]

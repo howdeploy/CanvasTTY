@@ -40,7 +40,15 @@ fn fixture(ctx: &Context, w: &mut Workspace, name: &str) -> u64 {
     c.name = name.into();
     c.kind = 0;
     #[cfg(windows)]
-    let shell = tty::Shell::new("cmd.exe".into(), vec!["/D".into(), "/Q".into()]);
+    let shell = tty::Shell::new(
+        "cmd.exe".into(),
+        vec![
+            "/D".into(),
+            "/Q".into(),
+            "/K".into(),
+            "echo CT_READY".into(),
+        ],
+    );
     #[cfg(unix)]
     let shell = tty::Shell::new("/bin/sh".into(), vec![]);
     c.session = Some(
@@ -55,6 +63,16 @@ fn fixture(ctx: &Context, w: &mut Workspace, name: &str) -> u64 {
         )
         .unwrap(),
     );
+    #[cfg(windows)]
+    {
+        // Let ConPTY finish attaching before acquiring a history or dropping this fixture.
+        let session = c.session.as_ref().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !session.visible_text(1024).contains("CT_READY") {
+            assert!(!session.closed() && std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
     id
 }
 

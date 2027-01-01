@@ -232,15 +232,41 @@ fn navigation(ui: &mut Ui, p: &mut Value, l: usize, c: controls::Palette) -> boo
         }
     });
     ui.add_space(5.);
+    let key = shortcuts::display(
+        p["shortcuts"]["home"].as_str().unwrap_or_default(),
+        cfg!(target_os = "macos"),
+    );
+    let home = if key.is_empty() {
+        [
+            "Перетаскивай пустой фон. Чтобы вернуться на HOME, нажми на домик.",
+            "Drag the background. Click the house icon to return to HOME.",
+        ][l]
+            .to_owned()
+    } else {
+        [
+            "Перетаскивай пустой фон. Для возврата на HOME нажми {key}.",
+            "Drag the background. Press {key} to return to HOME.",
+        ][l]
+            .replace("{key}", &key)
+    };
     for (icon, title, body) in [
-        ("home", "onboardingTipMoveTitle", "onboardingTipMoveDesc"),
+        ("home", "onboardingTipMoveTitle", home.as_str()),
         (
             "terminal",
             "onboardingTipMenuTitle",
-            "onboardingTipMenuDesc",
+            text("onboardingTipMenuDesc", l),
         ),
     ] {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 49.), Sense::hover());
+        let hint = ui.painter().layout(
+            body.into(),
+            FontId::proportional(10.5),
+            c.muted,
+            (ui.available_width() - 58.).max(1.),
+        );
+        let (r, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), (hint.size().y + 36.).max(49.)),
+            Sense::hover(),
+        );
         ui.painter().rect_filled(r, 9., c.soft.gamma_multiply(0.8));
         let center = r.left_center() + vec2(24., 0.);
         ui.painter().rect_filled(
@@ -250,19 +276,13 @@ fn navigation(ui: &mut Ui, p: &mut Value, l: usize, c: controls::Palette) -> boo
         );
         glyph(ui.painter(), center, icon, 15., BASE);
         ui.painter().text(
-            center + vec2(23., -8.),
+            r.min + vec2(47., 16.),
             Align2::LEFT_CENTER,
             text(title, l),
             fonts::strong(12.),
             c.fg,
         );
-        ui.painter().text(
-            center + vec2(23., 8.),
-            Align2::LEFT_CENTER,
-            text(body, l),
-            FontId::proportional(10.5),
-            c.muted,
-        );
+        ui.painter().galley(r.min + vec2(47., 26.), hint, c.muted);
     }
     changed
 }

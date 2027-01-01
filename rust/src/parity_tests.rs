@@ -33,7 +33,7 @@ fn regression_home_launcher_labels() {
                     .unwrap_or_else(|| panic!("missing {name} at {x} {y} {scale} {preset}"))
                     .1;
                 assert!(
-                    dock.contains_rect(r) && r.left() >= prev,
+                    dock.contains_rect(r) && r.left() >= prev && r.height() * scale >= 9.,
                     "{name} {r:?} {dock:?}"
                 );
                 prev = r.right();
@@ -632,7 +632,7 @@ fn close_shortcut_preserves_other_cards_and_material_confirmation() {
 }
 
 #[cfg(unix)]
-fn shell_scene() -> Scenario {
+fn shell_scene(args: Vec<String>) -> Scenario {
     let mut s = Scenario::new(1440., 968., 1.);
     s.app.w.prefs["locale"] = json!("en");
     s.app.w.add(NOTE, &s.ctx).unwrap();
@@ -642,10 +642,7 @@ fn shell_scene() -> Scenario {
         session::Session::start(
             &s.ctx,
             session::tty::Options {
-                shell: Some(session::tty::Shell::new(
-                    "/bin/sh".into(),
-                    vec!["-i".into()],
-                )),
+                shell: Some(session::tty::Shell::new("/bin/sh".into(), args)),
                 working_directory: Some(s._dir.path().into()),
                 env: [("PS1".to_string(), "CT_PROMPT> ".to_string())].into(),
                 ..Default::default()
@@ -672,11 +669,59 @@ fn wait_for_terminal_text(s: &Scenario, token: &str, seconds: u64) {
 
 #[cfg(unix)]
 #[test]
+fn terminal_wheel_reports_mouse_then_scrolls_history() {
+    for engine in ["ghostty", "xterm"] {
+        let mut s = shell_scene(vec!["-i".into()]);
+        s.app.w.prefs["terminalEngine"] = json!(engine);
+        s.app.w.prefs["invertTerminalWheel"] = json!(false);
+        s.app.focus = Some(s.app.w.cards[0].id);
+        s.app.full = s.app.focus;
+        wait_for_terminal_text(&s, "CT_PROMPT>", 5);
+        let at = pos2(300., 240.);
+        s.frame(vec![Event::PointerMoved(at)]);
+        s.app.w.cards[0].session.as_ref().unwrap().write(
+            "seq 1 600; stty raw -echo; printf '\\033[?1000h\\033[?1006hREADY%s' now; dd bs=1 count=6 of=wheel 2>/dev/null; printf '\\033[?1000l\\033[?1006l'; stty sane\r".into(),
+        );
+        wait_for_terminal_text(&s, "READYnow", 5);
+        let wheel = |unit, dy| Event::MouseWheel {
+            unit,
+            delta: vec2(0., dy),
+            modifiers: Modifiers::NONE,
+        };
+        s.frame(vec![wheel(MouseWheelUnit::Line, 1.)]);
+        wait_for_terminal_text(&s, "CT_PROMPT>", 5);
+        assert_eq!(
+            std::fs::read(s._dir.path().join("wheel")).unwrap(),
+            b"\x1b[<64;"
+        );
+        let offset = |s: &Scenario| {
+            s.app.w.cards[0]
+                .session
+                .as_ref()
+                .unwrap()
+                .term
+                .lock()
+                .grid()
+                .display_offset()
+        };
+        assert_eq!(offset(&s), 0);
+        s.frame(vec![wheel(MouseWheelUnit::Point, 120.)]);
+        assert!(offset(&s) > 0);
+        s.frame(vec![wheel(MouseWheelUnit::Point, -120.)]);
+        assert_eq!(offset(&s), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn terminal_selection_includes_the_release_coordinate_in_a_coalesced_frame() {
     for engine in ["ghostty", "xterm"] {
-        let mut s = shell_scene();
+        // An interactive shell can redraw its prompt after the fullscreen resize.
+        let mut s = shell_scene(vec![
+            "-c".into(),
+            "printf 'CT_PROMPT> '; read -r line".into(),
+        ]);
         s.app.w.prefs["terminalEngine"] = json!(engine);
-        wait_for_terminal_text(&s, "CT_PROMPT>", 5);
         s.app.w.prefs["terminalPadding"] = json!("none");
         s.app.w.prefs["terminalBorderSkin"] = json!("classic");
         s.app.focus = Some(s.app.w.cards[0].id);
@@ -684,6 +729,7 @@ fn terminal_selection_includes_the_release_coordinate_in_a_coalesced_frame() {
         for _ in 0..4 {
             s.frame(vec![]);
         }
+        wait_for_terminal_text(&s, "CT_PROMPT>", 5);
         let from = pos2(1., titlebar::height(&s.ctx) + 8.);
         let to = from + vec2(112., 0.);
         s.frame(vec![Event::PointerMoved(from)]);
@@ -702,7 +748,7 @@ fn terminal_selection_includes_the_release_coordinate_in_a_coalesced_frame() {
             .lock()
             .selection_to_string()
             .unwrap_or_default();
-        assert_eq!(selected.trim_end(), "CT_PROMPT>");
+        assert_eq!(selected.trim_end(), "CT_PROMPT>", "{engine}");
     }
 }
 
@@ -710,7 +756,7 @@ fn terminal_selection_includes_the_release_coordinate_in_a_coalesced_frame() {
 #[test]
 #[ignore = "real interactive PTY and a ten-second silent command"]
 fn home_shell_sleep_keeps_the_open_label() {
-    let mut s = shell_scene();
+    let mut s = shell_scene(vec!["-i".into()]);
     let mut seen = Vec::new();
     let mut observe = |s: &mut Scenario, stage: &str| {
         s.frame(vec![]);

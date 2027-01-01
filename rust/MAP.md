@@ -1,4 +1,4 @@
-# Карта функций CanvasTTY Rust 0.10.7
+# Карта функций CanvasTTY Rust 0.10.8
 
 [Начало работы](README.ru.md) · [План](rust/PLAN.md) · [Сборка](BUILD.md) · [Проверки на целевых ОС](VM-CHECKS.md)
 

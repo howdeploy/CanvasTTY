@@ -136,6 +136,38 @@ fn paste(s: &str, mode: TermMode) -> String {
     }
 }
 
+// egui-winit turns Ctrl+Insert and Shift+Delete into Copy and Cut on Windows.
+// Their key-up may already be in this frame, in which case GetKeyState is clear.
+fn windows_clipboard_key(events: &[Event], key: Key) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_DELETE, VK_INSERT};
+        let vk = if key == Key::Insert {
+            VK_INSERT
+        } else {
+            VK_DELETE
+        };
+        if unsafe { GetKeyState(vk.into()) } < 0 {
+            return true;
+        }
+    }
+    events
+        .iter()
+        .any(|e| matches!(e, Event::Key { key: k, pressed: false, .. } if *k == key))
+}
+
+fn copy_fallback(mods: Modifiers, codex: bool, insert: bool) -> &'static str {
+    if insert {
+        ""
+    } else if mods.ctrl && !mods.shift && !mods.alt {
+        "\x03"
+    } else if codex {
+        "\x1b[99;9u"
+    } else {
+        ""
+    }
+}
+
 pub(crate) fn keyboard_events(
     events: &[Event],
     mode: TermMode,
@@ -154,8 +186,20 @@ fn keyboard_batch(
 ) -> bool {
     let mut copy = false;
     let mut committed = None;
-    let mut events = events.iter().peekable();
-    while let Some(e) = events.next() {
+    let mut iter = events.iter().peekable();
+    while let Some(e) = iter.next() {
+        let e = match e {
+            Event::Cut if cfg!(windows) && windows_clipboard_key(events, Key::Delete) => {
+                &Event::Key {
+                    key: Key::Delete,
+                    physical_key: Some(Key::Delete),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                }
+            }
+            _ => e,
+        };
         if matches!(
             e,
             Event::Key { .. } | Event::Paste(_) | Event::Ime(ImeEvent::Preedit(_))
@@ -177,9 +221,9 @@ fn keyboard_batch(
             Event::Copy => copy = true,
             Event::Cut if !cfg!(target_os = "macos") => input.push('\x18'),
             Event::Key { .. }
-                if composing.is_empty() && held.event(e, events.peek().copied(), mode, input) =>
+                if composing.is_empty() && held.event(e, iter.peek().copied(), mode, input) =>
             {
-                events.next();
+                iter.next();
             }
             _ => (),
         }
@@ -248,17 +292,26 @@ fn scrollbar_thumb(track: Rect, visible: usize, history: usize, offset: usize) -
     )
 }
 
+fn scrollbar_track(rect: Rect, padding: f32, columns_width: f32) -> Rect {
+    let outer = rect.right() + padding;
+    let free = outer - rect.left() - columns_width;
+    // Leave the resize grip clear when the grid has room for both controls.
+    let right = outer - (free - 5.).clamp(0., 4.).min(padding);
+    let free = right - rect.left() - columns_width;
+    rect.with_max_x(right)
+        .with_min_x(right - free.clamp(5., 12.))
+}
+
 fn scrollbar<T: EventListener>(
     ui: &mut Ui,
     response: &Response,
-    rect: Rect,
+    track: Rect,
     t: &mut Term<T>,
 ) -> Option<(Rect, bool)> {
     let history = t.history_size();
     if history == 0 || t.mode().contains(TermMode::ALT_SCREEN) {
         return None;
     }
-    let track = rect.with_min_x(rect.right() - 12.);
     let id = response.id.with("scrollbar");
     let bar = ui
         .interact(track, id, Sense::click_and_drag())
@@ -294,7 +347,7 @@ fn scrollbar<T: EventListener>(
     }
     Some((
         scrollbar_thumb(track, t.screen_lines(), history, t.grid().display_offset())
-            .shrink2(vec2(2.5, 0.)),
+            .shrink2(vec2(track.width() * 0.2, 0.)),
         hot,
     ))
 }
@@ -438,18 +491,22 @@ pub fn draw(
             Column((local.x as usize).min(t.columns() - 1)),
         )
     };
-    let thumb = scrollbar(ui, response, rect, &mut t);
-    let hovered = response
-        .hover_pos()
-        .filter(|_| !response.dragged())
-        .and_then(|pos| {
-            let at = point_at(pos, &t);
-            let (_, pinned) = pinned_rows(&t);
-            if (pos.y - rect.top()) / cell.y >= (t.screen_lines() - pinned) as f32 {
-                return None;
-            }
-            links::hit(&t, at).map(|hit| (at.line, hit))
-        });
+    let track = scrollbar_track(
+        rect,
+        crate::workspace::padding(prefs).x * zoom,
+        cell.x * grid.num_cols as f32,
+    );
+    let thumb = scrollbar(ui, response, track, &mut t);
+    // Response::hover_pos locks the context, so read it before the wheel input closure.
+    let hover_pos = response.hover_pos();
+    let hovered = hover_pos.filter(|_| !response.dragged()).and_then(|pos| {
+        let at = point_at(pos, &t);
+        let (_, pinned) = pinned_rows(&t);
+        if (pos.y - rect.top()) / cell.y >= (t.screen_lines() - pinned) as f32 {
+            return None;
+        }
+        links::hit(&t, at).map(|hit| (at.line, hit))
+    });
     if hovered.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -550,7 +607,7 @@ pub fn draw(
                 if lines == 0 {
                     continue;
                 }
-                if report && let Some(at) = response.hover_pos() {
+                if report && let Some(at) = hover_pos {
                     let code = if lines > 0 { 64 } else { 65 };
                     mouse_data
                         .extend(mouse::report(mode, code, false, mouse_at(at), mods).repeat(ticks));
@@ -646,7 +703,7 @@ pub fn draw(
         let mut held = ui
             .data_mut(|d| d.remove_temp::<Keys>(key_id))
             .unwrap_or_default();
-        let (copy, copy_mods) = ui.input(|i| {
+        let copy = ui.input(|i| {
             let v = held.chord(Key::V, &i.events, i.modifiers);
             let literal = v.ctrl
                 && !v.shift
@@ -661,23 +718,24 @@ pub fn draw(
                         .and_then(|mut c| c.get_image())
                         .is_ok()
             });
-            (
-                keyboard_batch(&events, mode, &mut preedit, &mut input, &mut held),
-                held.chord(Key::C, &i.events, i.modifiers),
-            )
+            keyboard_batch(&events, mode, &mut preedit, &mut input, &mut held).then(|| {
+                copy_fallback(
+                    held.chord(Key::C, &i.events, i.modifiers),
+                    codex,
+                    cfg!(windows) && windows_clipboard_key(&i.events, Key::Insert),
+                )
+            })
         });
         held.modifiers = mods;
         if focused {
             ui.data_mut(|d| d.insert_temp(key_id, held));
         }
         t = s.term.lock();
-        if copy {
+        if let Some(fallback) = copy {
             if let Some(text) = t.selection_to_string().filter(|s| !s.is_empty()) {
                 ui.ctx().copy_text(text)
-            } else if copy_mods.ctrl && !copy_mods.shift && !copy_mods.alt {
-                input.push('\x03')
-            } else if codex {
-                input.push_str("\x1b[99;9u")
+            } else {
+                input.push_str(fallback)
             }
         }
     } else {
@@ -947,7 +1005,7 @@ pub fn draw(
         painter.hline(area.x_range(), area.bottom() - 1., (1., Color32::WHITE));
     }
     if let Some((bar, hot)) = thumb {
-        painter.rect_filled(
+        ui.painter().rect_filled(
             bar,
             4.,
             Color32::from_white_alpha(if hot { 128 } else { 82 }),
@@ -976,6 +1034,16 @@ mod tests {
         vte::ansi::Processor,
     };
 
+    #[test]
+    fn scrollbar_uses_right_padding_without_resizing_the_terminal() {
+        let rect = Rect::from_min_size(pos2(31., 50.), vec2(680., 420.));
+        for width in [680., 686.] {
+            let track = scrollbar_track(rect, 12., width);
+            assert!(track.left() >= rect.left() + width);
+            assert!(track.right() <= rect.right() + 12.);
+        }
+        assert_eq!(scrollbar_track(rect, 0., 680.).right(), rect.right());
+    }
     #[test]
     fn terminal_decoration_variants_are_distinct() {
         let ctx = Context::default();
@@ -1126,6 +1194,40 @@ mod tests {
         );
         assert_eq!(typed, "Б");
     }
+
+    #[test]
+    fn copy_without_selection_only_interrupts_for_ctrl_c() {
+        let ctrl = Modifiers::CTRL;
+        assert_eq!(copy_fallback(ctrl, false, false), "\x03");
+        assert_eq!(copy_fallback(ctrl | Modifiers::SHIFT, false, false), "");
+        let release = |key, modifiers| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: false,
+            repeat: false,
+            modifiers,
+        };
+        let events = [Event::Copy, release(Key::Insert, ctrl)];
+        let mut typed = String::new();
+        let mut ime = String::new();
+        assert!(keyboard_events(
+            &events,
+            TermMode::NONE,
+            &mut ime,
+            &mut typed
+        ));
+        assert!(typed.is_empty());
+        let insert = windows_clipboard_key(&events, Key::Insert);
+        assert_eq!(copy_fallback(ctrl, false, insert), "");
+        assert_eq!(copy_fallback(ctrl, true, insert), "");
+        #[cfg(windows)]
+        {
+            let shift_del = [Event::Cut, release(Key::Delete, Modifiers::SHIFT)];
+            keyboard_events(&shift_del, TermMode::NONE, &mut ime, &mut typed);
+            assert_eq!(typed, "\x1b[3;2~");
+        }
+    }
+
     #[test]
     fn literal_ctrl_v_never_injects_clipboard_text() {
         let mut typed = String::new();

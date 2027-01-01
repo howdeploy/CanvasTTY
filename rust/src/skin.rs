@@ -305,7 +305,7 @@ impl Motion {
                     frame,
                     &painter,
                     t.id(),
-                    draw,
+                    (draw, CornerRadius::ZERO),
                     uv,
                     [brightness, contrast, 1.],
                 )
@@ -325,7 +325,12 @@ impl Motion {
         rect: Rect,
         pause: bool,
         prefs: &serde_json::Value,
-        render: Option<(&eframe::Frame, &mut crate::color_fx::Filter, bool)>,
+        render: Option<(
+            &eframe::Frame,
+            &mut crate::color_fx::Filter,
+            bool,
+            CornerRadius,
+        )>,
     ) {
         let terminal = render.is_some();
         let key = if terminal {
@@ -369,7 +374,7 @@ impl Motion {
                 } else {
                     1.
                 };
-            if let Some((frame, filter, focused)) = render {
+            if let Some((frame, filter, focused, bottom)) = render {
                 let offset = vec2(
                     val("terminalBackgroundOffsetX", 0.).clamp(-50., 50.),
                     val("terminalBackgroundOffsetY", 0.).clamp(-50., 50.),
@@ -380,9 +385,15 @@ impl Motion {
                 if !part.is_positive() {
                     return;
                 }
+                // Round the card, never the viewport crop or a shifted image edge.
+                let bounds = if bottom == CornerRadius::ZERO {
+                    part
+                } else {
+                    draw
+                };
                 let uv = Rect::from_min_size(
-                    ((part.min - area.min) / area.size()).to_pos2(),
-                    part.size() / area.size(),
+                    ((bounds.min - area.min) / area.size()).to_pos2(),
+                    bounds.size() / area.size(),
                 );
                 let mut light = val("terminalBackgroundBrightness", 45.).clamp(10., 100.) / 100.;
                 if focused && prefs["terminalBackgroundFocusDimming"] == true {
@@ -390,9 +401,9 @@ impl Motion {
                 }
                 filter.image(
                     frame,
-                    p,
+                    &p.with_clip_rect(part),
                     t.id(),
-                    part,
+                    (bounds, bottom),
                     uv,
                     [
                         light,
@@ -532,7 +543,10 @@ pub fn icon(p: &Painter, t: &TextureHandle, center: Pos2, size: f32) {
 pub fn glyph_button<'a>(name: &'a str, label: &'a str, size: f32) -> impl Widget + 'a {
     move |ui: &mut Ui| {
         let response = ui.add_sized(Vec2::splat(size), Button::new(""));
-        let color = ui.style().interact(&response).text_color();
+        let color = ui
+            .visuals()
+            .override_text_color
+            .unwrap_or_else(|| ui.style().interact(&response).text_color());
         glyph(
             ui.painter(),
             response.rect.center(),
@@ -666,6 +680,109 @@ pub fn turned(p: &Painter, center: Pos2, name: &str, sz: f32, col: Color32, radi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terminal_backdrop_rounds_card_bottom_not_visible_crop() {
+        use eframe::App;
+        let ctx = Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = crate::Workspace {
+            pan: [400., 34.],
+            ..Default::default()
+        };
+        w.prefs["terminalBackground"] = "sample".into();
+        w.prefs["terminalBackgroundSynchronized"] = true.into();
+        w.prefs["terminalBackgroundOffsetX"] = 25.into();
+        let id = w.add(crate::NOTE, &ctx).unwrap();
+        w.cards[0].kind = 0;
+        w.cards[0].xy = [0., 0.];
+        w.cards[0].wh = [700., 430.];
+        let mut app = crate::Canvas::from_workspace(
+            &ctx,
+            w,
+            dir.path().join("workspace.json"),
+            false,
+            String::new(),
+            false,
+        );
+        let texture = ctx.load_texture(
+            "sample",
+            ColorImage::filled([2, 1], Color32::WHITE),
+            TextureOptions::LINEAR,
+        );
+        app.skin.coast.id = "sample".into();
+        app.skin.coast.texture = Some(texture.clone());
+        app.skin.coast.static_frame = true;
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut render = |app: &mut crate::Canvas| {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 720.))),
+                events: vec![Event::PointerMoved(pos2(480., 144.))],
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| app.update(ctx, &mut frame))
+        };
+        for (skin, full, contrast, radius) in [
+            ("classic", false, 100, 17),
+            ("classic", true, 100, 0),
+            ("minimal", false, 120, 6),
+            ("sakura", false, 100, 0),
+        ] {
+            app.full = full.then_some(id);
+            app.w.prefs["terminalBorderSkin"] = skin.into();
+            app.w.prefs["terminalBackgroundContrast"] = contrast.into();
+            let out = render(&mut app);
+            let bg = out
+                .shapes
+                .iter()
+                .find(|s| s.shape.texture_id() == texture.id())
+                .unwrap();
+            if radius == 0 {
+                assert!(matches!(bg.shape, Shape::Mesh(_)));
+            } else {
+                let Shape::Rect(shape) = &bg.shape else {
+                    panic!("square backdrop outside terminal corners")
+                };
+                assert_eq!(
+                    shape.corner_radius,
+                    CornerRadius {
+                        sw: radius,
+                        se: radius,
+                        ..Default::default()
+                    }
+                );
+                assert_eq!(shape.rect.x_range(), 400.0..=1100.0);
+                assert!(
+                    bg.clip_rect.left() > shape.rect.left()
+                        && bg.clip_rect.right() < shape.rect.right()
+                );
+                let uv = shape.brush.as_ref().unwrap().uv;
+                let visible =
+                    emath::RectTransform::from_to(shape.rect, uv).transform_rect(bg.clip_rect);
+                assert!(visible.left().abs() < 1e-5 && visible.right() < 1.);
+            }
+        }
+        app.w.prefs["terminalBorderSkin"] = "classic".into();
+        app.w.zoom = 0.25;
+        let _ = render(&mut app);
+        let out = render(&mut app);
+        let summary = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r) if r.fill == Color32::from_rgb(36, 41, 54) => Some(r),
+                _ => None,
+            })
+            .expect("hovered compact terminal");
+        assert_eq!(
+            summary.corner_radius,
+            CornerRadius {
+                sw: 4,
+                se: 4,
+                ..Default::default()
+            }
+        );
+    }
+
     #[test]
     fn visible_unfocused_canvas_advances_except_when_paused_or_minimized() {
         use eframe::App;

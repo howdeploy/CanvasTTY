@@ -27,17 +27,7 @@ pub(crate) fn hint_size(prefs: &Value, expanded: bool) -> Vec2 {
         289.
     };
     let rows = 6 + usize::from(wheel.is_some()) + usize::from(nav.is_some());
-    let unbound = [
-        "home",
-        "renameWindow",
-        "closeWindow",
-        "toggleFullscreen",
-        "focusUp",
-    ]
-    .iter()
-    .filter(|k| prefs["shortcuts"][**k].as_str().is_none_or(str::is_empty))
-    .count();
-    vec2(width, 70. + 34. * rows as f32 - 15. * unbound as f32)
+    vec2(width, 70. + 34. * rows as f32)
 }
 
 pub(crate) fn hints(ui: &mut Ui, rect: Rect, prefs: &Value, expanded: &mut bool) -> bool {
@@ -92,10 +82,13 @@ pub(crate) fn hints(ui: &mut Ui, rect: Rect, prefs: &Value, expanded: &mut bool)
         .max_height(inner.height())
         .show(&mut list, |ui| {
             let mut row = |key: &str, name: &'static str| {
-                let value = display(key, cfg!(target_os = "macos"));
-                let height = if key.is_empty() { 12. } else { 27. };
+                let value = if key.is_empty() {
+                    text("disabled", l).to_owned()
+                } else {
+                    display(key, cfg!(target_os = "macos"))
+                };
                 let (row, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+                    ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
                 let p = ui.painter();
                 let key = p.layout_no_wrap(value, fonts::code(11.), Color32::WHITE);
                 let width = (key.size().x + 16.).clamp(52., (row.width() - 55.).max(52.));

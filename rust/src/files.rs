@@ -14,6 +14,7 @@ use std::{
 
 #[path = "places.rs"]
 mod places;
+pub(crate) use places::display as display_path;
 #[path = "file_preview.rs"]
 pub(crate) mod preview;
 #[path = "quick.rs"]

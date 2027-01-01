@@ -187,6 +187,17 @@ fn palette_commands(
     }
     rows
 }
+fn settings_hint(prefs: &serde_json::Value) -> String {
+    let key = prefs["shortcuts"]["openSettings"]
+        .as_str()
+        .unwrap_or_default();
+    if cfg!(target_os = "macos") && key == "Meta+Comma" {
+        "⌘,".into()
+    } else {
+        shortcuts::display(key, cfg!(target_os = "macos"))
+    }
+}
+
 fn draw_icon(skin: &mut Skin, p: &Painter, kind: usize, at: Pos2, size: f32, fg: Color32) {
     match kind {
         0 => glyph(p, at, "terminal", size, fg),
@@ -239,6 +250,7 @@ impl Canvas {
                     let c = self.w.cards.last_mut().unwrap();
                     c.xy = position.into();
                     c.wh = size.into();
+                    self.full = None;
                     crate::notes::request_edit(ctx, id);
                     c.name = label(NOTE, usize::from(self.w.prefs["locale"] == "en")).into();
                     self.focus = Some(id);
@@ -246,6 +258,7 @@ impl Canvas {
                 }
             }
             51 => {
+                self.full = None;
                 self.add_region(at);
                 ctx.request_repaint()
             }
@@ -280,10 +293,13 @@ impl Canvas {
             // The original uses client pixels for both the dead zone and radius,
             // but scales labels and buttons with the interface.
             let scale = ctx.zoom_factor();
-            if let Some(pos) = ctx.input(|i| {
-                i.events.iter().rev().find_map(|e| match e {
-                    Event::PointerMoved(pos) => Some(*pos),
-                    _ => None,
+            let release = ctx.input(|i| resize::release_pos(i, PointerButton::Secondary));
+            if let Some(pos) = release.or_else(|| {
+                ctx.input(|i| {
+                    i.events.iter().rev().find_map(|e| match e {
+                        Event::PointerMoved(pos) => Some(*pos),
+                        _ => None,
+                    })
                 })
             }) {
                 self.menus.choice = sector(anchor, anchor + (pos - anchor) * scale, n);
@@ -398,12 +414,13 @@ impl Canvas {
                         }
                     });
             }
-            let release = ctx.input(|i| i.pointer.button_released(PointerButton::Secondary));
             if !inside && ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
                 self.menus = Default::default();
                 return;
             }
-            if release || self.menus.choice.is_some() && (key(Key::Enter) || key(Key::Space)) {
+            if release.is_some()
+                || self.menus.choice.is_some() && (key(Key::Enter) || key(Key::Space))
+            {
                 selected = self.menus.choice.and_then(|i| items.get(i).copied());
                 self.menus.anchor = None;
                 if selected.is_none() {
@@ -504,7 +521,7 @@ impl Canvas {
                     }
                     let enter = key(Key::Enter);
                     let results = ui.cursor().top();
-                    let available = (height - 93.).clamp(52., 533.);
+                    let available = (height - 93.).max(52.);
                     let mut results_area = ScrollArea::vertical().id_salt("command-results");
                     if search.changed() {
                         results_area = results_area.vertical_scroll_offset(0.);
@@ -599,12 +616,7 @@ impl Canvas {
                                     let hint = if is_session {
                                         settings::text("canvasMenuFocus", l).to_owned()
                                     } else if kind == 50 {
-                                        if cfg!(target_os = "macos") {
-                                            "⌘,"
-                                        } else {
-                                            "Ctrl+,"
-                                        }
-                                        .to_owned()
+                                        settings_hint(&self.w.prefs)
                                     } else if provider && kind != 0 {
                                         settings::text("normal", l).to_lowercase()
                                     } else {

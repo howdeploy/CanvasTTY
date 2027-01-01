@@ -235,12 +235,14 @@ struct Runtime {
     text: Option<Text>,
     fonts_checked: bool,
     image: Option<skin::Motion>,
+    image_hash: Option<[u8; 32]>,
     #[cfg(any(not(target_os = "linux"), feature = "linux-webkit"))]
     web: Option<crate::embedded::WebView>,
     status: String,
     details: bool,
     edit: bool,
     page: usize,
+    page_ends: Vec<usize>,
     display_diff: Option<Vec<Row>>,
     draft: String,
     point: Option<[f32; 2]>,
@@ -314,6 +316,12 @@ impl Material {
     }
     pub fn dirty(&self) -> bool {
         self.rt.text.as_ref().is_some_and(Text::dirty) || !self.rt.draft.trim().is_empty()
+    }
+    fn unsaved(&self) -> bool {
+        // Keep reload available for recovered drafts when the source becomes readable again.
+        self.dirty()
+            || self.rt.recovered.is_some()
+            || self.draft_id.is_some() && (self.rt.text.is_none() || self.rt.viewing.is_some())
     }
     pub fn summary_kind(&self, l: usize) -> &'static str {
         crate::settings::text(
@@ -434,15 +442,13 @@ impl Material {
         if !local(&path) {
             return Err("Нужен локальный файл".into());
         }
-        let file = match material_text::regular(&path) {
-            Ok(file) => file,
-            Err(e) => {
-                if version.is_none() {
-                    self.rt.recovered = self.stored_draft(profile)?.map(|draft| draft.body);
-                }
-                return Err(e);
-            }
-        };
+        if version.is_none()
+            && let Some(draft) = self.stored_draft(profile)?
+        {
+            self.rt.base = Some(draft.base);
+            self.rt.recovered = Some(draft.body);
+        }
+        let file = material_text::regular(&path)?;
         if version.is_none() {
             self.remember_source(&file)?;
         } else {
@@ -454,15 +460,17 @@ impl Material {
                 let mut t = Text::from_file(&path, file)?;
                 loaded_hash = Some(t.hash);
                 t.editable &= version.is_none();
-                if version.is_none() {
-                    self.restore_draft(profile, &mut t)?;
+                if let Some(body) = self.rt.recovered.take() {
+                    self.rt.conflict = self.rt.base != Some(t.hash) && body != t.original;
+                    t.body = body;
+                    self.rt.edit = t.editable && t.dirty();
                 }
                 self.rt.text = Some(t);
             }
             #[cfg(any(not(target_os = "linux"), feature = "linux-webkit"))]
             Kind::Image if crate::preview_image::needed(mime(&self.path)) => {
                 let data = material_text::read(file, 32 * 1024 * 1024)?;
-                if !self.versions.is_empty() {
+                if version.is_none() {
                     use sha2::Digest;
                     loaded_hash = Some(sha2::Sha256::digest(&data).into());
                 }
@@ -471,7 +479,7 @@ impl Material {
             }
             Kind::Image => {
                 let data = image_bytes(file, 32 * 1024 * 1024)?;
-                if !self.versions.is_empty() {
+                if version.is_none() {
                     use sha2::Digest;
                     loaded_hash = Some(sha2::Sha256::digest(&data).into());
                 }
@@ -480,6 +488,9 @@ impl Material {
             _ => (),
         }
         if version.is_none() && loaded_hash.is_some() {
+            if self.rt.text.is_none() {
+                self.rt.image_hash = loaded_hash;
+            }
             self.rt.live_version = self.versions.iter().rposition(|v| v.hash == loaded_hash);
         }
         Ok(())
@@ -1037,9 +1048,9 @@ impl Material {
                     }
                 });
             } else if self.rt.edit && t.editable {
-                if edit_text(ui, t, &mut self.rt.page) {
+                if edit_text(ui, t, &mut self.rt.page, &mut self.rt.page_ends) {
                     self.rt.source = None;
-                    self.schedule_draft(ui.ctx());
+                    self.schedule_draft();
                 }
             } else {
                 let source = self.rt.source.get_or_insert_with(|| {
@@ -1182,8 +1193,24 @@ fn save_chord(ui: &Ui) -> bool {
     })
 }
 
-fn edit_text(ui: &mut Ui, t: &mut Text, page: &mut usize) -> bool {
-    let pages = t.body.len().div_ceil(CHUNK).max(1);
+fn edit_text(ui: &mut Ui, t: &mut Text, page: &mut usize, ends: &mut Vec<usize>) -> bool {
+    // Each page has its own undo history. Never pull bytes from its neighbour after an edit.
+    if ends.is_empty() {
+        ends.extend(
+            (CHUNK..t.body.len())
+                .step_by(CHUNK)
+                .map(|i| t.body.floor_char_boundary(i)),
+        );
+        ends.push(t.body.len());
+        for page in 0..ends.len() {
+            let id = ui.id().with(("material-editor", page));
+            if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
+                state.clear_undoer();
+                TextEdit::store_state(ui.ctx(), id, state);
+            }
+        }
+    }
+    let pages = ends.len();
     *page = (*page).min(pages - 1);
     if pages > 1 {
         ui.horizontal(|ui| {
@@ -1197,10 +1224,8 @@ fn edit_text(ui: &mut Ui, t: &mut Text, page: &mut usize) -> bool {
         });
     }
     let edit_id = ui.id().with(("material-editor", *page));
-    let start = t.body.floor_char_boundary(*page * CHUNK);
-    let end = t
-        .body
-        .floor_char_boundary(((*page + 1) * CHUNK).min(t.body.len()));
+    let start = if *page == 0 { 0 } else { ends[*page - 1] };
+    let end = ends[*page];
     ScrollArea::vertical()
         .id_salt(*page)
         .show(ui, |ui| {
@@ -1215,11 +1240,16 @@ fn edit_text(ui: &mut Ui, t: &mut Text, page: &mut usize) -> bool {
             };
             if t.editable {
                 if pages == 1 {
-                    widget(ui, &mut t.body).changed()
+                    let changed = widget(ui, &mut t.body).changed();
+                    ends[0] = t.body.len();
+                    changed
                 } else {
                     let mut chunk = t.body[start..end].to_string();
                     if widget(ui, &mut chunk).changed() {
                         t.body.replace_range(start..end, &chunk);
+                        for offset in &mut ends[*page..] {
+                            *offset = *offset - (end - start) + chunk.len();
+                        }
                         true
                     } else {
                         false
@@ -1321,9 +1351,17 @@ impl Canvas {
         }
     }
     pub(crate) fn dirty_materials(&self) -> bool {
+        self.w
+            .cards
+            .iter()
+            .any(|c| c.material.as_deref().is_some_and(Material::unsaved))
+    }
+    pub(crate) fn dirty_materials_for_close(&self) -> bool {
+        if self.quitting {
+            return self.dirty_materials();
+        }
         self.w.cards.iter().any(|c| {
-            c.material.as_ref().is_some_and(|m| m.dirty())
-                && (self.quitting || self.close.is_none() || self.close == Some(c.id))
+            self.close == Some(c.id) && c.material.as_deref().is_some_and(Material::unsaved)
         })
     }
     pub(crate) fn drop_target(&self, at: Pos2) -> Option<&Card> {
@@ -1464,6 +1502,56 @@ fn native_drop_is_quoted_and_never_submitted() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn audit_undo_page_one_preserves_first_byte_of_page_two() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pages.txt");
+        let key = |key, modifiers| Event::Key {
+            key,
+            modifiers,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+        };
+        for (count, tail) in [(CHUNK, "BC"), (CHUNK - 1, "🦀Ж你")] {
+            let original = "A".repeat(count) + tail;
+            fs::write(&path, &original).unwrap();
+            let mut t = Text::open(&path).unwrap();
+            let ctx = Context::default();
+            let mut ends = vec![];
+            let frame = |t: &mut Text, ends: &mut Vec<usize>, mut page: usize, time, events| {
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900., 600.))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    CentralPanel::default().show(ctx, |ui| {
+                        let id = ui.id().with(("material-editor", page));
+                        ui.memory_mut(|m| m.request_focus(id));
+                        edit_text(ui, t, &mut page, ends);
+                    });
+                });
+            };
+            let undo = || vec![key(Key::Z, Modifiers::COMMAND)];
+            let delete = vec![key(Key::Backspace, Modifiers::NONE)];
+            frame(&mut t, &mut ends, 0, 0.0, vec![]);
+            frame(&mut t, &mut ends, 0, 0.1, delete);
+            assert!(t.body == original[1..]);
+            frame(&mut t, &mut ends, 1, 0.2, vec![Event::Text("✓".into())]);
+            frame(&mut t, &mut ends, 0, 0.3, undo());
+            assert!(t.body == original.clone() + "✓");
+            frame(&mut t, &mut ends, 1, 0.4, undo());
+            assert!(t.body == original);
+            fs::write(&path, "external replacement").unwrap();
+            t = Text::open(&path).unwrap();
+            ends.clear();
+            frame(&mut t, &mut ends, 0, 0.5, undo());
+            assert_eq!(t.body, "external replacement");
+        }
+    }
+
     #[test]
     fn snapshots_are_read_only_and_independent() {
         let dir = tempfile::tempdir().unwrap();

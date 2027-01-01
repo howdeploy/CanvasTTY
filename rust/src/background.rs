@@ -475,7 +475,7 @@ impl Editor {
                         a["terminalBackgroundPaused"] == true
                             || (a["terminalBackgroundPauseOnOutput"] == true && timed),
                         a,
-                        Some((frame, &mut self.filter, false)),
+                        Some((frame, &mut self.filter, false, CornerRadius::ZERO)),
                     );
                 }
                 let sample = if self.output == 0 {

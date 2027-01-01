@@ -82,6 +82,25 @@ fn motion_report(folder: &Path) -> Result<bool> {
     Ok(reduced)
 }
 
+// Only a new, nonempty screenshot extends a long capture run.
+fn capture_progress(dir: &Path, previous: &mut usize) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let count = entries
+        .flatten()
+        .filter(|entry| {
+            entry.path().extension().is_some_and(|ext| ext == "png")
+                && entry.metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+        })
+        .count();
+    if count <= *previous {
+        return false;
+    }
+    *previous = count;
+    true
+}
+
 fn run_case(app: &Path, folder: &Path, mode: &str, reduced: Option<bool>) -> Result<()> {
     let (command, fixture) = parameters(mode)?;
     let mode = if reduced.is_some() {
@@ -140,7 +159,11 @@ fn run_case(app: &Path, folder: &Path, mode: &str, reduced: Option<bool>) -> Res
     }
     let mut child = cmd.spawn()?;
     println!("{mode} pid={}", child.id());
-    let deadline = Instant::now() + Duration::from_secs(if command == "cast" { 510 } else { 260 });
+    let timeout = Duration::from_secs(if command == "cast" { 510 } else { 260 });
+    let start = Instant::now();
+    let mut last_progress = start;
+    let mut next_probe = start;
+    let mut captures = 0;
     loop {
         if let Some(status) = child.try_wait()? {
             if !status.success() {
@@ -148,7 +171,17 @@ fn run_case(app: &Path, folder: &Path, mode: &str, reduced: Option<bool>) -> Res
             }
             break;
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= next_probe {
+            next_probe = now + Duration::from_secs(2);
+            if capture_progress(&folder.join(mode), &mut captures) {
+                last_progress = now;
+                println!("{mode} · {captures} screenshots");
+            }
+        }
+        if now.duration_since(last_progress) >= timeout
+            || start.elapsed() >= Duration::from_secs(1800)
+        {
             let _ = child.kill();
             child.wait()?;
             return Err(io::Error::new(io::ErrorKind::TimedOut, "visual check timed out").into());
@@ -295,4 +328,22 @@ fn only_named_checks_can_create_output_paths() {
     ] {
         assert!(parameters(name).is_err());
     }
+}
+
+#[test]
+fn only_new_screenshots_count_as_progress() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let mut count = 0;
+    assert!(!capture_progress(&dir.join("missing"), &mut count));
+    fs::write(dir.join("log.txt"), "alive").unwrap();
+    fs::write(dir.join("home.png"), []).unwrap();
+    assert!(!capture_progress(dir, &mut count));
+    fs::write(dir.join("home.png"), [1]).unwrap();
+    assert!(capture_progress(dir, &mut count));
+    fs::write(dir.join("home.png"), [2]).unwrap();
+    assert!(!capture_progress(dir, &mut count));
+    fs::write(dir.join("next.png"), [3]).unwrap();
+    assert!(capture_progress(dir, &mut count));
+    assert_eq!(count, 2);
 }

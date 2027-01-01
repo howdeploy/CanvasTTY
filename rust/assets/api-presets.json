@@ -1,0 +1,70 @@
+[
+  {
+    "id": "openai",
+    "name": "OpenAI",
+    "protocol": "openai-compatible",
+    "baseUrl": "https://api.openai.com/v1",
+    "secretRef": "OPENAI_API_KEY"
+  },
+  {
+    "id": "anthropic",
+    "name": "Anthropic",
+    "protocol": "anthropic-compatible",
+    "baseUrl": "https://api.anthropic.com",
+    "secretRef": "ANTHROPIC_API_KEY"
+  },
+  {
+    "id": "google",
+    "name": "Google AI",
+    "protocol": "google",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+    "secretRef": "GOOGLE_API_KEY"
+  },
+  {
+    "id": "xai",
+    "name": "xAI",
+    "protocol": "openai-compatible",
+    "baseUrl": "https://api.x.ai/v1",
+    "secretRef": "XAI_API_KEY"
+  },
+  {
+    "id": "zai",
+    "name": "Z.AI",
+    "protocol": "openai-compatible",
+    "baseUrl": "https://api.z.ai/api/paas/v4",
+    "secretRef": "ZAI_API_KEY"
+  },
+  {
+    "id": "minimax",
+    "name": "MiniMax Open Platform",
+    "protocol": "openai-compatible",
+    "baseUrl": "https://api.minimax.io/v1",
+    "secretRef": "MINIMAX_API_KEY"
+  },
+  {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "protocol": "openai-compatible",
+    "baseUrl": "https://openrouter.ai/api/v1",
+    "secretRef": "OPENROUTER_API_KEY"
+  },
+  {
+    "id": "deepseek",
+    "name": "DeepSeek",
+    "protocol": "openai-compatible",
+    "baseUrl": "https://api.deepseek.com",
+    "secretRef": "DEEPSEEK_API_KEY"
+  },
+  {
+    "id": "custom-openai",
+    "name": "Custom OpenAI-compatible",
+    "protocol": "openai-compatible",
+    "secretRef": "OPENAI_API_KEY"
+  },
+  {
+    "id": "custom-anthropic",
+    "name": "Custom Anthropic-compatible",
+    "protocol": "anthropic-compatible",
+    "secretRef": "ANTHROPIC_API_KEY"
+  }
+]

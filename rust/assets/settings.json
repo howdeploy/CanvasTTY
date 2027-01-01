@@ -1,0 +1,2145 @@
+[
+  {
+    "section": "general",
+    "label": "general",
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Основные",
+      "General"
+    ]
+  },
+  {
+    "section": "general",
+    "label": "quickStartTitle",
+    "keywords": [
+      "onboarding",
+      "wizard",
+      "обучение",
+      "мастер",
+      "старт"
+    ],
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Мастер быстрого старта",
+      "Quick start wizard"
+    ],
+    "description": [
+      "Выберите язык, тему, любимых агентов и удобную навигацию по канвасу за 3 шага.",
+      "Pick language, theme, favorite agents, and canvas navigation in 3 quick steps."
+    ]
+  },
+  {
+    "section": "general",
+    "label": "expertSettings",
+    "keywords": [
+      "expert",
+      "advanced",
+      "эксперт",
+      "продвинутые"
+    ],
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Экспертные настройки",
+      "Expert settings"
+    ],
+    "description": [
+      "Устройства, хоткеи, тонкая настройка агентов, HUD и браузера.",
+      "Devices, shortcuts, advanced agent, HUD, and browser options."
+    ]
+  },
+  {
+    "section": "general",
+    "expert": true,
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Пресеты сессий",
+      "Session presets"
+    ]
+  },
+  {
+    "section": "general",
+    "label": "language",
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Язык",
+      "Language"
+    ]
+  },
+  {
+    "section": "general",
+    "label": "systemWindowPosition",
+    "expert": true,
+    "keywords": [
+      "монитор",
+      "monitor",
+      "dual",
+      "left",
+      "right",
+      "center",
+      "слева",
+      "справа",
+      "центр"
+    ],
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Положение системных окон",
+      "System windows position"
+    ],
+    "description": [
+      "Куда прижимать настройки, диалоги и палитру команд — удобно при окне на два монитора.",
+      "Where to align settings, dialogs, and the command palette — useful when spanning two monitors."
+    ]
+  },
+  {
+    "section": "general",
+    "label": "confirmCloseWindow",
+    "keywords": [
+      "close",
+      "exit",
+      "quit",
+      "крестик",
+      "закрыть",
+      "выход",
+      "подтверждение"
+    ],
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Подтверждать закрытие окна",
+      "Confirm before closing window"
+    ],
+    "description": [
+      "Спрашивать подтверждение при нажатии на крестик, чтобы случайно не закрыть CanvasTTY.",
+      "Ask for confirmation when clicking the close button so CanvasTTY is not closed accidentally."
+    ]
+  },
+  {
+    "section": "general",
+    "label": "openAniOs",
+    "keywords": [
+      "openani",
+      "openanimates",
+      "game",
+      "stream",
+      "игра",
+      "игровым",
+      "трансляция",
+      "экран"
+    ],
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Передача окна игровым клиентам (OpenANI OS)",
+      "Game client window sharing (OpenANI OS)"
+    ],
+    "description": [
+      "Позволяет локальным игровым клиентам запрашивать доступ к этому окну CanvasTTY. Каждое подключение требует вашего подтверждения.",
+      "Allow local game clients to request access to this CanvasTTY window. Every connection requires your confirmation."
+    ]
+  },
+  {
+    "section": "general",
+    "label": "attentionNotifications",
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Уведомлять о внимании",
+      "Notify when attention is needed"
+    ],
+    "description": [
+      "Системное уведомление, когда сессия ждёт ответа или завершилась с ошибкой",
+      "System notification when a session needs input or fails"
+    ]
+  },
+  {
+    "section": "general",
+    "label": "terminalSessionRestore",
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Сессии агентов после перезапуска",
+      "Agent sessions after restart"
+    ],
+    "description": [
+      "«Открыть окна» возвращает карточки, папки и роли, а агенты начинают новый разговор. «Продолжить разговоры» возвращает каждому агенту его собственный разговор. Завершённые агенты возвращаются остановленными. Буфер терминала, промпты и секреты не сохраняются.",
+      "Reopen windows brings back cards, folders and roles, and each agent starts a new conversation. Continue conversations also resumes each agent's own conversation. Finished agents come back stopped. Scrollback, prompts and secrets are never saved."
+    ]
+  },
+  {
+    "section": "general",
+    "label": "persistCanvasRegions",
+    "expert": true,
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Сохранять цветные зоны после выхода",
+      "Save colored regions after exit"
+    ]
+  },
+  {
+    "section": "general",
+    "label": "persistStickyNotes",
+    "expert": true,
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Сохранять заметки после выхода",
+      "Save notes after exit"
+    ]
+  },
+  {
+    "section": "general",
+    "label": "persistMaterials",
+    "expert": true,
+    "group": [
+      "Основные",
+      "General"
+    ],
+    "name": [
+      "Сохранять материалы после выхода",
+      "Save materials after exit"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "appearance",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Оформление",
+      "Appearance"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "keyboardHideBackgrounds",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Скрыть все задние фоны",
+      "Hide all backgrounds"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "keyboardDisableDesign",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Отключить дизайн",
+      "Disable design"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "palette",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Палитра",
+      "Palette"
+    ],
+    "description": [
+      "Меняет системные токены интерфейса; меню используют ту же палитру без собственных цветов.",
+      "Changes the shared interface tokens; menus use the same palette without owning colors."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "canvasPattern",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Рисунок канваса",
+      "Canvas pattern"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "canvasColor",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Фон Canvas",
+      "Canvas background"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "windowTransparency",
+    "keywords": [
+      "alpha",
+      "opacity",
+      "translucent",
+      "прозрачность",
+      "подложка",
+      "терминал",
+      "виджеты",
+      "браузер",
+      "файлы",
+      "материалы",
+      "заметки",
+      "плагины",
+      "terminal",
+      "widget",
+      "browser",
+      "files",
+      "material",
+      "note",
+      "plugin"
+    ],
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Прозрачность фона окон",
+      "Window background transparency"
+    ],
+    "description": [
+      "Общее значение действует на группы без своей настройки. При 0% фон непрозрачный, при 100% он исчезает. Яркость текста и кнопок сохраняется.",
+      "The shared value applies to groups without an override. The background is opaque at 0% and disappears at 100%. Text and controls stay fully visible."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Фоны и живые обои",
+      "Backgrounds and live wallpapers"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "theme",
+    "label": "appSkin",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Оформление приложения",
+      "Application style"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "terminals",
+    "label": "terminalEngine",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Движок терминала",
+      "Terminal engine"
+    ],
+    "description": [
+      "Ghostty использует WASM-парсер libghostty-vt и общий WebGPU/WebGL2-рендерер (с поддержкой прозрачности, скинов и GPU-читабельности на ASCII-фонах). При необходимости можно переключиться обратно на xterm.js.",
+      "Ghostty uses the libghostty-vt WASM core with a shared WebGPU/WebGL2 renderer (supporting transparency, pixel skins and GPU readability over ASCII backgrounds). Switch back to xterm.js anytime to compare."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "terminals",
+    "label": "terminalPadding",
+    "expert": true,
+    "keywords": [
+      "padding",
+      "margin",
+      "отступ",
+      "край",
+      "пространство"
+    ],
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Отступы текста в терминале",
+      "Terminal text padding"
+    ],
+    "description": [
+      "Внутреннее пространство между краем карточки терминала и текстом.",
+      "Inner spacing between the terminal card edges and text."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "terminals",
+    "label": "terminalBordersAndThemes",
+    "keywords": ["скачать все темы", "общий вес", "download all themes", "download size"],
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Рамки терминалов и темы",
+      "Terminal borders and themes"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "terminals",
+    "label": "terminalSkinDetail",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Детализация терминалов",
+      "Terminal detail"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "terminals",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Каталог фонов",
+      "Background catalog"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "terminals",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Настроить фон для",
+      "Configure background for"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "uiScale",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Масштаб интерфейса",
+      "Interface scale"
+    ],
+    "description": [
+      "Масштабирует меню и UI-хром, не меняя зум канваса и размер шрифта терминала.",
+      "Scales menus and UI chrome without changing canvas zoom or terminal font size."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "uiFont",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Шрифт интерфейса",
+      "Interface font"
+    ],
+    "description": [
+      "Основной шрифт меню, карточек и подписей. По умолчанию — Instrument Sans.",
+      "Primary font for menus, cards and labels. Default is Instrument Sans."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "monoFont",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Моноширинный шрифт",
+      "Monospace font"
+    ],
+    "description": [
+      "Шрифт терминалов, кода, хоткеев и часов. По умолчанию — JetBrains Mono.",
+      "Font for terminals, code, shortcuts and clock. Default is JetBrains Mono."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "shortcutHints",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Подсказка горячих клавиш",
+      "Shortcut hint"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "shortcutHintsPlacement",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Расположение подсказок",
+      "Shortcut hint position"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "minimapPlacement",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Расположение мини-карты",
+      "Minimap position"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "canvasControlsPlacement",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Расположение кнопок навигации",
+      "Navigation button position"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "attentionQueue",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Панель «Требуют внимания»",
+      "Attention panel"
+    ],
+    "description": [
+      "Панель на холсте со списком сессий, которые ждут подтверждения или завершились с ошибкой. Не зависит от системных уведомлений.",
+      "On-canvas list of sessions that need approval or have failed. Independent of system notifications."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "attentionQueuePlacement",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Расположение панели внимания",
+      "Attention panel placement"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "agentChatHistory",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "История чатов",
+      "Chat history"
+    ],
+    "description": [
+      "Локальные чаты установленных агентов, включая Codex, Hermes, Grok и OpenCode. Нажмите чат, чтобы продолжить его в терминале.",
+      "Local chats from installed agents, including Codex, Hermes, Grok and OpenCode. Click a chat to continue it in a terminal."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "agentChatHistoryPlacement",
+    "expert": true,
+    "keywords": [
+      "положение",
+      "угол",
+      "corner",
+      "placement"
+    ],
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Расположение истории чатов",
+      "Chat history position"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "agentChatHistoryExpandMode",
+    "expert": true,
+    "keywords": [
+      "автораскрытие",
+      "по наведению",
+      "по клику",
+      "on hover",
+      "on click"
+    ],
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Раскрытие истории чатов",
+      "Expand chat history"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "agentChatHistorySearchAgents",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Поиск по агентам",
+      "Search agents"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "interface",
+    "label": "agentChatHistorySearchSessions",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Поиск по сессиям",
+      "Search sessions"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "home",
+    "label": "homeColors",
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Палитра HOME",
+      "HOME palette"
+    ],
+    "description": [
+      "Цветовая схема часов, панели запуска и основных системных плиток.",
+      "Color scheme for the clock, launcher, and primary system tiles."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "home",
+    "label": "homeCustomColors",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Свои цвета HOME",
+      "Custom HOME colors"
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "home",
+    "label": "sessionRowColors",
+    "expert": true,
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Цвет строк агентов",
+      "Agent row colors"
+    ],
+    "description": [
+      "Серый — простаивает, зелёный — работает, жёлтый — ждёт ответа.",
+      "Gray is idle, green is working, and yellow is waiting for input."
+    ]
+  },
+  {
+    "section": "appearance",
+    "subtab": "home",
+    "label": "homeClockDesign",
+    "expert": true,
+    "keywords": [
+      "шрифт",
+      "пиксельный",
+      "фон часов",
+      "яркость",
+      "контраст",
+      "font",
+      "pixel",
+      "clock background",
+      "brightness",
+      "contrast"
+    ],
+    "group": [
+      "Оформление",
+      "Appearance"
+    ],
+    "name": [
+      "Дизайн часов",
+      "Clock design"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "controls",
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Управление",
+      "Controls"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "focusActivation",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Фокус и приближение по клику",
+      "Focus and zoom on click"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "hoverFocus",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Автофокус при наведении",
+      "Focus on hover"
+    ],
+    "description": [
+      "После задержки переносит input-фокус на виджет под курсором. Уход не сбрасывает фокус и не меняет selection.",
+      "After the delay, moves input focus to the widget under the pointer. Leaving keeps focus and selection is unchanged."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "hoverFocusSpeed",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Скорость автофокуса",
+      "Hover focus speed"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "snapToGrid",
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Выравнивание окон",
+      "Window snapping"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "minimapInteractionMode",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Управление мини-картой",
+      "Minimap interaction"
+    ],
+    "description": [
+      "В режиме «Клик» нажатие переносит камеру. В режиме «Перетаскивание» нажатие без движения ничего не делает.",
+      "In Click mode, pressing moves the camera. In Drag mode, pressing without movement does nothing."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "edgePan",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Движение от краёв",
+      "Edge panning"
+    ],
+    "description": [
+      "Автоматически сдвигает канвас, когда курсор задерживается у края окна над свободным пространством.",
+      "Moves the canvas automatically while the pointer rests near a window edge over empty space."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "edgePanSpeed",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Скорость движения",
+      "Edge pan speed"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "zoomSensitivity",
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Чувствительность зума",
+      "Zoom sensitivity"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "useScrollWheelToZoom",
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Зум обычным скроллом",
+      "Use scroll wheel to zoom"
+    ],
+    "description": [
+      "Если выключено, обычный скролл перемещает канвас, а Ctrl/Command + скролл и pinch масштабируют.",
+      "When off, plain scrolling pans the canvas while Ctrl/Command + scroll and pinch zoom."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "canvasWheelCapture",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Перехват колеса и жеста масштаба над виджетами",
+      "Wheel/pinch capture over widgets"
+    ],
+    "description": [
+      "«Выключено» оставляет обычную прокрутку колесом и жест масштаба виджету с фокусом ввода, включая открытую страницу браузера. «Включено», а также «По комбинации» при нажатой комбинации, передают их канвасу; жест масштаба и Ctrl/Command + прокрутка над браузером всегда масштабируют канвас. Клики и перетаскивание не перехватываются.",
+      "Off leaves plain wheel/pinch with the focused input widget, including a live Browser page. On and an active binding route it to the canvas; Browser pinch and Ctrl/Command + scroll always zoom the canvas. Clicks and drag are not captured."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "canvasNavigationOverride",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Перехват навигации канвасом",
+      "Canvas navigation override"
+    ],
+    "description": [
+      "Пока комбинация или кнопка мыши удерживается, прокрутка колесом, жест масштаба и перетаскивание над любым виджетом принадлежат канвасу. Перетаскивание с нажатым колёсиком работает всегда.",
+      "While the shortcut or mouse button is held, wheel, pinch, and drag over every widget belong to the canvas. Middle-button drag always pans."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "copyOnSelect",
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Копировать при выделении",
+      "Copy on selection"
+    ],
+    "description": [
+      "Копирует текст в буфер обмена после выделения мышью во всех агентах и терминале. Если приложение перехватывает мышь, удерживайте Shift при выделении.",
+      "Copies text to the clipboard after mouse selection in every agent and terminal. Hold Shift while selecting if the application captures the mouse."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "terminalLinkOpenMode",
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Открывать ссылки",
+      "Open links"
+    ],
+    "description": [
+      "Выбирает браузер для ссылок из терминала и вывода агентов.",
+      "Chooses the browser for links from the terminal and agent output."
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "terminalWheelDirection",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Направление колеса терминала",
+      "Terminal wheel direction"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "canvasWheelDirection",
+    "expert": true,
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Направление колеса канваса",
+      "Canvas wheel direction"
+    ]
+  },
+  {
+    "section": "keyboardShortcuts",
+    "label": "keyboardShortcuts",
+    "expert": true,
+    "group": [
+      "Горячие клавиши",
+      "Keyboard shortcuts"
+    ],
+    "name": [
+      "Горячие клавиши",
+      "Keyboard shortcuts"
+    ]
+  },
+  {
+    "section": "controls",
+    "label": "keyboardPreset",
+    "group": [
+      "Управление",
+      "Controls"
+    ],
+    "name": [
+      "Пресет горячих клавиш",
+      "Keyboard preset"
+    ],
+    "description": [
+      "Готовый набор для выбранной системы. Выбор пресета заменяет свои сочетания. Enter отправляет, Shift+Enter добавляет строку.",
+      "Choose a platform's defaults. Selecting a preset replaces custom bindings. Enter submits; Shift+Enter adds a newline."
+    ]
+  },
+  {
+    "section": "keyboardShortcuts",
+    "label": "closeWindow",
+    "expert": true,
+    "keywords": [
+      "close",
+      "window",
+      "закрыть",
+      "окно",
+      "shortcut",
+      "хоткей"
+    ],
+    "group": [
+      "Горячие клавиши",
+      "Keyboard shortcuts"
+    ],
+    "name": [
+      "Закрыть окно",
+      "Close window"
+    ],
+    "description": [
+      "Закрывает выбранное окно терминала.",
+      "Closes the selected terminal window."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "agents",
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Агенты",
+      "Agents"
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "agentCliDetection",
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Поиск установленных агентов",
+      "Find installed agents"
+    ],
+    "description": [
+      "Повторно ищет CLI, обновляет доступные кнопки запуска и лимиты. Запущенные сессии не меняются.",
+      "Searches for CLIs again and updates available launchers and limits. Running sessions stay as they are."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "baseProtection",
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Базовая защита",
+      "Base protection"
+    ],
+    "description": [
+      "По умолчанию выключена. При включении запрещает агентам (Claude Code, Codex, Qwen Code, OpenCode на этом компьютере) sudo, curl | sh, запуск скачанного, команды для дисков, форк-бомбы и запись или удаление вне рабочей папки, включая /tmp. Только запрещает, ничего не разрешает. Действует для агентов, запущенных после изменения.",
+      "Off by default. When enabled, blocks agents (Claude Code, Codex, Qwen Code, OpenCode on this computer) from sudo, curl | sh, running downloads, disk commands, fork bombs, and writing or deleting outside the working folder, /tmp included. It only blocks and never allows. Applies to agents started after a change."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "agentIsolation",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Изоляция агентов",
+      "Agent isolation"
+    ],
+    "description": [
+      "По умолчанию выключена. При включении создаёт слой операционной системы вокруг агентов, которых вы не запускали сами (субагенты, агенты от плагинов), и вокруг любого агента не в ручном режиме: запись только в папку проекта, ключи и токены недоступны. macOS — sandbox-exec, Linux — bubblewrap; на Windows слоя пока нет, и при включённой изоляции субагенты там работают вручную.",
+      "Off by default. When enabled, an operating-system layer around agents you did not start yourself (subagents, agents a plugin starts) and around every agent not in Manual: writes only in the project folder; keys and tokens unreadable. macOS uses sandbox-exec, Linux bubblewrap; Windows has no layer yet, so subagents there run in Manual while isolation is enabled."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "defaultLaunchProfile",
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Режим по умолчанию",
+      "Default mode"
+    ],
+    "description": [
+      "С какого режима начинается запуск агентов без персонального переопределения. Обход никогда не выбирается по умолчанию.",
+      "The mode launches start with for agents without a personal override. Bypass is never a default."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "homeZoneAgentsAndLimits",
+    "keywords": [
+      "home",
+      "launcher",
+      "limits",
+      "limit display",
+      "canvas launcher items",
+      "agents in the launcher",
+      "лаунчер",
+      "лимиты",
+      "отображение лимитов",
+      "агенты в панели запуска",
+      "пункты запуска на канвасе",
+      "квоты",
+      "quota"
+    ],
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Агенты и лимиты в HOME",
+      "Agents & limits in HOME"
+    ],
+    "description": [
+      "Управляйте кнопками запуска и показом лимитов для каждого агента в HOME. Отключённые лимиты не запускают фоновые процессы проверки квот.",
+      "Toggle HOME launcher buttons and quota limit display per agent. Disabled limits never spawn background quota processes."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "quickLauncher",
+    "keywords": [
+      "radial",
+      "круговое меню",
+      "пкм"
+    ],
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Быстрый запуск",
+      "Quick launcher"
+    ],
+    "description": [
+      "Включите круговое меню: зажмите правую кнопку на Canvas, направьте курсор к действию и отпустите. По умолчанию выключено. Выберите до восьми действий.",
+      "Enable the radial menu: hold the right mouse button on the Canvas, point toward an action, and release. Off by default. Choose up to eight actions."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launchers",
+    "label": "agentDefaultLaunchProfiles",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Режимы агентов по умолчанию",
+      "Agent-specific defaults"
+    ],
+    "description": [
+      "Выберите отдельный режим для каждого агента или оставьте «Как общий», чтобы использовать режим выше.",
+      "Choose a mode for each agent, or leave “Use common” to inherit the mode above."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launch",
+    "label": "agentCliOverrides",
+    "keywords": [
+      "PATH",
+      "proxy",
+      "прокси",
+      "туннель",
+      "tunnel",
+      "ярлык",
+      "скрипт",
+      "алиас",
+      "alias",
+      "патч",
+      "патчи",
+      "patch",
+      "обёртка",
+      "agy",
+      "codex",
+      "claude",
+      "account",
+      "аккаунты",
+      "профили",
+      "wrapper",
+      "CODEX_HOME",
+      "CLAUDE_CONFIG_DIR"
+    ],
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Профили запуска и пути к CLI",
+      "Launch profiles and CLI paths"
+    ],
+    "description": [
+      "Укажите команду, скрипт или ярлык по умолчанию. Для Codex и Claude можно добавить несколько профилей и выбирать их при запуске.",
+      "Set a default command, script or shortcut. For Codex and Claude you can add multiple profiles and choose one at launch."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launchers",
+    "expert": true,
+    "keywords": [
+      "openshell",
+      "podman",
+      "container",
+      "sandbox",
+      "контейнер",
+      "песочница"
+    ],
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "OpenShell · Podman",
+      "OpenShell · Podman"
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launchers",
+    "label": "orchestrationMaxDepth",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Глубина субагентов",
+      "Subagent depth"
+    ],
+    "description": [
+      "Сколько уровней субагентов может быть под агентом, которого вы запустили.",
+      "How many levels of subagents may run below an agent you started."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launchers",
+    "label": "orchestrationMaxSubagents",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Субагентов одновременно",
+      "Subagents at once"
+    ],
+    "description": [
+      "Сколько работающих субагентов может быть у одного оркестратора на всех уровнях вместе.",
+      "How many live subagents one orchestrator may run, all levels together."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "launchers",
+    "label": "agentControlEnabled",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "Эндпоинт оркестрации агентов",
+      "Agent orchestration endpoint"
+    ],
+    "description": [
+      "Локальный доступ для текущего пользователя через canvastty-control. Обычные агенты могут открывать терминалы и карточки агентов. Оркестраторы также могут создавать подагентов и управлять ими. По умолчанию выключен.",
+      "Local access for the current user through canvastty-control. Agents can open terminals and agent cards. Orchestrators can also create and manage subagents. Off by default."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "integrations",
+    "label": "claudeCodeMcp",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "MCP: Claude Code",
+      "MCP: Claude Code"
+    ],
+    "description": [
+      "Принимает задачи через встроенный MCP CanvasTTY без вставки текста и Enter. По умолчанию выключен. Включение применяется ко всем новым и перезапущенным карточкам Claude Code; выключение прекращает доставку сразу. Требует Claude Code с поддержкой Channels. При запуске Claude может попросить подтвердить канал; разрешения на команды остаются прежними.",
+      "Receives tasks through the built-in CanvasTTY MCP server without pasting text or pressing Enter. Off by default. Enabling applies to all new and restarted Claude Code cards; disabling stops delivery immediately. Requires Claude Code with Channels support. Claude may ask you to confirm the channel at launch; command permissions stay unchanged."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "integrations",
+    "label": "grokAcp",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "ACP: Grok Build",
+      "ACP: Grok Build"
+    ],
+    "description": [
+      "Прямой приём задач через ACP. Вместо штатного TUI Grok карточка использует текстовый интерфейс CanvasTTY с ручным выбором разрешений. По умолчанию выключен. Включение применяется к новым и перезапущенным карточкам; выключение сразу прекращает доставку задач из оркестрации. Требует Grok с поддержкой agent stdio.",
+      "Receives tasks directly through ACP. The card uses CanvasTTY's text interface with manual permission choices instead of Grok's native TUI. Off by default. Enabling applies to new and restarted cards; disabling immediately stops orchestration task delivery. Requires Grok with agent stdio support."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "integrations",
+    "label": "kimiAcp",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "ACP: Kimi",
+      "ACP: Kimi"
+    ],
+    "description": [
+      "Прямой приём задач через ACP без вставки текста и Enter. Вместо штатного TUI Kimi используется текстовый интерфейс CanvasTTY с ручным выбором разрешений. По умолчанию выключен. Включение применяется к новым и перезапущенным карточкам; выключение сразу прекращает доставку из оркестрации. Требует Kimi с поддержкой команды acp.",
+      "Receives tasks directly through ACP without pasting text or pressing Enter. Uses CanvasTTY's text interface with manual permission choices instead of Kimi's native TUI. Off by default. Enabling applies to new and restarted cards; disabling immediately stops orchestration delivery. Requires Kimi with the acp command."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "integrations",
+    "label": "providerApiKeys",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "API-ключи провайдеров",
+      "Provider API keys"
+    ],
+    "description": [
+      "Ключи шифруются системным хранилищем и остаются в main-процессе; интерфейс видит только факт настройки.",
+      "Keys are encrypted through the system keystore and stay in the main process; the UI only sees whether each key is configured."
+    ]
+  },
+  {
+    "section": "agents",
+    "subtab": "integrations",
+    "label": "apiProfiles",
+    "expert": true,
+    "group": [
+      "Агенты",
+      "Agents"
+    ],
+    "name": [
+      "API-профили",
+      "API profiles"
+    ],
+    "description": [
+      "Бэкенды для CLI с поддержкой BYOK. Профиль — не агент: он лишь задаёт endpoint и ключ для совместимых рантаймов.",
+      "Backends for BYOK-capable CLIs. A profile is not an agent: it only supplies an endpoint and key reference to compatible runtimes."
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browser",
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Браузер",
+      "Browser"
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserAgentAccess",
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Доступ агентов",
+      "Agent access"
+    ],
+    "description": [
+      "Разрешает локальным агентам работать с открытыми вкладками. Куки и сохранённые пароли им не передаются.",
+      "Lets local agents work with open tabs. Cookies and saved passwords are never shared."
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserAgentPresence",
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Индикаторы агентов",
+      "Agent indicators"
+    ],
+    "description": [
+      "Показывает бейджи и курсоры только тех агентов, которые действительно использовали браузер.",
+      "Shows badges and cursors only for agents that actually used the browser."
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserRestoreTabs",
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Восстанавливать вкладки",
+      "Restore tabs"
+    ],
+    "description": [
+      "Возвращает открытые вкладки после перезапуска CanvasTTY.",
+      "Brings open tabs back after CanvasTTY restarts."
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserPauseHiddenTabs",
+    "expert": true,
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Приостанавливать скрытые вкладки",
+      "Pause hidden browser tabs"
+    ],
+    "description": [
+      "Скрытая вкладка через 30 секунд ставится на паузу, через 10 минут засыпает и перезагружается, когда её откроют. Вкладки с музыкой, загрузкой, диалогом или несохранённым вводом не трогаются.",
+      "A hidden tab pauses after 30 seconds and sleeps after 10 minutes; a sleeping tab reloads when you open it. Tabs playing media, downloading, showing a dialog or holding unsaved input are left alone."
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserOverlapSnapshotFps",
+    "expert": true,
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Частота обновления снимка, кадры/с",
+      "Snapshot refresh rate (FPS)"
+    ],
+    "description": [
+      "Ограничивает частоту обновления снимков при навигации по канвасу и перекрытии страницы. При 0 снимок остаётся статичным.",
+      "Limits snapshot updates during canvas navigation and when the page is partially covered. Set to 0 to keep a static snapshot."
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserDownloads",
+    "expert": true,
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Загрузки",
+      "Downloads"
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserActivity",
+    "expert": true,
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Действия браузера",
+      "Browser activity"
+    ]
+  },
+  {
+    "section": "browser",
+    "label": "browserData",
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Данные браузера",
+      "Browser data"
+    ],
+    "description": [
+      "Удаляет историю вкладок, данные и разрешения сайтов, кэш и список загрузок.",
+      "Removes tab history, site data and permissions, cache, and the download list."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserSitePermissions",
+    "expert": true,
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Разрешения сайтов",
+      "Site permissions"
+    ],
+    "description": [
+      "Доступ получает только выбранный сайт в активной видимой вкладке. Настройки сохраняются и действуют со следующего запроса. Чтобы остановить текущий доступ, перезагрузите страницу.",
+      "Only the selected site in the visible active tab gets access. Changes are saved and apply to the next request. Reload the page to end existing access."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserPointerLock",
+    "expert": true,
+    "keywords": [
+      "pointerLock"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Захват мыши",
+      "Pointer lock"
+    ],
+    "description": [
+      "В играх курсор скрывается, а движение мыши поворачивает камеру. Нажмите Esc, чтобы вернуть курсор.",
+      "Games can hide the cursor and use mouse movement to turn the camera. Press Esc to release the mouse."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserKeyboardLock",
+    "expert": true,
+    "keywords": [
+      "keyboardLock"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Захват клавиатуры",
+      "Keyboard lock"
+    ],
+    "description": [
+      "Позволяет сайту перехватывать клавиши и сочетания в полноэкранном режиме.",
+      "Lets the site capture keys and shortcuts in full screen."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserFullscreen",
+    "expert": true,
+    "keywords": [
+      "fullscreen"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Полноэкранный режим",
+      "Full screen"
+    ],
+    "description": [
+      "Позволяет развернуть игру, видео или страницу на весь экран.",
+      "Lets a game, video, or page use the full screen."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserCamera",
+    "expert": true,
+    "keywords": [
+      "camera"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Камера",
+      "Camera"
+    ],
+    "description": [
+      "Сайт сможет получать видео с камеры.",
+      "The site can receive video from your camera."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserMicrophone",
+    "expert": true,
+    "keywords": [
+      "microphone"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Микрофон",
+      "Microphone"
+    ],
+    "description": [
+      "Сайт сможет записывать звук с микрофона.",
+      "The site can record audio from your microphone."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserSpeakerSelection",
+    "expert": true,
+    "keywords": [
+      "speaker-selection"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Выбор аудиовыхода",
+      "Audio output selection"
+    ],
+    "description": [
+      "Позволяет выбрать на сайте наушники или динамики для воспроизведения звука.",
+      "Lets you choose headphones or speakers for audio playback on the site."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserClipboardRead",
+    "expert": true,
+    "keywords": [
+      "clipboard-read"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Чтение буфера обмена",
+      "Read clipboard"
+    ],
+    "description": [
+      "Сайт сможет читать скопированные данные, в том числе пароли и ключи.",
+      "The site can read copied data, including passwords and keys."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserClipboardWrite",
+    "expert": true,
+    "keywords": [
+      "clipboard-sanitized-write"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Запись в буфер обмена",
+      "Write to clipboard"
+    ],
+    "description": [
+      "Сайт сможет заменять содержимое буфера обмена.",
+      "The site can replace the contents of your clipboard."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserNotifications",
+    "expert": true,
+    "keywords": [
+      "notifications"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Уведомления",
+      "Notifications"
+    ],
+    "description": [
+      "Разрешает сайту показывать системные уведомления.",
+      "Lets the site show system notifications."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserGeolocation",
+    "expert": true,
+    "keywords": [
+      "geolocation"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Местоположение",
+      "Location"
+    ],
+    "description": [
+      "Сайт сможет запрашивать координаты устройства.",
+      "The site can request your device’s location."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserIdleDetection",
+    "expert": true,
+    "keywords": [
+      "idle-detection"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Отслеживание активности",
+      "Idle detection"
+    ],
+    "description": [
+      "Сайт сможет узнавать о бездействии пользователя и блокировке экрана.",
+      "The site can tell when you are idle or your screen is locked."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserWindowManagement",
+    "expert": true,
+    "keywords": [
+      "window-management"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Управление окнами",
+      "Window management"
+    ],
+    "description": [
+      "Позволяет сайту узнавать расположение экранов и размещать на них окна.",
+      "Lets the site see your display layout and position windows across screens."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserMediaKeySystem",
+    "expert": true,
+    "keywords": [
+      "mediaKeySystem"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Защищённые медиафайлы",
+      "Protected media"
+    ],
+    "description": [
+      "Позволяет запрашивать доступ к системе защиты контента (DRM).",
+      "Lets the site request access to a content protection system (DRM)."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserMidi",
+    "expert": true,
+    "keywords": [
+      "midi"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "MIDI-устройства",
+      "MIDI devices"
+    ],
+    "description": [
+      "Разрешает обмен MIDI-сообщениями с музыкальными устройствами.",
+      "Lets the site exchange MIDI messages with musical devices."
+    ]
+  },
+  {
+    "section": "browser",
+    "subtab": "permissions",
+    "label": "browserMidiSysex",
+    "expert": true,
+    "keywords": [
+      "midiSysex"
+    ],
+    "group": [
+      "Браузер",
+      "Browser"
+    ],
+    "name": [
+      "Системные команды MIDI",
+      "MIDI system commands"
+    ],
+    "description": [
+      "Команды SysEx могут менять настройки подключённых инструментов.",
+      "SysEx commands can change the settings of connected instruments."
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "canvasLink",
+    "label": "devices",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Устройства",
+      "Devices"
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "canvasLink",
+    "label": "canvasLink",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "CanvasLink",
+      "CanvasLink"
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "canvasLink",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Доступ с Android",
+      "Android access"
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "canvasLink",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Установить на Android",
+      "Install on Android"
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "canvasLink",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Управление с планшета",
+      "Tablet controls"
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "canvasLink",
+    "label": "webCompanionUsbCardTitle",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Android USB (без VPN)",
+      "Android USB (no VPN)"
+    ],
+    "description": [
+      "Локальный доступ из браузера Android-телефона по кабелю USB через adb reverse на 127.0.0.1:3481.",
+      "Local access from an Android phone browser over a USB cable via adb reverse on 127.0.0.1:3481."
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "evenG2",
+    "label": "devicesTabEvenG2",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Even G2 (очки)",
+      "Even G2 (glasses)"
+    ],
+    "description": [
+      "Читайте ответы, диктуйте агенту и управляйте выбранными терминалами.",
+      "Read responses, speak to an agent, and control shared terminals."
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "evenG2",
+    "label": "evenG2LocalNetwork",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Локальная сеть",
+      "Local network"
+    ],
+    "description": [
+      "CanvasTTY выбирает локальную сеть автоматически. Телефон и компьютер должны быть в одной сети.",
+      "CanvasTTY chooses a local network automatically. Both devices must be on the same network."
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "evenG2",
+    "label": "externalIntegrations",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Внешние интеграции",
+      "External integrations"
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "webCompanion",
+    "label": "webCompanion",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Веб-компаньон",
+      "Web companion"
+    ],
+    "description": [
+      "Приватный доступ к сессиям в браузере с телефона или другого компьютера через Tailscale Serve.",
+      "Private browser access to selected sessions from a phone or another computer through Tailscale Serve."
+    ]
+  },
+  {
+    "section": "devices",
+    "subtab": "webCompanion",
+    "label": "webCompanionTailscaleTitle",
+    "expert": true,
+    "group": [
+      "Устройства",
+      "Devices"
+    ],
+    "name": [
+      "Tailscale Serve (VPN)",
+      "Tailscale Serve (VPN)"
+    ],
+    "description": [
+      "Приватный HTTPS-доступ с телефона или другого компьютера в вашей сети Tailscale (без Funnel и публичного интернета).",
+      "Private HTTPS access from a phone or another computer in your tailnet (without Funnel or public Internet exposure)."
+    ]
+  },
+  {
+    "section": "plugins",
+    "label": "plugins",
+    "group": [
+      "Плагины",
+      "Plugins"
+    ],
+    "name": [
+      "Плагины",
+      "Plugins"
+    ]
+  },
+  {
+    "section": "plugins",
+    "label": "pluginNativeCode",
+    "expert": true,
+    "group": [
+      "Плагины",
+      "Plugins"
+    ],
+    "name": [
+      "Нативный код расширений",
+      "Extension native code"
+    ],
+    "description": [
+      "Сервисы расширений работают отдельными процессами с правами вашей учётной записи. Установка их не запускает: каждое расширение нужно подтвердить здесь. Обновление, смена модулей или отключение снимают доверие.",
+      "Extension services run as separate processes with your user account privileges. Installing never starts them: confirm each extension here. An update, a module change or disabling the extension revokes the confirmation."
+    ]
+  },
+  {
+    "section": "mascots",
+    "label": "mascots",
+    "expert": true,
+    "group": [
+      "Маскоты",
+      "Mascots"
+    ],
+    "name": [
+      "Маскоты",
+      "Mascots"
+    ]
+  },
+  {
+    "section": "mascots",
+    "expert": true,
+    "group": [
+      "Маскоты",
+      "Mascots"
+    ],
+    "name": [
+      "Ваши маскоты",
+      "Your mascots"
+    ]
+  },
+  {
+    "section": "about",
+    "label": "about",
+    "group": [
+      "О приложении",
+      "About"
+    ],
+    "name": [
+      "О приложении",
+      "About"
+    ]
+  },
+  {
+    "section": "about",
+    "label": "updates",
+    "group": [
+      "О приложении",
+      "About"
+    ],
+    "name": [
+      "Обновления",
+      "Updates"
+    ]
+  }
+]

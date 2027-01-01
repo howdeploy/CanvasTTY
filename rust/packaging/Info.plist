@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>CanvasTTY Rust</string>
+<key>CFBundleIconFile</key><string>icon.icns</string>
+<key>CFBundleExecutable</key><string>canvastty-rs</string>
+<key>CFBundleIdentifier</key><string>org.canvastty.rust</string>
+<key>CFBundleVersion</key><string>18</string>
+<key>CFBundleShortVersionString</key><string>0.10.8</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSCameraUsageDescription</key><string>Доступ к камере для выбранного вами сайта во встроенном браузере.</string>
+<key>NSMicrophoneUsageDescription</key><string>Доступ к микрофону для выбранного вами сайта во встроенном браузере.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Обнаружение и подключение ваших устройств CanvasLink и CanvasTTY в локальной сети.</string>
+<key>NSBonjourServices</key><array><string>_canvaslink._tcp</string><string>_canvastty._tcp</string></array>
+</dict></plist>

@@ -1,0 +1,488 @@
+[
+  {
+    "skin": "pixel:92020000-0000-4000-8000-000000000004",
+    "id": "living-forge",
+    "name": "Living Forge",
+    "font": "mono",
+    "settings": {
+      "palette": "night",
+      "appSkin": "midnight",
+      "canvasColor": "night",
+      "pattern": "none",
+      "canvasBackgroundFit": "cover",
+      "canvasBackgroundPaused": false,
+      "terminalBackground": "none",
+      "terminalSkinDetail": "detailed",
+      "homeClockFont": "pixel",
+      "homeAccentPreset": "custom",
+      "homeAccentColors": {
+        "clock": "#e7a95e",
+        "launcher": "#d9905c",
+        "browser": "#a79abb",
+        "settings": "#c49baf",
+        "media": "#d9ae78"
+      }
+    },
+    "slots": {
+      "canvas": {
+        "source": "Volcanic-Forge-canvas.ctwallpaper",
+        "path": "canvas/92020000-0000-4000-8000-000000000004.gif",
+        "sha256": "0469ff76b9a2874c12f42e9120c349e2f3678d8e6d832d6cd531288bf3b0da01",
+        "name": "Volcanic Forge Pixel · Canvas",
+        "width": 1280,
+        "height": 720,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "width": 1280,
+          "height": 720,
+          "pixelated": true,
+          "clockFont": "pixel",
+          "dim": 0.35
+        }
+      },
+      "avatar": {
+        "source": "Volcanic-Forge-avatar.ctwallpaper",
+        "path": "authors/living-forge-avatar.gif",
+        "sha256": "acb8cbe48c2b7f857a0b46b2a1c9846597bacf6ae4190e7b545084e86f2ab461",
+        "name": "Volcanic Forge Pixel · avatar",
+        "width": 512,
+        "height": 512,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "width": 512,
+          "height": 512,
+          "pixelated": true,
+          "clockFont": "pixel",
+          "dim": 0
+        }
+      },
+      "clock": {
+        "source": "Volcanic-Forge-clock.ctwallpaper",
+        "path": "authors/living-forge-clock.gif",
+        "sha256": "a1442ef1dfcd63fcc6655805605fb9be6c8bccb4e1ce5f4bdc2b0d97299a74d5",
+        "name": "Volcanic Forge Pixel · clock",
+        "width": 960,
+        "height": 320,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "width": 960,
+          "height": 320,
+          "pixelated": true,
+          "clockFont": "pixel",
+          "dim": 0.4
+        }
+      }
+    }
+  },
+  {
+    "skin": "pixel:92020000-0000-4000-8000-000000000005",
+    "id": "kisa-nocturne",
+    "name": "Kisa’s Theme",
+    "font": "mono",
+    "settings": {
+      "palette": "night",
+      "appSkin": "midnight",
+      "canvasColor": "night",
+      "pattern": "none",
+      "canvasBackgroundFit": "cover",
+      "canvasBackgroundPaused": false,
+      "terminalBackground": "none",
+      "terminalSkinDetail": "minimal",
+      "homeClockFont": "mono",
+      "homeAccentPreset": "custom",
+      "homeAccentColors": {
+        "clock": "#c7b4df",
+        "launcher": "#b6a0d0",
+        "browser": "#ad9bc2",
+        "settings": "#c0a6cc",
+        "media": "#bda9d2"
+      }
+    },
+    "slots": {
+      "canvas": {
+        "source": "Kisa-Nocturne-canvas.ctwallpaper",
+        "path": "canvas/92020000-0000-4000-8000-000000000005.webp",
+        "sha256": "7606075bc25de9d182634aaf24d9f7fd727a450ca40d342b9aee9e4e82bfd736",
+        "name": "Kisa’s Theme · canvas",
+        "width": 1920,
+        "height": 784,
+        "recipe": {
+          "fit": "cover",
+          "x": 55,
+          "y": 50,
+          "width": 1920,
+          "height": 784,
+          "pixelated": false,
+          "clockFont": "mono",
+          "dim": 0
+        }
+      },
+      "avatar": {
+        "source": "Kisa-Nocturne-avatar.ctwallpaper",
+        "path": "authors/kisa-nocturne-avatar.gif",
+        "sha256": "af11bac0712b79d8fa7df7155905fd0e3909b1c24bb02256c071d16ebec6df15",
+        "name": "Kisa’s Theme · avatar",
+        "width": 320,
+        "height": 320,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "width": 320,
+          "height": 320,
+          "pixelated": false,
+          "clockFont": "mono",
+          "dim": 0
+        }
+      },
+      "clock": {
+        "source": "Kisa-Nocturne-clock.ctwallpaper",
+        "path": "authors/kisa-nocturne-clock.gif",
+        "sha256": "20802532a2fbe3f1d56ebd3c94ba2747bfc13125e8a910d3b9be04acc1dfb93a",
+        "name": "Kisa’s Theme · clock",
+        "width": 480,
+        "height": 270,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "width": 480,
+          "height": 270,
+          "pixelated": false,
+          "clockFont": "mono",
+          "dim": 0.32
+        }
+      }
+    }
+  },
+  {
+    "skin": "pixel:92020000-0000-4000-8000-000000000006",
+    "id": "teo-kurohane",
+    "name": "Teo’s Theme",
+    "font": "serif",
+    "settings": {
+      "palette": "night",
+      "appSkin": "midnight",
+      "canvasColor": "night",
+      "pattern": "none",
+      "canvasBackgroundFit": "cover",
+      "canvasBackgroundPaused": false,
+      "terminalBackground": "none",
+      "terminalSkinDetail": "detailed",
+      "homeClockFont": "serif",
+      "homeAccentPreset": "custom",
+      "homeAccentColors": {
+        "clock": "#e6e6e6",
+        "launcher": "#7b0d1d",
+        "browser": "#b2394d",
+        "settings": "#b8a9ad",
+        "media": "#d4cbd0"
+      }
+    },
+    "slots": {
+      "canvas": {
+        "source": "Teo-Kurohane-canvas.ctwallpaper",
+        "path": "canvas/92020000-0000-4000-8000-000000000006.webp",
+        "sha256": "2a566b0b22189a567b771b74bafea0145a72a1b1c573372ff9401c9413ff0f5c",
+        "name": "Teo’s Theme · ТЕО",
+        "width": 1935,
+        "height": 812,
+        "recipe": {
+          "fit": "cover",
+          "x": 56.0,
+          "y": 0.0,
+          "width": 1935,
+          "height": 812,
+          "pixelated": true,
+          "clockFont": "serif",
+          "dim": 0.0
+        }
+      },
+      "avatar": {
+        "source": "Teo-Kurohane-avatar.ctwallpaper",
+        "path": "authors/teo-kurohane-avatar.gif",
+        "sha256": "129669ef27ea1e5151ea9d7608ce626d950959a105b8f5a5b0fc6e035ed95a70",
+        "name": "Teo’s Theme · avatar",
+        "width": 512,
+        "height": 512,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "width": 512,
+          "height": 512,
+          "pixelated": true,
+          "clockFont": "serif",
+          "dim": 0
+        }
+      },
+      "clock": {
+        "source": "Teo-Kurohane-clock.ctwallpaper",
+        "path": "authors/teo-kurohane-clock.gif",
+        "sha256": "e2874344a768448310e6d14bac891bf78c0cfbad74bef7f6a60b77c29d1868b1",
+        "name": "Teo’s Theme · clock",
+        "width": 816,
+        "height": 300,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "width": 816,
+          "height": 300,
+          "pixelated": true,
+          "clockFont": "serif",
+          "dim": 0.12
+        }
+      }
+    }
+  },
+  {
+    "skin": "pixel:92020000-0000-4000-8000-000000000007",
+    "id": "steampunk-airship",
+    "name": "Steampunk Airship",
+    "font": "serif",
+    "settings": {
+      "palette": "night",
+      "appSkin": "midnight",
+      "canvasColor": "night",
+      "pattern": "none",
+      "canvasBackgroundFit": "cover",
+      "canvasBackgroundPaused": false,
+      "terminalBackground": "none",
+      "terminalSkinDetail": "detailed",
+      "homeClockFont": "serif",
+      "homeAccentPreset": "custom",
+      "homeAccentColors": {
+        "clock": "#e8b975",
+        "launcher": "#795338",
+        "browser": "#8be0d2",
+        "settings": "#e8b975",
+        "media": "#795338"
+      }
+    },
+    "slots": {
+      "canvas": {
+        "source": "steampunk-airship-canvas.ctwallpaper",
+        "path": "canvas/92020000-0000-4000-8000-000000000007.webp",
+        "sha256": "3b518bae4ee1b81b7e8c1c5bc2f3bd31c34482cb90611518d8fe959225a45891",
+        "name": "Steampunk Airship · canvas",
+        "width": 1536,
+        "height": 864,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 25,
+          "dim": 0,
+          "clockFont": "serif",
+          "width": 1536,
+          "height": 864,
+          "pixelated": false
+        }
+      },
+      "avatar": {
+        "source": "steampunk-airship-avatar.ctwallpaper",
+        "path": "authors/steampunk-airship-avatar.gif",
+        "sha256": "c2667c68f991bc0a7cd95be903dc8c5ff06664f0cd6ac3d6f99ab2c5b1f77860",
+        "name": "Steampunk Airship · avatar",
+        "width": 320,
+        "height": 320,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "dim": 0,
+          "clockFont": "serif",
+          "width": 320,
+          "height": 320,
+          "pixelated": false
+        }
+      },
+      "clock": {
+        "source": "steampunk-airship-clock.ctwallpaper",
+        "path": "authors/steampunk-airship-clock.gif",
+        "sha256": "ee7f4ea33d2fd671c64fa82ee7f4d1e72f3b3fd6509c4d8324e40616015ad9cd",
+        "name": "Steampunk Airship · clock",
+        "width": 480,
+        "height": 270,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "dim": 0.42,
+          "clockFont": "serif",
+          "width": 480,
+          "height": 270,
+          "pixelated": false
+        }
+      }
+    }
+  },
+  {
+    "skin": "pixel:92020000-0000-4000-8000-000000000008",
+    "id": "brutalist-monolith",
+    "name": "Brutalist Monolith",
+    "font": "mono",
+    "settings": {
+      "palette": "night",
+      "appSkin": "midnight",
+      "canvasColor": "night",
+      "pattern": "none",
+      "canvasBackgroundFit": "cover",
+      "canvasBackgroundPaused": false,
+      "terminalBackground": "none",
+      "terminalSkinDetail": "detailed",
+      "homeClockFont": "mono",
+      "homeAccentPreset": "custom",
+      "homeAccentColors": {
+        "clock": "#b1bac4",
+        "launcher": "#505a66",
+        "browser": "#f3cc77",
+        "settings": "#b1bac4",
+        "media": "#505a66"
+      }
+    },
+    "slots": {
+      "canvas": {
+        "source": "brutalist-monolith-canvas.ctwallpaper",
+        "path": "canvas/92020000-0000-4000-8000-000000000008.webp",
+        "sha256": "8fe7312b0914e4b5e31b9c0609026871a8ce79957902eab5bef646d5fb52d246",
+        "name": "Brutalist Monolith · canvas",
+        "width": 1536,
+        "height": 864,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 75,
+          "dim": 0,
+          "clockFont": "mono",
+          "width": 1536,
+          "height": 864,
+          "pixelated": false
+        }
+      },
+      "avatar": {
+        "source": "brutalist-monolith-avatar.ctwallpaper",
+        "path": "authors/brutalist-monolith-avatar.gif",
+        "sha256": "43098821daef0509959eccd4f447a5e12774437d7ac471aaa13a3efa0faffba0",
+        "name": "Brutalist Monolith · avatar",
+        "width": 320,
+        "height": 320,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "dim": 0,
+          "clockFont": "mono",
+          "width": 320,
+          "height": 320,
+          "pixelated": false
+        }
+      },
+      "clock": {
+        "source": "brutalist-monolith-clock.ctwallpaper",
+        "path": "authors/brutalist-monolith-clock.gif",
+        "sha256": "1d9869d7d3084c4dbe16e6bcbd65dc1f6206c0d20726076c081a5955ec7f31bd",
+        "name": "Brutalist Monolith · clock",
+        "width": 480,
+        "height": 270,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "dim": 0.42,
+          "clockFont": "mono",
+          "width": 480,
+          "height": 270,
+          "pixelated": false
+        }
+      }
+    }
+  },
+  {
+    "skin": "pixel:92020000-0000-4000-8000-000000000009",
+    "id": "cyberpunk-noodle-bar",
+    "name": "Cyberpunk Noodle Bar",
+    "font": "mono",
+    "settings": {
+      "palette": "night",
+      "appSkin": "midnight",
+      "canvasColor": "night",
+      "pattern": "none",
+      "canvasBackgroundFit": "cover",
+      "canvasBackgroundPaused": false,
+      "terminalBackground": "none",
+      "terminalSkinDetail": "detailed",
+      "homeClockFont": "mono",
+      "homeAccentPreset": "custom",
+      "homeAccentColors": {
+        "clock": "#f5a3fd",
+        "launcher": "#80477d",
+        "browser": "#79efdc",
+        "settings": "#f5a3fd",
+        "media": "#80477d"
+      }
+    },
+    "slots": {
+      "canvas": {
+        "source": "cyberpunk-noodle-bar-canvas.ctwallpaper",
+        "path": "canvas/92020000-0000-4000-8000-000000000009.webp",
+        "sha256": "b20db933f70d5d3b3c8680e9416895e20b3e7549f675619d3633d89baea9a023",
+        "name": "Cyberpunk Noodle Bar · canvas",
+        "width": 1536,
+        "height": 864,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 42,
+          "dim": 0,
+          "clockFont": "mono",
+          "width": 1536,
+          "height": 864,
+          "pixelated": false
+        }
+      },
+      "avatar": {
+        "source": "cyberpunk-noodle-bar-avatar.ctwallpaper",
+        "path": "authors/cyberpunk-noodle-bar-avatar.gif",
+        "sha256": "faabe773dcd8cef4e5cfd37a2041723be8723ee5ec8caabad6a4d9522ec76069",
+        "name": "Cyberpunk Noodle Bar · avatar",
+        "width": 320,
+        "height": 320,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "dim": 0,
+          "clockFont": "mono",
+          "width": 320,
+          "height": 320,
+          "pixelated": false
+        }
+      },
+      "clock": {
+        "source": "cyberpunk-noodle-bar-clock.ctwallpaper",
+        "path": "authors/cyberpunk-noodle-bar-clock.gif",
+        "sha256": "750bdbc7664c9c90b3812ef24a02dc9080f5d77fdce2c1df27ce0218cc8c5bba",
+        "name": "Cyberpunk Noodle Bar · clock",
+        "width": 480,
+        "height": 270,
+        "recipe": {
+          "fit": "cover",
+          "x": 50,
+          "y": 50,
+          "dim": 0.42,
+          "clockFont": "mono",
+          "width": 480,
+          "height": 270,
+          "pixelated": false
+        }
+      }
+    }
+  }
+]

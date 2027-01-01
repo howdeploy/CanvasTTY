@@ -1,0 +1,31 @@
+[package]
+name = "canvastty-mobile"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+js-sys = "=0.3.107"
+web-sys = {version="=0.3.107", features=["Window","Storage","Location","Document","Node","HtmlElement","HtmlButtonElement","HtmlInputElement","HtmlSelectElement","HtmlTextAreaElement","Element","KeyboardEvent","Event","EventTarget","RequestInit","RequestRedirect","RequestCredentials","Response","Headers","AbortSignal","Crypto","SubtleCrypto","CssStyleDeclaration"]}
+serde_json = "1"
+getrandom = {version="0.4",features=["wasm_js"]}
+ring = {version="0.17",features=["wasm32_unknown_unknown_js"]}
+hex="0.4"
+base64="0.22"
+zeroize="1.9.2"
+subtle="2.6"
+sha2-current={package="sha2",version="0.11"}
+srp={version="=0.7.0-rc.3",default-features=false}
+vt100="0.16"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"

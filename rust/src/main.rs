@@ -2753,16 +2753,19 @@ fn desktop_backend_honors_wayland_and_skips_stale_xwayland() {
     assert!(use_x11(true, true, None, || true));
 }
 
-fn launcher_suppresses_color(term: Option<&str>, no_color: bool) -> bool {
-    term == Some("dumb") && no_color
+fn launcher_suppresses_color(term: Option<&str>, no_color: bool, codex_ci: bool) -> bool {
+    no_color && (term == Some("dumb") || codex_ci)
 }
 
 #[test]
-fn only_a_dumb_launcher_loses_its_inherited_color_override() {
-    assert!(launcher_suppresses_color(Some("dumb"), true));
-    assert!(!launcher_suppresses_color(Some("dumb"), false));
-    for term in [None, Some("xterm-256color"), Some("alacritty")] {
-        assert!(!launcher_suppresses_color(term, true));
+fn only_a_noninteractive_launcher_loses_its_inherited_color_override() {
+    assert!(launcher_suppresses_color(Some("dumb"), true, false));
+    assert!(!launcher_suppresses_color(Some("dumb"), false, false));
+    let xterm = Some("xterm-256color");
+    assert!(launcher_suppresses_color(xterm, true, true));
+    assert!(!launcher_suppresses_color(xterm, false, true));
+    for term in [None, xterm, Some("alacritty")] {
+        assert!(!launcher_suppresses_color(term, true, false));
     }
 }
 
@@ -2854,6 +2857,7 @@ fn main() -> eframe::Result {
     if launcher_suppresses_color(
         std::env::var("TERM").ok().as_deref(),
         std::env::var_os("NO_COLOR").is_some(),
+        std::env::var("CODEX_CI").is_ok_and(|value| value == "1"),
     ) {
         // SAFETY: the desktop entry point is still single-threaded, before
         // setup_env, the windowing toolkit, PTYs and background services.
